@@ -76,7 +76,16 @@ implementation.
    reference to what to re-download from the vendor; sweep data the vault and DB
    keep without need. Must keep source-first authority (ADR-003) and reversible,
    audited removal (ADR-006); likely amends ADR-017 and ADR-044.
-2. **iPhone companion app.** Read access on the phone to the generated data and
+2. **DB-first authoritative storage.** Reports are the only part of the vault the
+   user reads; nobody reads or edits record notes. Move authoritative facts the
+   user does not use from vault notes into `famed.db` where the DB holds the same
+   facts more compactly, and keep reports (and anything else the user really
+   uses) as vault Markdown. This reverses the vault-above-DB order of the
+   authority hierarchy (ADR-003), and touches dated user-update notes (ADR-005),
+   the vault-as-working-record invariant in `AGENTS.md`, and `SYSTEM.md`. That
+   decision comes first, then an inventory of note types with their size and
+   use. Scope it together with storage reduction, since both remove vault data.
+3. **iPhone companion app.** Read access on the phone to the generated data and
    reports. Needs a decision on transport and sync (local-first, no conflicting
    editable state) before design.
 
