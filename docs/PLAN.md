@@ -76,15 +76,27 @@ implementation.
    reference to what to re-download from the vendor; sweep data the vault and DB
    keep without need. Must keep source-first authority (ADR-003) and reversible,
    audited removal (ADR-006); likely amends ADR-017 and ADR-044.
-2. **DB-first authoritative storage.** Reports are the only part of the vault the
-   user reads; nobody reads or edits record notes. Move authoritative facts the
-   user does not use from vault notes into `famed.db` where the DB holds the same
-   facts more compactly, and keep reports (and anything else the user really
-   uses) as vault Markdown. This reverses the vault-above-DB order of the
-   authority hierarchy (ADR-003), and touches dated user-update notes (ADR-005),
-   the vault-as-working-record invariant in `AGENTS.md`, and `SYSTEM.md`. That
-   decision comes first, then an inventory of note types with their size and
-   use. Scope it together with storage reduction, since both remove vault data.
+   - **DB compaction, no information lost.** `famed.db` is 1.2 GB, almost all
+     `genotypes` (3.2M rows: ~575 MB table, ~540 MB indexes). Per-import facts
+     repeated on every row (`source_path` ~84 bytes with 5 distinct values,
+     `provider`, `person_id`, `genome_build`) move to `dna_imports` behind a
+     small integer key; the 292 MB `source_path` index goes with them. The
+     ~40-byte text `id` duplicates `(person_id, rsid)` and carries its own
+     168 MB index next to `idx_genotypes_person_rsid`; proposed: key rows by
+     import and rsID (design pending user confirmation; callers include
+     `dna_sync.py`, `carrier_screening.py`, `rebuild_compare.py`, `setup.py`). Then check the remaining tables (`audit_events` 33 MB) for
+     the same kind of repetition. Verify by comparing every genotype and
+     report before and after.
+2. **DB-authoritative records (ADR-045).** Decided: record facts move into
+   `famed.db`; the vault keeps reports and person pages. Slices, each reversible,
+   audited and verified by replay comparison before any note is deleted:
+   1. DB tables for history facts and vitals, migrated from vault notes.
+   2. User updates and corrections (`fm-record-user-update`, `fm-correct-fact`)
+      write to the DB.
+   3. Query, advisory synthesis and doctor-packet context rendered from the DB.
+   4. Retire record notes and vault-sync code; trim the ADRs ADR-045 lists,
+      `SYSTEM.md`, `CORE.md`, `README.md` and the `AGENTS.md` invariants.
+   Includes a routine DB backup and a readable export of user-authored facts.
 3. **iPhone companion app.** Read access on the phone to the generated data and
    reports. Needs a decision on transport and sync (local-first, no conflicting
    editable state) before design.

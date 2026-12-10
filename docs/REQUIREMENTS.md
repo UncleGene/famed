@@ -251,7 +251,7 @@ the authoritative layer reproduces derived artifacts. Source-note identity does
 not depend on arrival order. A rebuild never mutates working storage, rolls back
 a failed source completely, and reports every source outcome.
 
-**Links:** ADR-003, ADR-004, ADR-005, ADR-006, ADR-008, ADR-009, ADR-010, ADR-017, ADR-025, ADR-035, ADR-036, ADR-038, ADR-039, ADR-040, ADR-041, ADR-042, ADR-043 | See also: REQ-023, REQ-024
+**Links:** ADR-003, ADR-004, ADR-005, ADR-006, ADR-008, ADR-009, ADR-010, ADR-017, ADR-025, ADR-035, ADR-036, ADR-038, ADR-039, ADR-040, ADR-041, ADR-042, ADR-043, ADR-045 | See also: REQ-023, REQ-024
 
 ---
 

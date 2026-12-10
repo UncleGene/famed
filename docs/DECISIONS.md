@@ -52,6 +52,7 @@ so this file never carries an overridden decision.
 | ADR-042 | Medication contradictions | Per-axis detection, import-time resolution |
 | ADR-043 | Pending-review reports | `pending-review.md`, `fm-review-pending` |
 | ADR-044 | Low-pass sequencing imputation | CRAM/BAM inputs, `fm-impute-lowpass-dna`, GP quality |
+| ADR-045 | DB-authoritative records, reports-only vault | Record storage, vault scope, authority migration |
 
 ---
 
@@ -101,6 +102,9 @@ skill (ADR-013).
 ## ADR-003 Authority Hierarchy
 Status: accepted | Related REQs: REQ-001, REQ-004, REQ-005, REQ-006, REQ-023, REQ-024
 
+Being replaced by ADR-045 (DB-authoritative records); holds until its migration
+slices land.
+
 ### Decision
 
 ```text
@@ -130,6 +134,9 @@ Non-interactive ambiguity is quarantined.
 
 ## ADR-004 User Corrections and Refutations
 Status: accepted | Related REQs: REQ-005, REQ-006, REQ-010, REQ-016, REQ-023
+
+Being replaced by ADR-045 (DB-authoritative records); holds until its migration
+slices land.
 
 ### Context
 A user who fixes a persisted fact must not have the fix undone by the next
@@ -174,6 +181,9 @@ unsupported diagnosis across several documents with the same visit date.
 
 ## ADR-005 Dated User Update Notes
 Status: accepted | Related REQs: REQ-006, REQ-009, REQ-024
+
+Being replaced by ADR-045 (DB-authoritative records); holds until its migration
+slices land.
 
 ### Decision
 - User-authored updates (new prescriptions, stops, dose changes, home-test lab
@@ -268,6 +278,9 @@ Status: accepted | Related REQs: REQ-003, REQ-006, REQ-008, REQ-009, REQ-011
 ## ADR-009 Note Contract
 Status: accepted | Related REQs: REQ-006
 
+Being replaced by ADR-045 (DB-authoritative records); holds until its migration
+slices land.
+
 ### Decision
 - YAML front matter holds compact metadata only (`person_id`, dates, tags,
   categories, status, source references). No embedded JSON blobs.
@@ -280,6 +293,9 @@ Status: accepted | Related REQs: REQ-006
 
 ## ADR-010 One Household Vault With Person-Partitioned Records
 Status: accepted | Related REQs: REQ-006, REQ-007, REQ-016, REQ-021
+
+Being replaced by ADR-045 (DB-authoritative records); holds until its migration
+slices land.
 
 ### Decision
 - One vault, one SQLite index, one reference cache, and one inbox root per
@@ -366,6 +382,9 @@ Status: accepted | Related REQs: REQ-001, REQ-002, REQ-010, REQ-015, REQ-019
 ## ADR-014 Inbox Workflow and Vault-as-Context
 Status: accepted | Related REQs: REQ-001, REQ-014, REQ-015, REQ-016, REQ-018
 
+Being replaced by ADR-045 (DB-authoritative records); holds until its migration
+slices land.
+
 ### Decision
 1. **Canonical workflow.** New data enters by placing files in `data/inbox/` and
    invoking one skill (`fm-ingest-inbox`). Manual Obsidian editing is a fallback
@@ -422,6 +441,9 @@ Status: accepted | Related REQs: REQ-001, REQ-002, REQ-008
 
 ## ADR-017 Retained Health-Summary Archives
 Status: accepted | Related REQs: REQ-001, REQ-004, REQ-006, REQ-010
+
+Being replaced by ADR-045 (DB-authoritative records); holds until its migration
+slices land.
 
 ### Decision
 - A health-summary ZIP (IHE XDM / C-CDA bundle) is the authoritative retained
@@ -699,6 +721,9 @@ Status: accepted | Related REQs: REQ-014
 
 ## ADR-028 Family-History Context
 Status: accepted | Related REQs: REQ-016
+
+Being replaced by ADR-045 (DB-authoritative records); holds until its migration
+slices land.
 
 ### Decision
 - Risk-oriented family-history context reads only ascending and lateral blood
@@ -1219,3 +1244,45 @@ even at GP >= 0.999. Likelihood-based imputation (Beagle 4.1 `gl=`) agreed at
 - Target sites without any reads are not called (Beagle 4.1 needs likelihoods
   at every input site).
 - Chromosome X is excluded by default until hemizygous handling is validated.
+
+---
+
+## ADR-045 DB-Authoritative Records, Reports-Only Vault
+Status: accepted (migration queued; `docs/PLAN.md`) | Related REQs: REQ-001, REQ-006, REQ-014, REQ-024
+
+### Context
+The user reads only generated reports and never reads or edits record notes
+(Labs, History, Medications, Immunizations, Vitals). Each fact is kept twice,
+as a vault note and a DB row, and large sync modules keep the two consistent.
+Record notes hold about 2.5 MB of content, so the gain is simpler code and a single place
+to change a fact, not storage. History and vitals exist only as vault notes.
+
+### Decision
+1. Target authority order:
+   `user_correction / user_update > retained source document > famed.db`.
+   Record facts, including history facts, vitals and user updates, live in
+   `famed.db`. The DB is the authoritative store, no longer a derived index.
+2. The vault holds generated reports and person pages only. Record notes are
+   retired.
+3. AI context for queries, advisory synthesis and doctor-visit packets is
+   rendered from `famed.db` plus retained sources.
+4. Removal stays reversible and audited (ADR-006). Facts move into the DB
+   before their notes are deleted, verified by a replay comparison.
+5. Until a migration slice lands, ADR-003, ADR-004, ADR-005, ADR-009,
+   ADR-010, ADR-014, ADR-017 and ADR-028 describe current behavior. Each slice trims them to what still
+   holds, and its final slice removes the vault-above-DB order.
+
+### Consequences
+- `famed.db` becomes the only copy of user-entered facts. It needs a routine
+  backup and a readable export of user-authored facts.
+- Records can no longer be browsed in Obsidian.
+- New DB tables are needed for history facts and vitals, and the history
+  extractor, user-update and correction skills must write to them.
+- Most vault-sync code (`lab_sync.py`, `history_sync.py`, the vault/DB
+  divergence rules) is removed when the migration finishes.
+
+### Alternatives considered
+- DB authoritative, with record notes kept as regenerated read-only views:
+  keeps about 1,100 unread files and their rendering code, for little gain.
+- Keep vault authority and do only storage wins: leaves the duplicate layer
+  in place, which is the user's actual pressure.

@@ -35,6 +35,7 @@ Context loading:
 Core invariants:
 
 1. Source-first authority: retained source document > Obsidian vault note > SQLite DB.
+   Being replaced by ADR-045 (DB-authoritative records) as its `PLAN.md` slices land.
 2. AI-assisted, schema-constrained ingestion: Clinical Interpreter proposes; Canonicalizer validates; Data Steward persists.
 3. AI never writes canonical medical truth directly.
 4. No destructive merges. Deduplication must be reversible and audited.
