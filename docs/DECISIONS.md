@@ -498,6 +498,20 @@ Status: accepted | Related REQs: REQ-011, REQ-012, REQ-013, REQ-016
 2. Star-allele calling is deterministic and only where CPIC provides allele
    definitions; other genes stay `not interpretable`. Consumer-chip limits
    (missing rare alleles, no copy number) are stated.
+   - An unmeasured allele is "not measured", never assumed absent. A gene's
+     result is withheld when the data does not measure every site that
+     distinguishes one of its decisive alleles, and the report names those
+     alleles.
+   - Decisive alleles are the AMP/CAP minimum clinical panel ("Tier 1") for
+     genes AMP covers: CYP2C9, CYP2C19, CYP2D6, CYP3A5, DPYD, TPMT, NUDT15.
+     The list and its sources live in `AMP_TIER1_ALLELES`. Copy-number
+     alleles (CYP2D6 *5, duplications) are left out because no chip measures
+     them. For other genes, decisive means a CPIC altered-function allele at
+     1% or more in any CPIC population group, or every altered-function
+     allele when CPIC has no frequencies.
+   - For an AMP gene, altered-function alleles outside Tier 1 at 1% or more
+     do not withhold the result. They are named in one line beside it as not
+     covered.
 3. Phenotypes follow CPIC translation tables only (ADR-021); no novel inference.
 4. ClinVar-based risk flags are population-level observations, not diagnoses
    (ADR-022).

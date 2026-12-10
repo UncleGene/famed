@@ -31,6 +31,8 @@ ledger/findings.jsonl
 - Active medication count
 - CPIC coverage/readiness status
 - Conservative star allele calling and metabolizer or Function results when available
+- Genes withheld because a key allele is not measured, naming those alleles, and
+  rarer unmeasured alleles named beside interpreted results (ADR-020)
 - Whether local genotype support exists
 - Evidence/source caveats
 

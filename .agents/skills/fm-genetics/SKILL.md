@@ -42,7 +42,8 @@ metadata:
 4. Report:
    - Report path, or that no DNA is imported
    - Interpreted medication genes and any affecting current medications
-   - Genes measured only partially and not interpreted
+   - Genes not interpreted, with the key alleles the data does not measure, and
+     rarer alleles an interpreted result does not cover (ADR-020)
    - Whether a carrier was found
 
 # Skeptic pass

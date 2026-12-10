@@ -24,6 +24,7 @@ from famed.annotation_cache import (
     _extract_cpic_rows,
     _fetch_gnomad_batch,
     _fetch_gnomad_release,
+    _max_population_frequencies,
     _reference_db_path,
     _stream_clinvar_rows,
     _stream_gencc_rows,
@@ -539,6 +540,16 @@ class TestFetchCpicDiplotypes:
         ]
         with mock.patch("famed.annotation_cache._fetch_cpic_json", return_value=payload):
             assert fetch_cpic_diplotypes(open_db) == 0
+
+
+def test_max_population_frequencies_takes_highest_group_value() -> None:
+    rows = [
+        {"genesymbol": "CYP2C19", "name": "*35", "freq_weighted_avg": 0.01},
+        {"genesymbol": "CYP2C19", "name": "*35", "freq_weighted_avg": None, "freq_avg": 0.03},
+        {"genesymbol": "CYP2C19", "name": "*9", "freq_weighted_avg": None},
+    ]
+
+    assert _max_population_frequencies(rows) == {("CYP2C19", "*35"): 0.03}
 
 
 # ---------------------------------------------------------------------------

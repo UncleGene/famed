@@ -776,6 +776,124 @@ def _format_diplotype(alleles: list[str]) -> str | None:
     return "/".join(alleles)
 
 
+DECISIVE_ALLELE_MIN_FREQUENCY = 0.01
+_DECISIVE_STATUS_MARKERS = ("no function", "decreased", "increased", "deficient", "malignant")
+_NO_CALL_ALLELES = {"", "-", "0"}
+# IUPAC codes: CPIC marks positions where an allele may carry either base.
+_AMBIGUOUS_BASES = set("RYSWKMBDHVN")
+
+# AMP/CAP minimum ("Tier 1") clinical genotyping panels, by CPIC allele name.
+# CYP2C9, CYP2C19, CYP2D6: AMP "Molecular in My Pocket" PGx card, revised 7/2026.
+# DPYD: Pratt et al., J Mol Diagn 2024. TPMT, NUDT15: Pratt et al., J Mol Diagn
+# 2022;24:1051. CYP3A5: Pratt et al., J Mol Diagn 2023;25:619. CYP2D6 *5 and
+# duplications are copy-number changes no chip measures, so they are not listed.
+AMP_TIER1_ALLELES: dict[str, frozenset[str]] = {
+    "CYP2C9": frozenset({"*2", "*3", "*5", "*6", "*8", "*11"}),
+    "CYP2C19": frozenset({"*2", "*3", "*17"}),
+    "CYP2D6": frozenset({"*3", "*4", "*6", "*9", "*10", "*17", "*29", "*41"}),
+    "CYP3A5": frozenset({"*3", "*6", "*7"}),
+    "DPYD": frozenset(
+        {
+            "c.1905+1G>A (*2A)",
+            "c.1679T>G (*13)",
+            "c.1129-5923C>G",
+            "c.1129-5923C>G, c.1236G>A (HapB3)",
+            "c.557A>G",
+            "c.868A>G",
+            "c.2279C>T",
+            "c.2846A>T",
+        }
+    ),
+    "NUDT15": frozenset({"*3"}),
+    "TPMT": frozenset({"*2", "*3A", "*3B", "*3C"}),
+}
+
+
+def load_decisive_alleles(ref_db_path: Path, gene: str) -> dict[str, set[str]]:
+    """Altered-function alleles worth checking, with the rsIDs that distinguish them.
+
+    An allele qualifies when CPIC rates its function as altered (no,
+    decreased or increased function; G6PD deficiency; malignant-hyperthermia
+    association) and it is on the gene's AMP Tier 1 list or reaches
+    DECISIVE_ALLELE_MIN_FREQUENCY in any CPIC population group. When CPIC
+    reports no frequency for the gene at all, every altered-function allele
+    qualifies. `split_by_amp_tier1` then separates the alleles that block a
+    result from those only noted beside it. A site distinguishes an allele when
+    its base differs from *1's base there; CPIC defines *1 either by one
+    variant or at every position with reference bases. Ambiguous (IUPAC)
+    positions never distinguish (ADR-020).
+    """
+    if not ref_db_path.is_file():
+        return {}
+    with sqlite3.connect(ref_db_path) as ref_conn:
+        rows = ref_conn.execute(
+            """
+            SELECT allele_name, rsid, variant_allele, clinical_functional_status,
+                   max_population_frequency
+            FROM cpic_allele_definitions WHERE gene = ?
+            """,
+            (gene,),
+        ).fetchall()
+    reference_bases = {
+        (str(rsid), str(base)) for name, rsid, base, _status, _freq in rows if name == "*1"
+    }
+    gene_has_frequencies = any(freq is not None for *_rest, freq in rows)
+    decisive: dict[str, set[str]] = {}
+    for name, rsid, base, status, frequency in rows:
+        if not any(marker in str(status or "").lower() for marker in _DECISIVE_STATUS_MARKERS):
+            continue
+        if (
+            gene_has_frequencies
+            and str(name) not in AMP_TIER1_ALLELES.get(gene, frozenset())
+            and (frequency or 0.0) < DECISIVE_ALLELE_MIN_FREQUENCY
+        ):
+            continue
+        if str(base) in _AMBIGUOUS_BASES:
+            continue
+        if (str(rsid), str(base)) not in reference_bases:
+            decisive.setdefault(str(name), set()).add(str(rsid))
+    return {name: rsids for name, rsids in decisive.items() if rsids}
+
+
+def unmeasured_decisive_alleles(
+    decisive: dict[str, set[str]], genotype: dict[str, tuple[str, str]]
+) -> tuple[str, ...]:
+    """Decisive alleles with at least one distinguishing rsID not called."""
+    called = {
+        rsid
+        for rsid, (allele1, allele2) in genotype.items()
+        if allele1 not in _NO_CALL_ALLELES and allele2 not in _NO_CALL_ALLELES
+    }
+    return tuple(
+        sorted(
+            (name for name, rsids in decisive.items() if not rsids <= called),
+            key=_allele_sort_key,
+        )
+    )
+
+
+def split_by_amp_tier1(
+    gene: str, unmeasured: tuple[str, ...]
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Split unmeasured alleles into (blocking, noted).
+
+    For a gene with an AMP Tier 1 list only Tier 1 alleles block a result; the
+    rest are named beside it. Without a list every unmeasured allele blocks.
+    """
+    tier1 = AMP_TIER1_ALLELES.get(gene)
+    if tier1 is None:
+        return unmeasured, ()
+    return (
+        tuple(name for name in unmeasured if name in tier1),
+        tuple(name for name in unmeasured if name not in tier1),
+    )
+
+
+def _allele_sort_key(name: str) -> tuple[int, str]:
+    digits = "".join(ch for ch in name if ch.isdigit())
+    return (int(digits) if digits else 10**6, name)
+
+
 def _person_genotype_alleles(
     conn: sqlite3.Connection,
     person_id: str,
@@ -814,6 +932,8 @@ class GeneResult:
     diplotype: str | None
     defining_rsids_measured: int
     defining_rsids_total: int
+    unmeasured_decisive_alleles: tuple[str, ...] = ()
+    unmeasured_minor_alleles: tuple[str, ...] = ()
 
     @property
     def interpreted(self) -> bool:
@@ -837,7 +957,11 @@ def build_gene_results(
         state: InterpretationState = "not interpretable"
         vocabulary: ResultVocabulary = "uninterpreted"
         diplotype = None
-        if genotype:
+        unmeasured, minor = split_by_amp_tier1(
+            gene,
+            unmeasured_decisive_alleles(load_decisive_alleles(ref_db_path, gene), genotype),
+        )
+        if genotype and not unmeasured:
             alleles = call_star_alleles(gene, genotype, allele_defs)
             if alleles:
                 diplotype = _format_diplotype(alleles)
@@ -847,7 +971,7 @@ def build_gene_results(
             else:
                 state = "phenotype not interpreted"
         results[gene] = GeneResult(
-            gene, state, vocabulary, diplotype, len(genotype), len(all_rsids)
+            gene, state, vocabulary, diplotype, len(genotype), len(all_rsids), unmeasured, minor
         )
     return results
 

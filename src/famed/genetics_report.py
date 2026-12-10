@@ -99,7 +99,9 @@ def render_genetics_report(
         (result for result in gene_results.values() if result.interpreted),
         key=lambda result: result.gene,
     )
-    uninterpreted = sorted(r.gene for r in gene_results.values() if not r.interpreted)
+    uninterpreted = sorted(
+        (r for r in gene_results.values() if not r.interpreted), key=lambda r: r.gene
+    )
     lines.extend(
         [
             "",
@@ -117,11 +119,19 @@ def render_genetics_report(
             )
     else:
         lines.append("_No medication gene could be interpreted from this chip._")
+    partial = [r for r in interpreted if r.unmeasured_minor_alleles]
+    if partial:
+        named = "; ".join(f"{r.gene} {', '.join(r.unmeasured_minor_alleles)}" for r in partial)
+        lines.append(f"\n_Results do not cover these rarer alleles, not measured: {named}._")
     if uninterpreted:
-        lines.append(
-            f"\n_Genes measured only partially and not interpreted from this chip: "
-            f"{', '.join(uninterpreted)}._"
+        # An unmeasured key allele is "not measured", never a normal result (ADR-020).
+        named = ", ".join(
+            f"{r.gene} (key alleles not measured: {', '.join(r.unmeasured_decisive_alleles)})"
+            if r.unmeasured_decisive_alleles
+            else r.gene
+            for r in uninterpreted
         )
+        lines.append(f"\n_Not interpreted from this DNA data: {named}._")
 
     lines.extend(["", "## Carrier Screening\n"])
     found = [result for result in carriers if result.state == "carrier"]

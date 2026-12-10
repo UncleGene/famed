@@ -37,8 +37,32 @@ def test_genetics_report_is_gene_centric_wallet_card() -> None:
     assert "| CYP2C19 | normal metabolizer | examplezole |" in report
     assert "| SLCO1B1 | decreased function | — |" in report
     assert "| CYP2D6 |" not in report
-    assert "not interpreted from this chip: CYP2D6" in report
+    assert "Not interpreted from this DNA data: CYP2D6." in report
+    assert "rarer alleles" not in report
     assert "[[Records/dummy_alice/Reports/health-advisory#Genetic Risk Flags" in report
+
+
+def test_genetics_report_names_unmeasured_alleles() -> None:
+    """A result covers what was measured; gaps are named, never shown as normal (ADR-020)."""
+    report = render_genetics_report(
+        person_id="dummy_alice",
+        display_name="Dummy Alice",
+        imports=[DnaImport("23andMe", 631455, "v5", "2023-06-11")],
+        gene_results={
+            "CYP2C19": GeneResult(
+                "CYP2C19", "normal metabolizer", "metabolizer", "*1/*1", 5, 6, (), ("*9", "*35")
+            ),
+            "DPYD": GeneResult(
+                "DPYD", "not interpretable", "uninterpreted", None, 3, 9, ("c.557A>G",)
+            ),
+        },
+        medications_by_gene={},
+        carriers=[],
+    )
+
+    assert "| CYP2C19 | normal metabolizer | — |" in report
+    assert "_Results do not cover these rarer alleles, not measured: CYP2C19 *9, *35._" in report
+    assert "DNA data: DPYD (key alleles not measured: c.557A>G)." in report
 
 
 def test_carrier_section_only_when_a_carrier_is_found() -> None:

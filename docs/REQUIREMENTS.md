@@ -438,10 +438,14 @@ PGx results grounded in normalized DNA and the current medication list.
 - Results keep their CPIC vocabulary: metabolizer status for metabolism genes,
   Function for transporters (ADR-021). Otherwise an explicit not-callable state.
 - Call quality and genotype-to-result predictability are separate axes.
+- A result is withheld when the data does not measure a decisive allele; the
+  report names the missing alleles, and names rarer unmeasured alleles beside a
+  result they do not withhold (ADR-020).
 - The report regenerates when medications, DNA, or CPIC reference data change.
 - No dosing guidance.
 
-**Acceptance:** Not-callable states are explained. Every result is an exact
+**Acceptance:** Not-callable states are explained. An unmeasured decisive
+allele never yields a normal result. Every result is an exact
 match to cached CPIC data. Function and metabolizer results are never ranked
 together. Alerts include evidence level and source.
 

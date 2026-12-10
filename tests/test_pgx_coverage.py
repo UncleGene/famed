@@ -11,13 +11,18 @@ import pytest
 from famed.annotation_cache import open_annotation_db
 from famed.findings_ledger import active_findings, load_events
 from famed.pgx_coverage import (
+    GeneResult,
     PgxCoverageRow,
     assign_metabolizer_phenotype,
     assign_validated_metabolizer_phenotype,
+    build_gene_results,
     build_pgx_coverage_rows,
     call_star_alleles,
     load_active_medications,
+    load_decisive_alleles,
     record_pgx_coverage_findings,
+    split_by_amp_tier1,
+    unmeasured_decisive_alleles,
     validate_cpic_metabolizer_phenotype,
 )
 from famed.setup import SCHEMA_SQL
@@ -137,15 +142,24 @@ def _insert_allele_definition(
     rsid: str,
     variant_allele: str,
     clinical_functional_status: str | None = None,
+    max_population_frequency: float | None = None,
 ) -> None:
     conn = open_annotation_db(ref_db_path)
     conn.execute(
         """
         INSERT OR REPLACE INTO cpic_allele_definitions
-            (gene, allele_name, rsid, variant_allele, clinical_functional_status)
-        VALUES (?, ?, ?, ?, ?)
+            (gene, allele_name, rsid, variant_allele, clinical_functional_status,
+             max_population_frequency)
+        VALUES (?, ?, ?, ?, ?, ?)
         """,
-        (gene, allele_name, rsid, variant_allele, clinical_functional_status),
+        (
+            gene,
+            allele_name,
+            rsid,
+            variant_allele,
+            clinical_functional_status,
+            max_population_frequency,
+        ),
     )
     conn.commit()
     conn.close()
@@ -1004,3 +1018,130 @@ def _not_interpretable_row_setup(
 
 
 # --- Per-gene CPIC coverage fraction ---
+
+
+def _seed_cyp2c19_alleles(ref_db: Path) -> None:
+    """*1 reference plus a Tier 1 allele, a common non-Tier-1 allele, a rare one."""
+    for rsid in ("rs0000001", "rs0000002", "rs0000003"):
+        _insert_allele_definition(
+            ref_db,
+            gene="CYP2C19",
+            allele_name="*1",
+            rsid=rsid,
+            variant_allele="G",
+            clinical_functional_status="Normal function",
+            max_population_frequency=0.6,
+        )
+    for name, rsid, frequency in (
+        ("*2", "rs0000001", 0.004),  # Tier 1: decisive even when rare
+        ("*35", "rs0000002", 0.03),  # not Tier 1, common: noted
+        ("*22", "rs0000003", 0.001),  # not Tier 1, rare: ignored
+    ):
+        _insert_allele_definition(
+            ref_db,
+            gene="CYP2C19",
+            allele_name=name,
+            rsid=rsid,
+            variant_allele="A",
+            clinical_functional_status="No function",
+            max_population_frequency=frequency,
+        )
+
+
+def test_load_decisive_alleles_keeps_amp_tier1_and_common_altered_alleles(
+    tmp_path: Path,
+) -> None:
+    ref_db = tmp_path / "famed-reference.db"
+    _seed_cyp2c19_alleles(ref_db)
+
+    assert load_decisive_alleles(ref_db, "CYP2C19") == {
+        "*2": {"rs0000001"},
+        "*35": {"rs0000002"},
+    }
+
+
+def test_load_decisive_alleles_without_frequencies_keeps_every_altered_allele(
+    tmp_path: Path,
+) -> None:
+    ref_db = tmp_path / "famed-reference.db"
+    _insert_allele_definition(
+        ref_db, gene="EXAMPLE1", allele_name="*1", rsid="rs0000009", variant_allele="C"
+    )
+    _insert_allele_definition(
+        ref_db,
+        gene="EXAMPLE1",
+        allele_name="*4",
+        rsid="rs0000009",
+        variant_allele="T",
+        clinical_functional_status="Decreased function",
+    )
+    _insert_allele_definition(
+        ref_db,
+        gene="EXAMPLE1",
+        allele_name="*5",
+        rsid="rs0000009",
+        variant_allele="Y",  # ambiguous IUPAC base never distinguishes
+        clinical_functional_status="No function",
+    )
+
+    assert load_decisive_alleles(ref_db, "EXAMPLE1") == {"*4": {"rs0000009"}}
+
+
+def test_unmeasured_decisive_alleles_treats_no_calls_as_unmeasured() -> None:
+    decisive = {"*2": {"rs0000001"}, "*35": {"rs0000002"}, "*10": {"rs0000003"}}
+    genotype = {"rs0000001": ("G", "A"), "rs0000002": ("-", "-")}
+
+    assert unmeasured_decisive_alleles(decisive, genotype) == ("*10", "*35")
+
+
+def test_split_by_amp_tier1_blocks_only_tier1_for_listed_genes() -> None:
+    assert split_by_amp_tier1("CYP2C19", ("*2", "*9", "*35")) == (("*2",), ("*9", "*35"))
+    assert split_by_amp_tier1("G6PD", ("Asahi",)) == (("Asahi",), ())
+
+
+def _cyp2c19_gene_result(tmp_path: Path, genotyped: dict[str, tuple[str, str]]) -> GeneResult:
+    user = _user_conn()
+    ref_db = tmp_path / "famed-reference.db"
+    _seed_cyp2c19_alleles(ref_db)
+    for rsid in ("rs0000001", "rs0000002", "rs0000003"):
+        _insert_clinvar_gene_rsid(ref_db, gene="CYP2C19", rsid=rsid)
+    for rsid, (allele1, allele2) in genotyped.items():
+        _insert_genotype(user, "dummy_alice", rsid, allele1=allele1, allele2=allele2)
+    return build_gene_results(user, ref_db, "dummy_alice")["CYP2C19"]
+
+
+def test_unmeasured_non_tier1_allele_is_noted_not_blocking(tmp_path: Path) -> None:
+    result = _cyp2c19_gene_result(tmp_path, {"rs0000001": ("G", "G"), "rs0000003": ("G", "G")})
+
+    assert result.unmeasured_decisive_alleles == ()
+    assert result.unmeasured_minor_alleles == ("*35",)
+    assert result.diplotype == "*1/*1"
+
+
+def test_unmeasured_tier1_allele_blocks_the_result(tmp_path: Path) -> None:
+    result = _cyp2c19_gene_result(tmp_path, {"rs0000002": ("G", "G"), "rs0000003": ("G", "G")})
+
+    assert result.unmeasured_decisive_alleles == ("*2",)
+    assert not result.interpreted
+    assert result.diplotype is None
+
+
+def test_load_decisive_alleles_without_amp_list_applies_frequency_cutoff(
+    tmp_path: Path,
+) -> None:
+    ref_db = tmp_path / "famed-reference.db"
+    _insert_allele_definition(
+        ref_db, gene="EXAMPLE2", allele_name="*1", rsid="rs0000011", variant_allele="C"
+    )
+    for name, frequency in (("*2", 0.01), ("*3", 0.0099)):
+        _insert_allele_definition(
+            ref_db,
+            gene="EXAMPLE2",
+            allele_name=name,
+            rsid="rs0000011",
+            variant_allele="T",
+            clinical_functional_status="No function",
+            max_population_frequency=frequency,
+        )
+
+    assert load_decisive_alleles(ref_db, "EXAMPLE2") == {"*2": {"rs0000011"}}

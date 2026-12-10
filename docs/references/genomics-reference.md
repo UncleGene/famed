@@ -22,7 +22,7 @@ Annotation sources are built locally into untracked
 | Source | Content | Approximate scale |
 | :--- | :--- | :--- |
 | ClinVar | Pathogenicity classifications | ~4M variants |
-| CPIC | Pharmacogenes, drug guidelines, allele definitions, and exact diplotype-to-gene-result translations | REST API / 34 pharmacogenes |
+| CPIC | Pharmacogenes, drug guidelines, allele definitions with their highest population-group frequency, and exact diplotype-to-gene-result translations | REST API / 34 pharmacogenes |
 | GenCC (ClinGen subset) | Versioned gene-disease validity and AD/AR inheritance assertions for exact ClinVar identifier matching | ~3.6K ClinGen assertions |
 | gnomAD | Global exome/genome allele frequency for the public ClinVar pathogenic/likely-pathogenic target set | Targeted snapshot |
 
@@ -80,7 +80,9 @@ medication column and the PGx findings ledger.
 - Interpretation state: conservative CPIC star allele calling and source-backed
   per-gene metabolizer or Function results when allele definitions, local
   genotype data, and an exact CPIC diplotype translation are present;
-  `phenotype not interpreted` or `not interpretable` otherwise.
+  `phenotype not interpreted` or `not interpretable` otherwise. A result is
+  withheld while a decisive allele is unmeasured (AMP Tier 1, or 1% CPIC
+  frequency for genes AMP does not cover; ADR-020).
 - When available, the deterministic called diplotype appears only in the optional
   technical appendix for inspection; the main PGx coverage table stays
   phenotype-first.

@@ -153,6 +153,7 @@ CREATE TABLE IF NOT EXISTS cpic_allele_definitions (
     variant_allele TEXT NOT NULL,
     clinical_functional_status TEXT,
     strength TEXT,
+    max_population_frequency REAL,
     PRIMARY KEY (gene, allele_name, rsid)
 );
 
@@ -201,8 +202,15 @@ def open_annotation_db(ref_db_path: Path) -> sqlite3.Connection:
     conn.executescript(ANNOTATION_SCHEMA_SQL)
     _migrate_annotation_meta_columns(conn)
     _migrate_clinvar_variant_columns(conn)
+    _migrate_cpic_allele_columns(conn)
     conn.commit()
     return conn
+
+
+def _migrate_cpic_allele_columns(conn: sqlite3.Connection) -> None:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(cpic_allele_definitions)")}
+    if "max_population_frequency" not in columns:
+        conn.execute("ALTER TABLE cpic_allele_definitions ADD COLUMN max_population_frequency REAL")
 
 
 def _migrate_annotation_meta_columns(conn: sqlite3.Connection) -> None:
@@ -515,6 +523,7 @@ CPIC_ALLELE_DEFINITIONS_URL = "https://api.cpicpgx.org/v1/allele_definition"
 CPIC_SEQUENCE_LOCATION_URL = "https://api.cpicpgx.org/v1/sequence_location"
 CPIC_ALLELE_LOCATION_VALUE_URL = "https://api.cpicpgx.org/v1/allele_location_value"
 CPIC_ALLELE_URL = "https://api.cpicpgx.org/v1/allele"
+CPIC_POPULATION_FREQUENCY_URL = "https://api.cpicpgx.org/v1/population_frequency_view"
 
 _PGX_GENES = [
     "CYP2C19",
@@ -544,6 +553,21 @@ def _fetch_cpic_json(url: str) -> list[dict[str, Any]]:
     if not isinstance(data, list):
         raise ValueError(f"CPIC API returned unexpected type for {url}")
     return data
+
+
+def _max_population_frequencies(
+    rows: list[dict[str, Any]],
+) -> dict[tuple[str, str], float]:
+    """Highest reported frequency of each allele across CPIC population groups."""
+    result: dict[tuple[str, str], float] = {}
+    for row in rows:
+        values = [row.get(key) for key in ("freq_weighted_avg", "freq_avg", "freq_max")]
+        frequency = next((float(value) for value in values if value is not None), None)
+        if frequency is None:
+            continue
+        key = (str(row.get("genesymbol", "")), str(row.get("name", "")))
+        result[key] = max(result.get(key, 0.0), frequency)
+    return result
 
 
 def fetch_cpic_allele_definitions(conn: sqlite3.Connection) -> int:
@@ -603,7 +627,11 @@ def fetch_cpic_allele_definitions(conn: sqlite3.Connection) -> int:
         if gene and name:
             allele_functional[(gene, name)] = status
 
-    rows: list[dict[str, str | None]] = []
+    max_frequency = _max_population_frequencies(
+        _fetch_cpic_json(f"{CPIC_POPULATION_FREQUENCY_URL}?genesymbol=in.({','.join(_PGX_GENES)})")
+    )
+
+    rows: list[dict[str, str | float | None]] = []
     for def_id, ad in allele_def_by_id.items():
         gene = ad.get("genesymbol", "")
         allele_name = ad.get("name", "")
@@ -627,6 +655,7 @@ def fetch_cpic_allele_definitions(conn: sqlite3.Connection) -> int:
                     "variant_allele": variant_allele,
                     "clinical_functional_status": functional_status or None,
                     "strength": strength or None,
+                    "max_population_frequency": max_frequency.get((gene, allele_name)),
                 }
             )
 
@@ -635,10 +664,10 @@ def fetch_cpic_allele_definitions(conn: sqlite3.Connection) -> int:
         """
         INSERT INTO cpic_allele_definitions
             (gene, allele_name, rsid, variant_allele,
-             clinical_functional_status, strength)
+             clinical_functional_status, strength, max_population_frequency)
         VALUES
             (:gene, :allele_name, :rsid, :variant_allele,
-             :clinical_functional_status, :strength)
+             :clinical_functional_status, :strength, :max_population_frequency)
         """,
         rows,
     )
