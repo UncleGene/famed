@@ -12,6 +12,8 @@ Import one person's consumer DNA file and refresh the dependent DNA-derived repo
 - Genotek
 - Nebula Genomics
 - Generic `VCF` / `VCF.GZ`
+- Low-pass sequencing alignments (`CRAM`/`BAM`, GRCh37): run
+  `fm-impute-lowpass-dna` first; it writes an imputed VCF into the inbox
 
 ## Recommended path
 
@@ -39,7 +41,8 @@ Import one person's consumer DNA file and refresh the dependent DNA-derived repo
 ## Notes
 
 - VCF imports preserve build and source-kind provenance when available.
-- Low-quality imputed rows are filtered before persistence.
+- Low-quality imputed rows are filtered before persistence (per-call `GP` below
+  0.9, or site `R2` below 0.3).
 - Use `fm-imputation-readiness` to inspect whether imported DNA is direct-only,
   imputed-but-missing metadata, or ready for a later PRS input-validation slice.
   The readiness report is aggregate-only and does not upload or export DNA.

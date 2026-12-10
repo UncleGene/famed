@@ -51,6 +51,7 @@ so this file never carries an overridden decision.
 | ADR-041 | Medication authorization window | `authorized_through`, C-CDA dates |
 | ADR-042 | Medication contradictions | Per-axis detection, import-time resolution |
 | ADR-043 | Pending-review reports | `pending-review.md`, `fm-review-pending` |
+| ADR-044 | Low-pass sequencing imputation | CRAM/BAM inputs, `fm-impute-lowpass-dna`, GP quality |
 
 ---
 
@@ -1159,3 +1160,48 @@ Status: accepted | Related REQs: REQ-005, REQ-006, REQ-010, REQ-016, REQ-018
 5. Paths that create or resolve review items refresh the affected report.
    An empty report states when absence was established.
 6. Unsupported source families are disclosed as coverage gaps, not guessed.
+
+---
+
+## ADR-044 Low-Pass Sequencing Imputation
+Status: accepted | Related REQs: REQ-011
+
+### Context
+Low-pass whole-genome sequencing (a few reads per position) arrives as a
+multi-gigabyte GRCh37 alignment. At that depth most heterozygous sites show
+only one allele, so direct calls are unreliable. The vendor's raw-data export
+from the same run covers only a fraction of the PGx and ClinVar sites the vault
+interprets. On a measured chromosome, imputation from hard calls (Beagle 5)
+agreed with the vendor file at 96% overall but only 76% on heterozygous sites,
+even at GP >= 0.999. Likelihood-based imputation (Beagle 4.1 `gl=`) agreed at
+99.5% overall and 98% on heterozygous sites.
+
+### Decision
+1. Alignments are not imported directly. The inbox leaves `.cram`/`.bam` files
+   in place and points to `fm-impute-lowpass-dna`.
+2. The helper computes genotype likelihoods at target sites and runs Beagle 4.1
+   in likelihood mode against the 1000 Genomes phase 3 panel. Target sites are
+   the panel's common (MAF >= 1%) biallelic SNPs whose rsID is a CPIC allele
+   site, a ClinVar site, or a site in the vendor raw file. Rare sites are left
+   unmeasured: imputation reports them as confident reference calls from the
+   population prior, which would read as a false negative. Hard-call
+   imputation of low-pass data is not used.
+3. The output VCF keeps `GT:GP` per call and header provenance (GRCh37,
+   imputation method, panel, alignment name and SHA-256; no paths). The
+   importer treats `GP` as the per-call quality and drops calls below 0.9.
+4. A vendor raw file from the same run is required. The result is written
+   only when it agrees with it at >= 95% of shared called sites and >= 90% of
+   the vendor's heterozygous sites (overall agreement alone passes hard-call
+   imputation). Both files are imported; the vendor's calls
+   take precedence at shared sites under the genotyped-over-imputed rule.
+5. The alignment is not retained. The derived VCF is the retained source; the
+   alignment can be re-downloaded from the vendor.
+
+### Consequences
+- A run takes hours of single-threaded Beagle work per chromosome (run in
+  parallel) plus ~20 GB of temporary public downloads.
+- Rare variants are not recovered; carrier screening from this source stays
+  limited to common sites and the vendor file's direct sites.
+- Target sites without any reads are not called (Beagle 4.1 needs likelihoods
+  at every input site).
+- Chromosome X is excluded by default until hemizygous handling is validated.

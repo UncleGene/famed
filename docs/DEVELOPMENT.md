@@ -127,3 +127,4 @@ Skills call these; they are useful for debugging:
 | `scripts/cache.py` | Reference data `status`, `download`, `refresh`, `clean` |
 | `scripts/correct_fact.py`, `scripts/record_user_update.py` | Corrections and dated updates |
 | `scripts/export_fhir.py` | FHIR export and validation |
+| `scripts/impute_lowpass_cram.py` | Low-pass CRAM/BAM to imputed VCF via Beagle 4.1 (`fm-impute-lowpass-dna`, ADR-044) |

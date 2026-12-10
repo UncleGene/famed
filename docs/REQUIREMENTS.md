@@ -402,7 +402,11 @@ Ingest consumer DNA data for PGx, carrier screening, and risk-flag outputs.
 - Raw files stay local; nothing is transmitted without explicit user action.
 - Coverage states: measured, not on chip, no-call.
 - VCF keeps genome build and genotyped vs imputed source; low-quality imputed
-  rows are filtered; genotyped calls win over imputed calls.
+  rows are filtered (per-call `GP` when present, else site `R2`); genotyped
+  calls win over imputed calls.
+- Low-pass sequencing alignments (CRAM/BAM) are held in the inbox and turned
+  into an imputed VCF by `fm-impute-lowpass-dna`, gated on agreement with the
+  vendor raw file; the alignment is not retained (ADR-044).
 - Accepted DNA imports regenerate the Genetics report and its dependents.
 - `fm-imputation-readiness` prints an aggregate readiness report on demand.
 - `fm-prs-validation` validates a pinned PRS model package against imported DNA
@@ -416,7 +420,7 @@ no partial writes.
 Failures roll back. Reports never expose bulk genotypes, weights, or source
 paths.
 
-**Links:** ADR-008, ADR-011, ADR-020, ADR-024, ADR-025, ADR-031, ADR-036, ADR-040 | REFERENCES: genomics-reference.md
+**Links:** ADR-008, ADR-011, ADR-020, ADR-024, ADR-025, ADR-031, ADR-036, ADR-040, ADR-044 | REFERENCES: genomics-reference.md
 
 ---
 

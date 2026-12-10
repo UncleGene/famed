@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import gzip
 import hashlib
+import math
 import re
 import shutil
 import sqlite3
@@ -40,6 +41,8 @@ _PROVIDER_MARKERS: dict[str, tuple[str, ...]] = {
 _MAX_HEADER_LINES = 30
 _MAX_ESTIMATE_SCAN_ROWS = 100_000
 DEFAULT_IMPUTED_QUALITY_FLOOR = 0.3
+# Per-call floor for imputed genotypes that carry FORMAT/GP (ADR-044).
+DEFAULT_GENOTYPE_PROBABILITY_FLOOR = 0.9
 _ZIP_DNA_SUFFIXES = (".txt", ".csv", ".vcf", ".gz", ".vcf.gz")
 
 _PROVIDER_LABELS: dict[str, str] = {
@@ -133,9 +136,9 @@ def _estimate_variant_count(path: Path) -> int:
 
 def _detect_genome_build(lines: list[str]) -> str | None:
     text = "\n".join(lines).lower()
-    if any(marker in text for marker in ("grch38", "hg38", "b38")):
+    if any(marker in text for marker in ("grch38", "hg38", "b38", "build38")):
         return "GRCh38"
-    if any(marker in text for marker in ("grch37", "hg19", "b37")):
+    if any(marker in text for marker in ("grch37", "hg19", "b37", "build37")):
         return "GRCh37"
     return None
 
@@ -266,6 +269,20 @@ def _extract_vcf_quality(info_field: str) -> float | None:
     return None
 
 
+def _genotype_probability(format_keys: list[str], sample_values: list[str]) -> float | None:
+    """Return the called genotype's probability: the largest FORMAT/GP value."""
+    if "GP" not in format_keys:
+        return None
+    gp_idx = format_keys.index("GP")
+    if gp_idx >= len(sample_values):
+        return None
+    try:
+        probability = max(float(value) for value in sample_values[gp_idx].split(","))
+    except ValueError:
+        return None
+    return probability if math.isfinite(probability) else None
+
+
 def _parse_vcf_variants(
     path: Path,
     provider: str,
@@ -273,6 +290,7 @@ def _parse_vcf_variants(
     source_path: str,
     *,
     min_quality: float,
+    min_genotype_probability: float,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     header_lines = _read_header_lines(path)
@@ -298,12 +316,16 @@ def _parse_vcf_variants(
                 alt = parts[4]
                 if "," in alt:
                     continue
-                quality = _extract_vcf_quality(parts[7])
-                row_source_kind = "imputed" if quality is not None else source_kind
-                if row_source_kind == "imputed" and quality is not None and quality < min_quality:
-                    continue
                 format_keys = parts[8].split(":")
                 sample_values = parts[9].split(":")
+                quality = _genotype_probability(format_keys, sample_values)
+                quality_floor = min_genotype_probability
+                if quality is None:
+                    quality = _extract_vcf_quality(parts[7])
+                    quality_floor = min_quality
+                row_source_kind = "imputed" if quality is not None else source_kind
+                if row_source_kind == "imputed" and quality is not None and quality < quality_floor:
+                    continue
                 gt_idx = format_keys.index("GT") if "GT" in format_keys else 0
                 if gt_idx >= len(sample_values):
                     continue
@@ -350,6 +372,7 @@ def parse_dna_variants(
     source_path: str,
     *,
     min_quality: float = DEFAULT_IMPUTED_QUALITY_FLOOR,
+    min_genotype_probability: float = DEFAULT_GENOTYPE_PROBABILITY_FLOOR,
 ) -> list[dict[str, Any]]:
     """Parse a supported raw DNA file into normalised genotype rows.
 
@@ -364,6 +387,7 @@ def parse_dna_variants(
                 person_id,
                 source_path,
                 min_quality=min_quality,
+                min_genotype_probability=min_genotype_probability,
             )
 
     if provider in {"vcf", "nebula"}:
@@ -373,6 +397,7 @@ def parse_dna_variants(
             person_id,
             source_path,
             min_quality=min_quality,
+            min_genotype_probability=min_genotype_probability,
         )
 
     rows: list[dict[str, Any]] = []
@@ -531,6 +556,11 @@ def _ensure_genotype_provenance_columns(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE genotypes ADD COLUMN quality REAL")
     if "genome_build" not in columns:
         conn.execute("ALTER TABLE genotypes ADD COLUMN genome_build TEXT")
+    # Imputed imports look up direct calls per rsID; replacement deletes by source.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_genotypes_person_rsid ON genotypes(person_id, rsid)"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_genotypes_source_path ON genotypes(source_path)")
 
 
 def upsert_dna_import(

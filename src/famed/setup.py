@@ -136,6 +136,8 @@ CREATE TABLE IF NOT EXISTS genotypes (
     genome_build TEXT,
     FOREIGN KEY(person_id) REFERENCES persons(id)
 );
+CREATE INDEX IF NOT EXISTS idx_genotypes_person_rsid ON genotypes(person_id, rsid);
+CREATE INDEX IF NOT EXISTS idx_genotypes_source_path ON genotypes(source_path);
 
 CREATE TABLE IF NOT EXISTS dna_imports (
     id TEXT PRIMARY KEY,

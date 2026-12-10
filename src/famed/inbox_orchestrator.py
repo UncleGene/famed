@@ -104,6 +104,9 @@ PERSON_IMPORT_EXTENSIONS = {".yaml", ".yml"}
 LAB_IMPORT_EXTENSIONS = {".csv", ".pdf"}
 MEDICATION_IMPORT_EXTENSIONS = {".csv"}
 DNA_IMPORT_EXTENSIONS = {".txt", ".csv", ".vcf", ".gz", ".zip"}
+# Sequencing alignments are not imported directly: fm-impute-lowpass-dna turns
+# them into a VCF first (ADR-044). The inbox leaves them in place.
+ALIGNMENT_EXTENSIONS = {".cram", ".bam", ".crai", ".bai"}
 FACT_EXTRACT_SOURCE_EXTENSIONS = {
     "",
     ".htm",
@@ -311,6 +314,18 @@ def _looks_like_medication_csv(path: Path, person_id: str) -> bool:
 
 
 def _route_person_root_file(path: Path, inbox_root: Path, person_id: str) -> InboxRoute:
+    if path.suffix.lower() in ALIGNMENT_EXTENSIONS:
+        return InboxRoute(
+            source_path=path,
+            relative_path=path.relative_to(inbox_root),
+            scope="person",
+            person_id=person_id,
+            category="dna",
+            status=STATE_AWAITING_USER_DECISION,
+            handler=None,
+            reason="sequencing alignment: run fm-impute-lowpass-dna to derive a VCF",
+        )
+
     if _looks_like_health_summary_archive(path):
         return InboxRoute(
             source_path=path,
@@ -994,6 +1009,14 @@ def execute_route(
     approve_pdf: bool = False,
     interactive: bool = False,
 ) -> InboxExecution:
+    if route.source_path.suffix.lower() in ALIGNMENT_EXTENSIONS:
+        return InboxExecution(
+            route=route,
+            exit_code=None,
+            action="skipped",
+            final_state=STATE_AWAITING_USER_DECISION,
+            message=route.reason,
+        )
     if route.status != "routed" or route.handler is None:
         if execute and route.status == STATE_AWAITING_USER_DECISION:
             if _can_try_history_review(route):

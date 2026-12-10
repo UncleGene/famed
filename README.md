@@ -56,7 +56,7 @@ Supported inputs:
 - **History:** visit summaries, discharge notes, imaging and procedure reports
   (PDF, text, scanned TIF via OCR).
 - **DNA:** 23andMe, AncestryDNA, MyHeritage, Genotek, Nebula Genomics, and VCF
-  files.
+  files; low-pass sequencing alignments (CRAM/BAM) via local imputation.
 
 ## How It Works
 
@@ -198,7 +198,7 @@ History, Genes, and Reports.
 | Remove a diagnosis a clinic summary got wrong | `Use fm-correct-fact to refute dummy_alice's "<diagnosis>" dated <date>.` | same |
 | Undo a correction | `Use fm-correct-fact to revoke my correction on …` | [how-to-revoke-manual-override…](docs/procedures/how-to-revoke-manual-override-and-rerun-inference.md) |
 | Ask a question | `Use fm-query to answer: when was dummy_alice's last TSH and was it normal?` | — |
-| Import a DNA file and get the PGx wallet card | Drop the file in the person's inbox, run `fm-ingest-inbox`, then open `genetics.md`. | [how-to-import-dna-data](docs/procedures/how-to-import-dna-data.md) |
+| Import a DNA file and get the PGx wallet card | Drop the file in the person's inbox (a CRAM/BAM needs `fm-impute-lowpass-dna` first), run `fm-ingest-inbox`, then open `genetics.md`. | [how-to-import-dna-data](docs/procedures/how-to-import-dna-data.md) |
 | Check medications for review prompts | `Use fm-generate-medication-safety-alerts for dummy_alice.` | — |
 | Get conversation starters for a check-up | `Use fm-generate-health-advisory for dummy_alice.` | — |
 | Send records to another app | `Use fm-export-fhir for dummy_alice.` | [how-to-export-fhir-r4-bundle](docs/procedures/how-to-export-fhir-r4-bundle.md) |

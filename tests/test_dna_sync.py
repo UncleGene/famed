@@ -299,6 +299,49 @@ def test_parse_vcf_filters_low_quality_imputed_rows(tmp_path: Path) -> None:
     assert imputed["genome_build"] == "GRCh37"
 
 
+_VCF_GP_SAMPLE = (
+    "##fileformat=VCFv4.2\n"
+    "##famed_imputation=low-pass WGS genotype likelihoods imputed with Beagle 4.1\n"
+    "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tSAMPLE\n"
+    "1\t82154\trs4477212\tA\tG\t.\tPASS\t.\tGT:GP\t0|1:0.02,0.97,0.01\n"
+    "1\t752566\trs3094315\tA\tC\t.\tPASS\t.\tGT:GP\t0|0:0.60,0.39,0.01\n"
+    "1\t3764897\trs2500347\tC\tT\t.\tPASS\tDR2=0.05\tGT:GP\t1|1:0,0,1\n"
+)
+
+
+def test_parse_vcf_uses_genotype_probability_per_call(tmp_path: Path) -> None:
+    p = _write(tmp_path, "imputed.vcf", _VCF_GP_SAMPLE)
+    rows = {row["rsid"]: row for row in parse_dna_variants(p, "vcf", "dummy_alice", "src.vcf")}
+
+    # GP wins over a site-level DR2; the uncertain call is dropped, not guessed.
+    assert set(rows) == {"rs4477212", "rs2500347"}
+    assert rows["rs4477212"]["quality"] == 0.97
+    assert (rows["rs4477212"]["allele1"], rows["rs4477212"]["allele2"]) == ("A", "G")
+    assert rows["rs2500347"]["quality"] == 1.0
+    assert all(row["source_kind"] == "imputed" for row in rows.values())
+
+
+def test_parse_vcf_non_finite_genotype_probability_falls_back_to_site_quality(
+    tmp_path: Path,
+) -> None:
+    content = _VCF_GP_SAMPLE.replace("1|1:0,0,1", "1|1:nan,nan,nan")
+    rows = {
+        row["rsid"]: row
+        for row in parse_dna_variants(_write(tmp_path, "i.vcf", content), "vcf", "dummy_alice", "s")
+    }
+    # GP is unusable, so the site DR2 (0.05) applies and drops the call.
+    assert "rs2500347" not in rows
+
+
+def test_detect_build37_reference_marker(tmp_path: Path) -> None:
+    content = _MYHERITAGE_SAMPLE.replace(
+        "# MyHeritage DNA raw data", "##reference=build37\n# MyHeritage DNA raw data", 1
+    )
+    detection = detect_dna_file(_write(tmp_path, "raw.csv", content))
+    assert detection is not None
+    assert detection.genome_build == "GRCh37"
+
+
 def test_parse_vcf_gz(tmp_path: Path) -> None:
     p = tmp_path / "genome.vcf.gz"
     with gzip.open(p, "wt", encoding="utf-8") as fh:
@@ -698,6 +741,24 @@ def test_dna_route_person_root_vcf_accepted(tmp_path: Path) -> None:
     assert route.handler == "import_dna"
     assert route.category == "dna"
     assert route.reason == "person-root inferred DNA route"
+
+
+@pytest.mark.parametrize("name", ["sequencing.cram", "sequencing.bam", "sequencing.cram.crai"])
+def test_alignment_file_waits_in_inbox_for_imputation(tmp_path: Path, name: str) -> None:
+    from famed.inbox_orchestrator import execute_route, inspect_inbox_file
+
+    inbox_root = tmp_path / "inbox"
+    alignment = inbox_root / "dummy_alice" / name
+    alignment.parent.mkdir(parents=True)
+    alignment.write_bytes(b"CRAM\x03\x00")
+
+    route = inspect_inbox_file(alignment, inbox_root)
+    result = execute_route(route, root=tmp_path, inbox_root=inbox_root, execute=True)
+
+    assert route.handler is None
+    assert "fm-impute-lowpass-dna" in route.reason
+    assert result.final_state == "awaiting_user_decision"
+    assert alignment.exists()
 
 
 # ---------------------------------------------------------------------------
