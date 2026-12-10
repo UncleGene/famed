@@ -79,11 +79,10 @@ def _insert_genotype(
     conn.execute(
         """
         INSERT INTO genotypes
-            (id, person_id, rsid, chromosome, position, allele1, allele2, provider, source_path)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (person_id, rsid, chromosome, position, allele1, allele2, provider, source_path)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
-            f"{person_id}-{rsid}",
             person_id,
             rsid,
             "10",

@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import sqlite3
 import zipfile
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -21,7 +22,12 @@ from famed.dna_sync import (
     replace_genotypes_for_source_path,
     upsert_dna_import,
 )
-from famed.setup import SCHEMA_SQL
+from famed.setup import (
+    SCHEMA_SQL,
+    GenotypeMigrationError,
+    initialize_database,
+    migrate_legacy_genotypes,
+)
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -244,13 +250,6 @@ def test_parse_empty_file_raises(tmp_path: Path) -> None:
     p = _write(tmp_path, "empty.txt", "# Only comments\n")
     with pytest.raises(DnaSyncError):
         parse_dna_variants(p, "23andme", "dummy_alice", "src.txt")
-
-
-def test_parse_row_id_stable(tmp_path: Path) -> None:
-    p = _write(tmp_path, "genome.txt", _23ANDME_SAMPLE)
-    rows1 = parse_dna_variants(p, "23andme", "dummy_alice", "src.txt")
-    rows2 = parse_dna_variants(p, "23andme", "dummy_alice", "src.txt")
-    assert rows1[0]["id"] == rows2[0]["id"]
 
 
 def test_parse_direct_rows_include_provenance_defaults(tmp_path: Path) -> None:
@@ -821,3 +820,107 @@ def test_dna_route_myheritage_csv_accepted(tmp_path: Path) -> None:
     parts = ("dummy_bob", "dna", "MyHeritage_raw_dna_data.csv")
     route = _route_person_scoped(genome, inbox_root, parts)
     assert route.handler == "import_dna"
+
+
+# ---------------------------------------------------------------------------
+# compact genotype storage
+# ---------------------------------------------------------------------------
+
+_LEGACY_GENOTYPES_SQL = """
+CREATE TABLE genotypes (
+    id TEXT PRIMARY KEY, person_id TEXT NOT NULL, rsid TEXT NOT NULL,
+    chromosome TEXT NOT NULL, position INTEGER, allele1 TEXT NOT NULL,
+    allele2 TEXT NOT NULL, provider TEXT NOT NULL, source_path TEXT,
+    source_kind TEXT NOT NULL DEFAULT 'genotyped', quality REAL, genome_build TEXT
+);
+CREATE INDEX idx_genotypes_source_path ON genotypes(source_path);
+"""
+
+
+def _legacy_db(rows: Sequence[tuple[object, ...]]) -> sqlite3.Connection:
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(_LEGACY_GENOTYPES_SQL)
+    conn.executemany("INSERT INTO genotypes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    conn.commit()
+    return conn
+
+
+def test_migrate_legacy_genotypes_keeps_every_row() -> None:
+    rows = [
+        ("a", "p1", "rs1", "1", 10, "A", "G", "23andme", "chip.txt", "genotyped", None, None),
+        ("b", "p1", "rs2", "2", 20, "C", "C", "23andme", "chip.txt", "genotyped", None, None),
+        ("c", "p1", "rs1", "1", 10, "A", "A", "vcf", "imp.vcf", "imputed", 0.97, "GRCh37"),
+    ]
+    conn = _legacy_db(rows)
+
+    assert migrate_legacy_genotypes(conn) is True
+    assert migrate_legacy_genotypes(conn) is False
+
+    kind = conn.execute("SELECT type FROM sqlite_master WHERE name = 'genotypes'").fetchone()
+    assert kind == ("view",)
+    migrated = conn.execute(
+        "SELECT person_id, rsid, chromosome, position, allele1, allele2, provider, "
+        "source_path, source_kind, quality, genome_build FROM genotypes ORDER BY source_path, rsid"
+    ).fetchall()
+    assert migrated == sorted((row[1:] for row in rows), key=lambda row: (row[7], row[1]))
+    assert conn.execute("SELECT COUNT(*) FROM genotype_sources").fetchone() == (2,)
+
+
+def test_migrate_legacy_genotypes_refuses_inconsistent_source() -> None:
+    conn = _legacy_db(
+        [
+            ("a", "p1", "rs1", "1", 10, "A", "G", "23andme", "x.txt", "genotyped", None, None),
+            ("b", "p1", "rs2", "1", 11, "A", "G", "23andme", "x.txt", "genotyped", None, "GRCh37"),
+        ]
+    )
+
+    with pytest.raises(GenotypeMigrationError, match="inconsistent sources: 1"):
+        migrate_legacy_genotypes(conn)
+    kind = conn.execute("SELECT type FROM sqlite_master WHERE name = 'genotypes'").fetchone()
+    assert kind == ("table",)
+
+
+def test_genotype_insert_rejects_row_disagreeing_with_its_source() -> None:
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(SCHEMA_SQL)
+    insert = (
+        "INSERT INTO genotypes (person_id, rsid, chromosome, position, allele1, allele2, "
+        "provider, source_path, genome_build) "
+        "VALUES (?, ?, '1', 1, 'A', 'G', '23andme', 'x.txt', ?)"
+    )
+    conn.execute(insert, ("dummy_alice", "rs1", "GRCh37"))
+
+    with pytest.raises(sqlite3.IntegrityError, match="disagrees with its source"):
+        conn.execute(insert, ("dummy_alice", "rs2", "GRCh38"))
+
+
+def test_initialize_database_upgrades_legacy_genotypes_once(tmp_path: Path) -> None:
+    db_path = tmp_path / "famed.db"
+    legacy = _legacy_db(
+        [("a", "p1", "rs1", "1", 10, "A", "G", "23andme", "chip.txt", "genotyped", None, None)]
+    )
+    legacy.execute("VACUUM INTO ?", (str(db_path),))
+
+    initialize_database(db_path)
+    initialize_database(db_path)
+
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT person_id, rsid, allele1 FROM genotypes").fetchall() == [
+            ("p1", "rs1", "A")
+        ]
+
+
+def test_genotype_delete_drops_a_source_only_when_empty() -> None:
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(SCHEMA_SQL)
+    for rsid in ("rs1", "rs2"):
+        conn.execute(
+            "INSERT INTO genotypes (person_id, rsid, chromosome, allele1, allele2, provider, "
+            "source_path) VALUES ('dummy_alice', ?, '1', 'A', 'G', '23andme', 'x.txt')",
+            (rsid,),
+        )
+
+    conn.execute("DELETE FROM genotypes WHERE rsid = 'rs1'")
+    assert conn.execute("SELECT COUNT(*) FROM genotype_sources").fetchone() == (1,)
+    conn.execute("DELETE FROM genotypes WHERE rsid = 'rs2'")
+    assert conn.execute("SELECT COUNT(*) FROM genotype_sources").fetchone() == (0,)

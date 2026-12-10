@@ -221,11 +221,6 @@ def extract_chip_version(path: Path) -> str | None:
     return None
 
 
-def _genotype_row_id(person_id: str, source_path: str, rsid: str) -> str:
-    raw = f"{person_id}|{source_path}|{rsid}".encode()
-    return hashlib.sha1(raw).hexdigest()
-
-
 def _find_dna_header(fh: Any) -> tuple[list[str], str] | tuple[None, None]:
     """Scan *fh* for the column header line; return (fieldnames, delimiter) or (None, None).
 
@@ -345,7 +340,6 @@ def _parse_vcf_variants(
                     allele1, allele2 = sorted((alleles[indices[0]], alleles[indices[1]]))
                 rows.append(
                     {
-                        "id": _genotype_row_id(person_id, source_path, rsid),
                         "person_id": person_id,
                         "rsid": rsid,
                         "chromosome": chromosome,
@@ -434,7 +428,6 @@ def parse_dna_variants(
 
                 rows.append(
                     {
-                        "id": _genotype_row_id(person_id, source_path, rsid),
                         "person_id": person_id,
                         "rsid": rsid,
                         "chromosome": chromosome,
@@ -478,8 +471,17 @@ def replace_genotypes_for_source_path(
     rows: list[dict[str, Any]],
 ) -> int:
     """Delete existing genotype rows for source_path and bulk-insert new ones."""
-    _ensure_genotype_provenance_columns(conn)
-    conn.execute("DELETE FROM genotypes WHERE source_path = ?", (source_path,))
+    legacy = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name = 'genotypes' AND type = 'table'"
+    ).fetchone()
+    if legacy:
+        raise DnaSyncError("legacy genotype table; run scripts/setup.py --skip-keychain first")
+    source = conn.execute(
+        "SELECT id FROM genotype_sources WHERE source_path = ?", (source_path,)
+    ).fetchone()
+    if source is not None:
+        conn.execute("DELETE FROM genotype_calls WHERE source_id = ?", (source[0],))
+        conn.execute("DELETE FROM genotype_sources WHERE id = ?", (source[0],))
     inserted = 0
     direct_rows: list[dict[str, Any]] = []
     for row in rows:
@@ -520,11 +522,11 @@ def replace_genotypes_for_source_path(
     return inserted
 
 
-_GENOTYPE_INSERT_SQL = """INSERT OR REPLACE INTO genotypes
-   (id, person_id, rsid, chromosome, position,
+_GENOTYPE_INSERT_SQL = """INSERT INTO genotypes
+   (person_id, rsid, chromosome, position,
     allele1, allele2, provider, source_path,
     source_kind, quality, genome_build)
-   VALUES (:id, :person_id, :rsid, :chromosome, :position,
+   VALUES (:person_id, :rsid, :chromosome, :position,
            :allele1, :allele2, :provider, :source_path,
            :source_kind, :quality, :genome_build)"""
 
@@ -544,23 +546,6 @@ def _insert_genotype_row(
     source_kind: str,
 ) -> None:
     conn.execute(_GENOTYPE_INSERT_SQL, _genotype_insert_values(row, source_kind))
-
-
-def _ensure_genotype_provenance_columns(conn: sqlite3.Connection) -> None:
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(genotypes)")}
-    if "source_kind" not in columns:
-        conn.execute(
-            "ALTER TABLE genotypes ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'genotyped'"
-        )
-    if "quality" not in columns:
-        conn.execute("ALTER TABLE genotypes ADD COLUMN quality REAL")
-    if "genome_build" not in columns:
-        conn.execute("ALTER TABLE genotypes ADD COLUMN genome_build TEXT")
-    # Imputed imports look up direct calls per rsID; replacement deletes by source.
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_genotypes_person_rsid ON genotypes(person_id, rsid)"
-    )
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_genotypes_source_path ON genotypes(source_path)")
 
 
 def upsert_dna_import(

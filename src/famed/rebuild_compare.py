@@ -113,7 +113,7 @@ PROVENANCE_COLUMNS = {
         "evidence_snippet",
     ),
     "dna_imports": ("id", "source_path"),
-    "genotypes": ("id", "source_path"),
+    "genotypes": ("source_path",),
 }
 VOLATILE_COLUMNS = frozenset(
     {

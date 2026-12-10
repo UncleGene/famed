@@ -47,3 +47,6 @@ python scripts/setup.py --skip-keychain
 ```
 
 - If the vault exists already, setup will only add missing template files and directories.
+- An older database's flat genotype table is moved into compact storage on the
+  next setup run. If its rows cannot be moved without losing information, setup
+  stops with `GenotypeMigrationError` and leaves the table unchanged.

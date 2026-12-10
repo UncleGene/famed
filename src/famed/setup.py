@@ -19,6 +19,66 @@ from famed.storage_contract import (
     configured_storage_roots,
 )
 
+# Genotype calls are stored compactly: per-source facts (person, provider,
+# path, build) once in genotype_sources, per-call facts in genotype_calls keyed
+# by (source, rsID). The `genotypes` view restores the flat row shape for
+# readers; its INSTEAD OF triggers are the single write path.
+GENOTYPE_STORAGE_STATEMENTS: tuple[str, ...] = (
+    """CREATE TABLE IF NOT EXISTS genotype_sources (
+    id INTEGER PRIMARY KEY,
+    person_id TEXT NOT NULL REFERENCES persons(id),
+    provider TEXT NOT NULL,
+    source_path TEXT NOT NULL UNIQUE,
+    genome_build TEXT
+)""",
+    "CREATE INDEX IF NOT EXISTS idx_genotype_sources_person ON genotype_sources(person_id)",
+    """CREATE TABLE IF NOT EXISTS genotype_calls (
+    source_id INTEGER NOT NULL REFERENCES genotype_sources(id),
+    rsid TEXT NOT NULL,
+    chromosome TEXT NOT NULL,
+    position INTEGER,
+    allele1 TEXT NOT NULL,
+    allele2 TEXT NOT NULL,
+    imputed INTEGER NOT NULL DEFAULT 0,
+    quality REAL,
+    PRIMARY KEY (source_id, rsid)
+) WITHOUT ROWID""",
+    """CREATE VIEW IF NOT EXISTS genotypes AS
+SELECT s.person_id, c.rsid, c.chromosome, c.position, c.allele1, c.allele2,
+       s.provider, s.source_path,
+       CASE c.imputed WHEN 1 THEN 'imputed' ELSE 'genotyped' END AS source_kind,
+       c.quality, s.genome_build
+FROM genotype_calls AS c JOIN genotype_sources AS s ON s.id = c.source_id""",
+    """CREATE TRIGGER IF NOT EXISTS genotypes_insert INSTEAD OF INSERT ON genotypes
+BEGIN
+    SELECT RAISE(ABORT, 'genotype source_kind must be genotyped or imputed')
+    WHERE COALESCE(NEW.source_kind, 'genotyped') NOT IN ('genotyped', 'imputed');
+    SELECT RAISE(ABORT, 'genotype row disagrees with its source person, provider or build')
+    FROM genotype_sources
+    WHERE source_path = NEW.source_path
+      AND (person_id IS NOT NEW.person_id OR provider IS NOT NEW.provider
+           OR genome_build IS NOT NEW.genome_build);
+    INSERT OR IGNORE INTO genotype_sources (person_id, provider, source_path, genome_build)
+    VALUES (NEW.person_id, NEW.provider, NEW.source_path, NEW.genome_build);
+    INSERT OR REPLACE INTO genotype_calls
+        (source_id, rsid, chromosome, position, allele1, allele2, imputed, quality)
+    VALUES (
+        (SELECT id FROM genotype_sources WHERE source_path = NEW.source_path),
+        NEW.rsid, NEW.chromosome, NEW.position, NEW.allele1, NEW.allele2,
+        COALESCE(NEW.source_kind, 'genotyped') = 'imputed', NEW.quality
+    );
+END""",
+    """CREATE TRIGGER IF NOT EXISTS genotypes_delete INSTEAD OF DELETE ON genotypes
+BEGIN
+    DELETE FROM genotype_calls
+    WHERE source_id = (SELECT id FROM genotype_sources WHERE source_path = OLD.source_path)
+      AND rsid = OLD.rsid;
+    DELETE FROM genotype_sources
+    WHERE source_path = OLD.source_path
+      AND NOT EXISTS (SELECT 1 FROM genotype_calls WHERE source_id = genotype_sources.id);
+END""",
+)
+
 SCHEMA_SQL = (
     """
 CREATE TABLE IF NOT EXISTS persons (
@@ -121,24 +181,6 @@ CREATE TABLE IF NOT EXISTS sync_conflicts (
     + AUDIT_EVENTS_SCHEMA_SQL
     + DEDUP_LINKS_SCHEMA_SQL
     + """
-CREATE TABLE IF NOT EXISTS genotypes (
-    id TEXT PRIMARY KEY,
-    person_id TEXT NOT NULL,
-    rsid TEXT NOT NULL,
-    chromosome TEXT NOT NULL,
-    position INTEGER,
-    allele1 TEXT NOT NULL,
-    allele2 TEXT NOT NULL,
-    provider TEXT NOT NULL,
-    source_path TEXT,
-    source_kind TEXT NOT NULL DEFAULT 'genotyped',
-    quality REAL,
-    genome_build TEXT,
-    FOREIGN KEY(person_id) REFERENCES persons(id)
-);
-CREATE INDEX IF NOT EXISTS idx_genotypes_person_rsid ON genotypes(person_id, rsid);
-CREATE INDEX IF NOT EXISTS idx_genotypes_source_path ON genotypes(source_path);
-
 CREATE TABLE IF NOT EXISTS dna_imports (
     id TEXT PRIMARY KEY,
     person_id TEXT NOT NULL,
@@ -152,6 +194,8 @@ CREATE TABLE IF NOT EXISTS dna_imports (
 );
 
 """
+    + ";\n".join(GENOTYPE_STORAGE_STATEMENTS)
+    + ";\n"
 )
 
 
@@ -220,9 +264,105 @@ def ensure_data_directories(root: Path) -> None:
         path.mkdir(parents=True, exist_ok=True)
 
 
+class GenotypeMigrationError(RuntimeError):
+    """The legacy genotype table cannot be moved without losing information."""
+
+
+_LEGACY_GENOTYPE_COLUMNS = (
+    "person_id, rsid, chromosome, position, allele1, allele2, provider, source_path, "
+    "source_kind, quality, genome_build"
+)
+
+
+def migrate_legacy_genotypes(conn: sqlite3.Connection) -> bool:
+    """Move a flat legacy `genotypes` table into compact genotype storage.
+
+    Lossless or nothing: the move fails closed when a source's rows disagree on
+    person, provider or build, a row lacks a source path or has an unknown
+    source_kind, and it commits only after the view reproduces every legacy row.
+    Commits any pending work first. Returns whether a migration ran.
+    """
+    kind = conn.execute("SELECT type FROM sqlite_master WHERE name = 'genotypes'").fetchone()
+    if kind is None or kind[0] != "table":
+        return False
+    conn.commit()
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(genotypes)")}
+    for column, ddl in (
+        ("source_kind", "TEXT NOT NULL DEFAULT 'genotyped'"),
+        ("quality", "REAL"),
+        ("genome_build", "TEXT"),
+    ):
+        if column not in columns:
+            conn.execute(f"ALTER TABLE genotypes ADD COLUMN {column} {ddl}")
+    problems = conn.execute(
+        """
+        SELECT
+            (SELECT COUNT(*) FROM genotypes WHERE source_path IS NULL OR source_path = ''),
+            (SELECT COUNT(*) FROM genotypes
+             WHERE COALESCE(source_kind, 'genotyped') NOT IN ('genotyped', 'imputed')),
+            (SELECT COUNT(*) FROM (
+                SELECT source_path FROM genotypes GROUP BY source_path
+                HAVING COUNT(DISTINCT person_id) > 1 OR COUNT(DISTINCT provider) > 1
+                    OR COUNT(DISTINCT COALESCE(genome_build, '')) > 1))
+        """
+    ).fetchone()
+    if any(problems):
+        raise GenotypeMigrationError(
+            "legacy genotypes cannot be compacted losslessly "
+            f"(no source path: {problems[0]}, unknown source_kind: {problems[1]}, "
+            f"inconsistent sources: {problems[2]})"
+        )
+    try:
+        conn.execute("BEGIN")
+        conn.execute("ALTER TABLE genotypes RENAME TO genotypes_legacy")
+        for index in ("idx_genotypes_person_rsid", "idx_genotypes_source_path"):
+            conn.execute(f"DROP INDEX IF EXISTS {index}")
+        for statement in GENOTYPE_STORAGE_STATEMENTS:
+            conn.execute(statement)
+        conn.execute(
+            """
+            INSERT INTO genotype_sources (person_id, provider, source_path, genome_build)
+            SELECT MIN(person_id), MIN(provider), source_path, MIN(genome_build)
+            FROM genotypes_legacy GROUP BY source_path ORDER BY source_path
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO genotype_calls
+                (source_id, rsid, chromosome, position, allele1, allele2, imputed, quality)
+            SELECT s.id, g.rsid, g.chromosome, g.position, g.allele1, g.allele2,
+                   COALESCE(g.source_kind, 'genotyped') = 'imputed', g.quality
+            FROM genotypes_legacy AS g JOIN genotype_sources AS s USING (source_path)
+            """
+        )
+        mismatched = conn.execute(
+            f"""
+            SELECT COUNT(*) FROM (
+                SELECT {_LEGACY_GENOTYPE_COLUMNS} FROM genotypes_legacy
+                EXCEPT SELECT {_LEGACY_GENOTYPE_COLUMNS} FROM genotypes)
+            """
+        ).fetchone()[0]
+        counts = conn.execute(
+            "SELECT (SELECT COUNT(*) FROM genotypes_legacy), (SELECT COUNT(*) FROM genotypes)"
+        ).fetchone()
+        if mismatched or counts[0] != counts[1]:
+            raise GenotypeMigrationError(
+                f"compacted genotypes differ from legacy rows ({mismatched} unmatched, "
+                f"{counts[0]} legacy vs {counts[1]} compact)"
+            )
+        conn.execute("DROP TABLE genotypes_legacy")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return True
+
+
 def initialize_database(db_path: Path) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(db_path) as conn:
+        if migrate_legacy_genotypes(conn):
+            conn.execute("VACUUM")  # reclaim the space the legacy table held
         conn.executescript(SCHEMA_SQL)
         # Migration: add vault_synced_at to persons for existing databases.
         columns = {row[1] for row in conn.execute("PRAGMA table_info(persons)")}
@@ -297,15 +437,6 @@ def initialize_database(db_path: Path) -> None:
                 "WHERE loinc_code IS NOT NULL AND TRIM(loinc_code) != '' "
                 "AND (loinc_code_origin IS NULL OR loinc_code_origin = '')"
             )
-        genotype_columns = {row[1] for row in conn.execute("PRAGMA table_info(genotypes)")}
-        if "source_kind" not in genotype_columns:
-            conn.execute(
-                "ALTER TABLE genotypes ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'genotyped'"
-            )
-        if "quality" not in genotype_columns:
-            conn.execute("ALTER TABLE genotypes ADD COLUMN quality REAL")
-        if "genome_build" not in genotype_columns:
-            conn.execute("ALTER TABLE genotypes ADD COLUMN genome_build TEXT")
         conn.commit()
 
 

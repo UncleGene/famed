@@ -36,12 +36,11 @@ def _insert_genotype(
     conn.execute(
         """
         INSERT INTO genotypes
-            (id, person_id, rsid, chromosome, position, allele1, allele2, provider,
+            (person_id, rsid, chromosome, position, allele1, allele2, provider,
              source_path, source_kind, quality, genome_build)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
-            f"{person_id}-{rsid}-{source_kind}",
             person_id,
             rsid,
             "1",
@@ -49,7 +48,7 @@ def _insert_genotype(
             "A",
             "G",
             "vcf" if source_kind == "imputed" else "23andme",
-            "data/processed/dummy_alice/Genes/genome.txt",
+            f"data/processed/{person_id}/Genes/{source_kind}-{genome_build}.txt",
             source_kind,
             quality,
             genome_build,

@@ -76,17 +76,11 @@ implementation.
    reference to what to re-download from the vendor; sweep data the vault and DB
    keep without need. Must keep source-first authority (ADR-003) and reversible,
    audited removal (ADR-006); likely amends ADR-017 and ADR-044.
-   - **DB compaction, no information lost.** `famed.db` is 1.2 GB, almost all
-     `genotypes` (3.2M rows: ~575 MB table, ~540 MB indexes). Per-import facts
-     repeated on every row (`source_path` ~84 bytes with 5 distinct values,
-     `provider`, `person_id`, `genome_build`) move to `dna_imports` behind a
-     small integer key; the 292 MB `source_path` index goes with them. The
-     ~40-byte text `id` duplicates `(person_id, rsid)` and carries its own
-     168 MB index next to `idx_genotypes_person_rsid`; proposed: key rows by
-     import and rsID (design pending user confirmation; callers include
-     `dna_sync.py`, `carrier_screening.py`, `rebuild_compare.py`, `setup.py`). Then check the remaining tables (`audit_events` 33 MB) for
-     the same kind of repetition. Verify by comparing every genotype and
-     report before and after.
+   - **Further lossless DB compaction.** Remaining candidates: `audit_events`
+     (98k rows, about 38 MB with its index, mostly repeated restore and
+     stale-marking events with repeated paths) and `genotype_calls`
+     (92 MB: text rsIDs and allele pairs). Audit rows are append-only
+     provenance (ADR-006), so any compaction must keep every event recoverable.
 2. **DB-authoritative records (ADR-045).** Decided: record facts move into
    `famed.db`; the vault keeps reports and person pages. Slices, each reversible,
    audited and verified by replay comparison before any note is deleted:
