@@ -50,3 +50,6 @@ python scripts/setup.py --skip-keychain
 - An older database's flat genotype table is moved into compact storage on the
   next setup run. If its rows cannot be moved without losing information, setup
   stops with `GenotypeMigrationError` and leaves the table unchanged.
+- An older database's flat audit table is moved the same way, keeping every
+  event and its order; on any difference setup stops with `AuditMigrationError`
+  and leaves the table unchanged.

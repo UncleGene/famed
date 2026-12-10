@@ -67,7 +67,7 @@ Authority: `user_correction / user_update > retained source > vault note > famed
 | Index | `data/famed.db` | Derived; rebuildable from higher layers. |
 | Reference cache | `data/reference/`, `famed-reference.db` | RxNorm, LOINC, CPIC, ClinVar, GenCC, targeted gnomAD (ADR-011). |
 | Findings ledger | `ledger/findings.jsonl` | Append-only (ADR-027). |
-| Audit | `audit_events` table | Append-only; never treated as current state (ADR-043). |
+| Audit | `audit_events` view over `audit_event_rows` and `audit_texts` (each repeated text stored once; the view's triggers are the write path) | Append-only; never treated as current state (ADR-043). |
 
 Provenance: every vault note and DB row carries the repo-relative retained
 `data/processed/...` path. History refutations live in

@@ -26,7 +26,8 @@ from famed.setup import copy_template_tree, initialize_database
 
 EXPECTED_TARGET_TABLES = frozenset(
     {
-        "audit_events",
+        "audit_event_rows",
+        "audit_texts",
         "dna_imports",
         "family_links",
         "genotype_calls",
@@ -303,6 +304,8 @@ def reset_existing_target_to_identity(
     copy_template_tree(template_root, target_vault, overwrite=True)
     with sqlite3.connect(target_db) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
+        # Sorted order deletes child tables first (audit_event_rows before audit_texts,
+        # genotype_calls before genotype_sources), as foreign_keys = ON requires.
         for table in NON_IDENTITY_TARGET_TABLES:
             conn.execute(f"DELETE FROM {table}")
         conn.commit()

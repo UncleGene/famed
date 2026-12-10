@@ -15,7 +15,10 @@ from typing import Any
 
 from famed.storage_contract import (
     AUDIT_EVENTS_SCHEMA_SQL,
+    AUDIT_EVENTS_SCHEMA_STATEMENTS,
+    AUDIT_TEXT_COLUMNS,
     DEDUP_LINKS_SCHEMA_SQL,
+    audit_text_keys_sql,
     configured_storage_roots,
 )
 
@@ -358,11 +361,73 @@ def migrate_legacy_genotypes(conn: sqlite3.Connection) -> bool:
     return True
 
 
+class AuditMigrationError(RuntimeError):
+    """The legacy audit table cannot be moved without losing an event."""
+
+
+_LEGACY_AUDIT_COLUMNS = "rowid, id, " + ", ".join(AUDIT_TEXT_COLUMNS) + ", occurred_at"
+
+
+def migrate_legacy_audit_events(conn: sqlite3.Connection) -> bool:
+    """Move a flat legacy `audit_events` table into compact audit storage.
+
+    Every event keeps its rowid, id, texts and timestamp; the move commits only
+    after the view reproduces every legacy row (ADR-006). Commits any pending
+    work first. Returns whether a migration ran.
+    """
+    kind = conn.execute("SELECT type FROM sqlite_master WHERE name = 'audit_events'").fetchone()
+    if kind is None or kind[0] != "table":
+        return False
+    conn.commit()
+    try:
+        conn.execute("BEGIN")
+        conn.execute("ALTER TABLE audit_events RENAME TO audit_events_legacy")
+        for statement in AUDIT_EVENTS_SCHEMA_STATEMENTS:
+            conn.execute(statement)
+        conn.execute(
+            "INSERT OR IGNORE INTO audit_texts (text) "
+            + " UNION ".join(
+                f"SELECT {column} FROM audit_events_legacy WHERE {column} IS NOT NULL"
+                for column in AUDIT_TEXT_COLUMNS
+            )
+        )
+        conn.execute(
+            f"""
+            INSERT INTO audit_event_rows (seq, id, {", ".join(AUDIT_TEXT_COLUMNS)}, occurred_at)
+            SELECT l.rowid, l.id, {audit_text_keys_sql("l")}, l.occurred_at
+            FROM audit_events_legacy AS l ORDER BY l.rowid
+            """
+        )
+        mismatched = conn.execute(
+            f"""
+            SELECT COUNT(*) FROM (
+                SELECT {_LEGACY_AUDIT_COLUMNS} FROM audit_events_legacy
+                EXCEPT SELECT {_LEGACY_AUDIT_COLUMNS} FROM audit_events)
+            """
+        ).fetchone()[0]
+        counts = conn.execute(
+            "SELECT (SELECT COUNT(*) FROM audit_events_legacy), (SELECT COUNT(*) FROM audit_events)"
+        ).fetchone()
+        if mismatched or counts[0] != counts[1]:
+            raise AuditMigrationError(
+                f"compacted audit events differ from legacy rows ({mismatched} unmatched, "
+                f"{counts[0]} legacy vs {counts[1]} compact)"
+            )
+        conn.execute("DROP TABLE audit_events_legacy")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    return True
+
+
 def initialize_database(db_path: Path) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(db_path) as conn:
-        if migrate_legacy_genotypes(conn):
-            conn.execute("VACUUM")  # reclaim the space the legacy table held
+        migrated = migrate_legacy_genotypes(conn)
+        migrated = migrate_legacy_audit_events(conn) or migrated
+        if migrated:
+            conn.execute("VACUUM")  # reclaim the space the legacy tables held
         conn.executescript(SCHEMA_SQL)
         # Migration: add vault_synced_at to persons for existing databases.
         columns = {row[1] for row in conn.execute("PRAGMA table_info(persons)")}

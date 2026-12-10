@@ -198,10 +198,10 @@ def test_database_audit_keeps_schema_finding_for_empty_shared_projection(
 ) -> None:
     stores = _stores(tmp_path)
     with sqlite3.connect(stores[1]) as conn:
-        conn.execute("DROP TABLE audit_events")
+        conn.execute("DROP VIEW audit_events")
         conn.execute("CREATE TABLE audit_events (working_detail TEXT)")
     with sqlite3.connect(stores[4]) as conn:
-        conn.execute("DROP TABLE audit_events")
+        conn.execute("DROP VIEW audit_events")
         conn.execute("CREATE TABLE audit_events (redriven_detail TEXT)")
 
     audit = compare_rebuild(

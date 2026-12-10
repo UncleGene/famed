@@ -76,11 +76,8 @@ implementation.
    reference to what to re-download from the vendor; sweep data the vault and DB
    keep without need. Must keep source-first authority (ADR-003) and reversible,
    audited removal (ADR-006); likely amends ADR-017 and ADR-044.
-   - **Further lossless DB compaction.** Remaining candidates: `audit_events`
-     (98k rows, about 38 MB with its index, mostly repeated restore and
-     stale-marking events with repeated paths) and `genotype_calls`
-     (92 MB: text rsIDs and allele pairs). Audit rows are append-only
-     provenance (ADR-006), so any compaction must keep every event recoverable.
+   - **Further lossless DB compaction.** Remaining candidate: `genotype_calls`
+     (about 94 MB: text rsIDs and allele pairs).
 2. **DB-authoritative records (ADR-045).** Decided: record facts move into
    `famed.db`; the vault keeps reports and person pages. Slices, each reversible,
    audited and verified by replay comparison before any note is deleted:

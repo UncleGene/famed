@@ -165,19 +165,65 @@ VALID_AUDIT_EVENT_TYPES: tuple[AuditEventType, ...] = (
     AUDIT_VITAL_IMPORT_NEEDS_REVIEW,
 )
 
-AUDIT_EVENTS_SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS audit_events (
-    id TEXT PRIMARY KEY,
-    event_type TEXT NOT NULL,
-    subject_type TEXT NOT NULL,
-    subject_id TEXT,
-    source_path TEXT,
-    status TEXT,
-    resolution TEXT,
-    message TEXT,
-    occurred_at TEXT DEFAULT CURRENT_TIMESTAMP
-);
-"""
+# Audit events repeat a few hundred paths and a few thousand messages across
+# ~100k rows, so every text column is stored once in audit_texts and referenced
+# by key. The `audit_events` view restores the flat row shape, including the
+# insertion-ordered `rowid` readers sort on; its INSTEAD OF triggers are the
+# write path. Nothing is dropped: every event keeps its id, texts and timestamp.
+AUDIT_TEXT_COLUMNS = (
+    "event_type",
+    "subject_type",
+    "subject_id",
+    "source_path",
+    "status",
+    "resolution",
+    "message",
+)
+_TEXT_KEYS = ", ".join(
+    f"{column} INTEGER REFERENCES audit_texts(id)" for column in AUDIT_TEXT_COLUMNS
+)
+_NEW_TEXTS = ", ".join(f"(NEW.{column})" for column in AUDIT_TEXT_COLUMNS)
+
+
+def audit_text_keys_sql(row: str) -> str:
+    """Comma-separated `audit_texts` key lookups for each text column of `row`."""
+    return ", ".join(
+        f"(SELECT id FROM audit_texts WHERE text = {row}.{column})" for column in AUDIT_TEXT_COLUMNS
+    )
+
+
+_NEW_TEXT_KEYS = audit_text_keys_sql("NEW")
+AUDIT_EVENTS_SCHEMA_STATEMENTS: tuple[str, ...] = (
+    "CREATE TABLE IF NOT EXISTS audit_texts (id INTEGER PRIMARY KEY, text TEXT NOT NULL UNIQUE)",
+    f"""CREATE TABLE IF NOT EXISTS audit_event_rows (
+    seq INTEGER PRIMARY KEY,
+    id TEXT,
+    {_TEXT_KEYS},
+    occurred_at TEXT,
+    CHECK (event_type IS NOT NULL AND subject_type IS NOT NULL)
+)""",
+    "CREATE VIEW IF NOT EXISTS audit_events AS\nSELECT r.seq AS rowid, r.id, "
+    + ", ".join(
+        f"(SELECT text FROM audit_texts WHERE id = r.{column}) AS {column}"
+        for column in AUDIT_TEXT_COLUMNS
+    )
+    + ", r.occurred_at\nFROM audit_event_rows AS r",
+    f"""CREATE TRIGGER IF NOT EXISTS audit_events_insert INSTEAD OF INSERT ON audit_events
+BEGIN
+    INSERT OR IGNORE INTO audit_texts (text) VALUES {_NEW_TEXTS};
+    INSERT INTO audit_event_rows (seq, id, {", ".join(AUDIT_TEXT_COLUMNS)}, occurred_at)
+    VALUES (NEW.rowid, NEW.id, {_NEW_TEXT_KEYS}, COALESCE(NEW.occurred_at, CURRENT_TIMESTAMP));
+END""",
+    f"""CREATE TRIGGER IF NOT EXISTS audit_events_update INSTEAD OF UPDATE ON audit_events
+BEGIN
+    INSERT OR IGNORE INTO audit_texts (text) VALUES {_NEW_TEXTS};
+    UPDATE audit_event_rows
+    SET (id, {", ".join(AUDIT_TEXT_COLUMNS)}, occurred_at) =
+        (NEW.id, {_NEW_TEXT_KEYS}, NEW.occurred_at)
+    WHERE seq = OLD.rowid;
+END""",
+)
+AUDIT_EVENTS_SCHEMA_SQL = ";\n".join(AUDIT_EVENTS_SCHEMA_STATEMENTS) + ";\n"
 
 DEDUP_SUBJECT_MEDICATION = "medication"
 DEDUP_SUBJECT_LAB_RESULT = "lab_result"
@@ -247,7 +293,14 @@ def validate_audit_event_type(value: str) -> AuditEventType:
 
 
 def ensure_audit_events_table(conn: sqlite3.Connection) -> None:
-    conn.execute(AUDIT_EVENTS_SCHEMA_SQL)
+    """Create compact audit storage unless `audit_events` already exists.
+
+    A legacy flat `audit_events` table stays writable as is; setup migrates it.
+    """
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'audit_events'").fetchone():
+        return
+    for statement in AUDIT_EVENTS_SCHEMA_STATEMENTS:
+        conn.execute(statement)
 
 
 def ensure_dedup_links_table(conn: sqlite3.Connection) -> None:
