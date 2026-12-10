@@ -21,13 +21,13 @@ Annotation sources are built locally into untracked
 
 | Source | Content | Approximate scale |
 | :--- | :--- | :--- |
-| ClinVar | Pathogenicity classifications | ~4M variants |
+| ClinVar | Pathogenicity classifications, kept only where famed reads them: pathogenic-labelled variants plus every variant in a CPIC gene (until CPIC is cached, every variant) | ~380K variants |
 | CPIC | Pharmacogenes, drug guidelines, allele definitions with their highest population-group frequency, and exact diplotype-to-gene-result translations | REST API / 34 pharmacogenes |
 | GenCC (ClinGen subset) | Versioned gene-disease validity and AD/AR inheritance assertions for exact ClinVar identifier matching | ~3.6K ClinGen assertions |
 | gnomAD | Global exome/genome allele frequency for the public ClinVar pathogenic/likely-pathogenic target set | Targeted snapshot |
 
 The standard profile (CPIC + ClinVar + the ClinGen-origin GenCC subset +
-targeted gnomAD) is approximately 1.2 GB.
+targeted gnomAD) is approximately 150 MB.
 
 ### GenCC inheritance contract
 

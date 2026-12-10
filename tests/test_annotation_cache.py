@@ -558,6 +558,24 @@ def test_max_population_frequencies_takes_highest_group_value() -> None:
 
 
 class TestFetchClinvarData:
+    @pytest.mark.parametrize(
+        ("cpic_gene", "expected"),
+        [("CYP2C19", ["rs2108622"]), ("BRCA1", ["rs2108622", "rs80338943"])],
+    )
+    def test_keeps_only_pathogenic_or_cpic_gene_rows_once_cpic_is_cached(
+        self, open_db: sqlite3.Connection, cpic_gene: str, expected: list[str]
+    ) -> None:
+        open_db.execute(
+            "INSERT INTO cpic_pairs (drug, gene, cpiclevel) VALUES ('exampledrug', ?, 'A')",
+            (cpic_gene,),
+        )
+
+        count = fetch_clinvar_data(open_db, source_override=_make_clinvar_stream())
+
+        rsids = [r[0] for r in open_db.execute("SELECT rsid FROM clinvar_variants ORDER BY rsid")]
+        assert rsids == expected
+        assert count == len(expected)
+
     def test_writes_rows(self, open_db: sqlite3.Connection) -> None:
         count = fetch_clinvar_data(open_db, source_override=_make_clinvar_stream())
         assert count == 2

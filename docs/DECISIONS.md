@@ -1221,9 +1221,10 @@ even at GP >= 0.999. Likelihood-based imputation (Beagle 4.1 `gl=`) agreed at
 2. The helper computes genotype likelihoods at target sites and runs Beagle 4.1
    in likelihood mode against the 1000 Genomes phase 3 panel. Target sites are
    the panel's common (MAF >= 1%) biallelic SNPs whose rsID is a CPIC allele
-   site, a ClinVar site, or a site in the vendor raw file. Rare sites are left
-   unmeasured: imputation reports them as confident reference calls from the
-   population prior, which would read as a false negative. Hard-call
+   site, a cached ClinVar site (pathogenic-labelled or in a CPIC gene), or a
+   site in the vendor raw file. Rare sites are left unmeasured: imputation
+   reports them as confident reference calls from the population prior, which
+   would read as a false negative. Hard-call
    imputation of low-pass data is not used.
 3. The output VCF keeps `GT:GP` per call and header provenance (GRCh37,
    imputation method, panel, alignment name and SHA-256; no paths). The

@@ -736,6 +736,30 @@ def _stream_clinvar_rows(text_stream: io.TextIOBase) -> Generator[dict[str, Any]
         }
 
 
+def _clinvar_interpreted_genes(conn: sqlite3.Connection) -> frozenset[str] | None:
+    """Genes whose ClinVar rows are kept whatever their significance.
+
+    These are the CPIC genes: PGx coverage maps their genotyped rsIDs to genes
+    through ClinVar rows of any significance. None (keep every row) when no CPIC
+    data is cached yet, so a refresh never drops rows it cannot classify.
+    """
+    genes = {
+        str(row[0])
+        for row in conn.execute(
+            "SELECT gene FROM cpic_pairs UNION SELECT gene FROM cpic_allele_definitions"
+        )
+        if row[0]
+    }
+    return frozenset(genes | set(_PGX_GENES)) if genes else None
+
+
+def _clinvar_row_is_interpreted(row: dict[str, Any], keep_genes: frozenset[str]) -> bool:
+    """Whether any famed reader uses this row: a pathogenic-labelled call, or a CPIC gene."""
+    return "pathogenic" in str(row.get("significance") or "").lower() or (
+        row.get("gene") in keep_genes
+    )
+
+
 def fetch_clinvar_data(
     conn: sqlite3.Connection,
     *,
@@ -743,12 +767,14 @@ def fetch_clinvar_data(
 ) -> int:
     """Download and parse ClinVar variant_summary.txt.gz, writing to clinvar_variants.
 
-    Clears the table before writing so refresh is idempotent. Streams the
-    gzip-compressed file to avoid loading it into memory.  Accepts an optional
-    ``source_override`` text stream for testing without network access.
-    Returns the number of rows written.
+    Keeps only rows a famed reader uses (`_clinvar_row_is_interpreted`); the
+    rest of ClinVar is public and re-downloadable. Clears the table before
+    writing so refresh is idempotent. Streams the gzip-compressed file to avoid
+    loading it into memory. Accepts an optional ``source_override`` text stream
+    for testing without network access. Returns the number of rows written.
     """
     conn.execute("DELETE FROM clinvar_variants")
+    keep_genes = _clinvar_interpreted_genes(conn)
 
     count = 0
     batch: list[dict[str, Any]] = []
@@ -777,6 +803,8 @@ def fetch_clinvar_data(
 
     try:
         for row in _stream_clinvar_rows(stream):
+            if keep_genes is not None and not _clinvar_row_is_interpreted(row, keep_genes):
+                continue
             batch.append(row)
             count += 1
             if len(batch) >= _CLINVAR_BATCH_SIZE:
