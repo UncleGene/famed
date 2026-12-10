@@ -49,6 +49,7 @@ AuditEventType = Literal[
     "placeholder_import_accepted",
     "sync_resolution_recorded",
     "dependent_output_marked_stale",
+    "dna_source_path_migrated",
     "vital_import_needs_review",
 ]
 
@@ -124,6 +125,7 @@ AUDIT_INBOX_ROUTE_QUARANTINED: AuditEventType = "inbox_route_quarantined"
 AUDIT_PLACEHOLDER_IMPORT_ACCEPTED: AuditEventType = "placeholder_import_accepted"
 AUDIT_SYNC_RESOLUTION_RECORDED: AuditEventType = "sync_resolution_recorded"
 AUDIT_DEPENDENT_OUTPUT_MARKED_STALE: AuditEventType = "dependent_output_marked_stale"
+AUDIT_DNA_SOURCE_PATH_MIGRATED: AuditEventType = "dna_source_path_migrated"
 AUDIT_VITAL_IMPORT_NEEDS_REVIEW: AuditEventType = "vital_import_needs_review"
 VALID_AUDIT_EVENT_TYPES: tuple[AuditEventType, ...] = (
     AUDIT_HISTORY_IMPORT_NEEDS_REVIEW,
@@ -159,6 +161,7 @@ VALID_AUDIT_EVENT_TYPES: tuple[AuditEventType, ...] = (
     AUDIT_PLACEHOLDER_IMPORT_ACCEPTED,
     AUDIT_SYNC_RESOLUTION_RECORDED,
     AUDIT_DEPENDENT_OUTPUT_MARKED_STALE,
+    AUDIT_DNA_SOURCE_PATH_MIGRATED,
     AUDIT_VITAL_IMPORT_NEEDS_REVIEW,
 )
 

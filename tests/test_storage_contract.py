@@ -7,6 +7,7 @@ import pytest
 
 from famed.storage_contract import (
     AUDIT_DEPENDENT_OUTPUT_MARKED_STALE,
+    AUDIT_DNA_SOURCE_PATH_MIGRATED,
     AUDIT_HISTORY_IMPORT_NEEDS_REVIEW,
     AUDIT_IMMUNIZATION_IMPORT_ACCEPTED,
     AUDIT_INBOX_ROUTE_QUARANTINED,
@@ -92,6 +93,7 @@ def test_storage_contract_validates_audit_event_types() -> None:
         == "lab_observation_resolution_recorded"
     )
     assert validate_audit_event_type(AUDIT_LAB_SOURCE_PATH_MIGRATED) == "lab_source_path_migrated"
+    assert validate_audit_event_type(AUDIT_DNA_SOURCE_PATH_MIGRATED) == "dna_source_path_migrated"
     assert (
         validate_audit_event_type(AUDIT_PLACEHOLDER_IMPORT_ACCEPTED)
         == "placeholder_import_accepted"
