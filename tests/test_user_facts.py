@@ -201,3 +201,27 @@ def test_migration_keeps_a_history_note_whose_rows_the_db_would_merge(tmp_path: 
     assert note.exists()
     assert (vault / NOTE).exists()
     assert conn.execute("SELECT COUNT(*) FROM user_history_updates").fetchone() == (0,)
+
+
+def test_setup_migrates_then_exports_and_backs_up_only_when_it_changed_something(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from famed import setup
+
+    conn, _vault, _processed = _legacy_store(tmp_path, note_dose="10 mg")
+    conn.close()
+    (tmp_path / "data").mkdir()
+    (tmp_path / "famed.db").rename(tmp_path / "data" / "famed.db")
+    (tmp_path / "processed").rename(tmp_path / "data" / "processed")
+    (tmp_path / "vault-template").symlink_to(setup.repo_root() / "vault-template")
+    monkeypatch.setattr(setup, "repo_root", lambda: tmp_path)
+    monkeypatch.setattr(setup, "run_dependency_check", lambda *_a, **_k: 0)
+    monkeypatch.setattr("sys.argv", ["setup", "--vault-path", "vault", "--skip-keychain"])
+
+    assert setup.main() == 0
+    assert setup.main() == 0
+
+    assert len(list((tmp_path / "data" / "backups").iterdir())) == 1
+    export = tmp_path / "data" / "exports" / f"{PERSON}-user-facts.md"
+    assert "Synthetic Medicine" in export.read_text(encoding="utf-8")
+    assert not (tmp_path / "vault" / NOTE).exists()

@@ -66,7 +66,7 @@ Authority: `user_correction / user_update > retained source > vault note > famed
 | Vault | `famed-vault/` | Human-readable record (ADR-009, ADR-010). |
 | Index | `data/famed.db` | Derived for source-derived records; rebuildable from higher layers. The only store of user-authored facts. |
 | History and vitals tables | `history_records`, `history_facts`, `vitals` in `famed.db` | Rebuilt per person from that person's History and Vitals notes after every write (`record_tables.py`); user-authored history facts are not mirrored (next row); notes stay authoritative until ADR-045 moves readers and writers to the DB. |
-| User-authored facts | `famed.db` only: `user_update`/`user_correction` rows in `lab_results` and `medications`, plus `user_history_updates` and `history_refutations` (`user_facts.py`) | No note or retained copy (ADR-045). Each user write backs up the DB to `data/backups/` (five newest kept) and refreshes `data/exports/<person_id>-user-facts.md`. |
+| User-authored facts | `famed.db` only: `user_update`/`user_correction` rows in `lab_results` and `medications`, plus `user_history_updates` and `history_refutations` (`user_facts.py`) | No note or retained copy (ADR-045). Each user write backs up the DB to `data/backups/` (five newest kept) and refreshes `data/exports/<person_id>-user-facts.md`; `scripts/setup.py` refreshes every export. |
 | Reference cache | `data/reference/`, `famed-reference.db` | RxNorm, LOINC, CPIC, ClinVar, GenCC, targeted gnomAD (ADR-011). |
 | Findings ledger | `ledger/findings.jsonl` | Append-only (ADR-027). |
 | Audit | `audit_events` view over `audit_event_rows` and `audit_texts` (each repeated text stored once; the view's triggers are the write path) | Append-only; never treated as current state (ADR-043). |

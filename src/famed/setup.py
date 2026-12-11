@@ -23,7 +23,7 @@ from famed.storage_contract import (
     configured_storage_roots,
 )
 from famed.user_fact_migration import migrate_legacy_user_fact_notes
-from famed.user_facts import USER_FACT_STATEMENTS, backup_database
+from famed.user_facts import USER_FACT_STATEMENTS, backup_database, write_user_facts_export
 
 # Genotype calls are stored compactly: per-source facts (person, provider,
 # path, build) once in genotype_sources, per-call facts in genotype_calls keyed
@@ -742,6 +742,9 @@ def main() -> int:
         migrated = migrate_legacy_user_fact_notes(
             conn, vault_root, configured_storage_roots(root).processed
         )
+        # famed.db is the only copy of user facts: keep every person's export current.
+        for (person_id,) in conn.execute("SELECT id FROM persons ORDER BY id").fetchall():
+            write_user_facts_export(conn, person_id, db_path.parent / "exports")
     if not (migrated.rekeyed_rows or migrated.removed_files):
         backup.unlink(missing_ok=True)
     if migrated.removed_files:
