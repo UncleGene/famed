@@ -158,3 +158,14 @@ def test_impute_chromosome_resumes_only_after_finished_beagle(
 
     assert any("beagle.jar" in command for command in seen) is expect_beagle
     assert seen[-1].startswith("mv -f")
+
+
+def test_chromosome_x_panel_is_made_diploid_for_beagle(tmp_path: Path) -> None:
+    inputs = _inputs(tmp_path)
+
+    x_panel = chromosome_commands(inputs, "X", tmp_path / "work" / "chrX")[0]
+    autosome_panel = chromosome_commands(inputs, "22", tmp_path / "work" / "chr22")[0]
+
+    assert "-f 2" in x_panel
+    assert x_panel.index("norm") < x_panel.index("+fixploidy") < x_panel.index("annotate")
+    assert "+fixploidy" not in autosome_panel

@@ -106,7 +106,8 @@ def chromosome_commands(inputs: ImputationInputs, chromosome: str, work: Path) -
     1. Panel: biallelic panel SNPs whose rsID is a target and whose panel
        allele frequency is common (MAF >= 1%). Low-pass imputation cannot see
        rare variants; it would report them as confident reference calls from
-       the population prior, so they stay unmeasured (ADR-044).
+       the population prior, so they stay unmeasured (ADR-044). chrX haploid
+       male panel calls become homozygous diploid, as Beagle 4.1 requires.
     2. Likelihoods: pileup of the alignment at those sites. Sites without reads
        are dropped (Beagle 4.1 rejects rows without likelihoods).
     3. Beagle 4.1 in likelihood mode (``gl=``): phases and refines every site
@@ -135,6 +136,13 @@ def chromosome_commands(inputs: ImputationInputs, chromosome: str, work: Path) -
         + " | "
         + _cmd("bcftools", "norm", "-d", "exact", "-Ou")
         + " | "
+        # The chrX panel stores male calls as haploid, which Beagle 4.1 rejects as
+        # missing an allele; a hemizygous call is written as its homozygous pair.
+        + (
+            _cmd("bcftools", "+fixploidy", "-Ou", "-", "--", "-f", "2") + " | "
+            if chromosome == "X"
+            else ""
+        )
         + _cmd("bcftools", "annotate", "-x", "INFO,^FORMAT/GT", "-Oz", "-o", panel),
         _cmd("bcftools", "index", "-t", "-f", panel),
         _cmd("bcftools", "query", "-f", r"%CHROM\t%POS\t%REF,%ALT\n", panel)
