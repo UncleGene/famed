@@ -26,7 +26,6 @@ from famed.retained_replay import (
     RETAINED_SEMANTIC_DECISIONS_SCHEMA_V3,
     RETAINED_SEMANTIC_DECISIONS_SCHEMA_V4,
     RETAINED_SEMANTIC_DECISIONS_SCHEMA_V5,
-    authority_backed_medication_narrative_matches_snapshot,
     build_retained_reprocess_registry,
     copy_retained_sources,
     load_retained_history_decisions,
@@ -509,13 +508,6 @@ def test_copy_retained_sources_is_isolated_and_rejects_target_extras(tmp_path: P
     extra.write_text("not from source", encoding="utf-8")
     with pytest.raises(ReprocessError, match="outside the source corpus"):
         copy_retained_sources(source_root=source, target_root=target)
-
-    copied = copy_retained_sources(
-        source_root=source,
-        target_root=target,
-        allowed_target_files={Path("unexpected.txt")},
-    )
-    assert copied == [target / "dummy_person" / "Labs" / "panel.csv"]
 
 
 def test_replay_storage_rejects_cross_overlaps_and_allows_external_target(
@@ -2164,156 +2156,6 @@ def test_batch_medication_refreshes_fhir_once_per_person(
     )
 
     assert calls == ["dummy_person"]
-
-
-def test_batch_defers_user_update_snapshots_to_authority_overlay(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    processed_root = tmp_path / "processed"
-    source = processed_root / "dummy_person" / "Medications" / "dated-update"
-    source.parent.mkdir(parents=True, exist_ok=True)
-    source.write_text(
-        "---\n"
-        "person_id: dummy_person\n"
-        "record_type: medication\n"
-        "category: medications\n"
-        "date: 2099-01-01\n"
-        "---\n",
-        encoding="utf-8",
-    )
-
-    class UnexpectedRegistry:
-        def handler_for(self, *_args: object) -> ReprocessRegistration:
-            raise AssertionError("authority overlay source must not reach medical handlers")
-
-    monkeypatch.setattr(
-        "famed.retained_replay.build_retained_reprocess_registry",
-        lambda **_kwargs: UnexpectedRegistry(),
-    )
-
-    summary = replay_retained_medical_sources(
-        root=tmp_path,
-        vault_root=tmp_path / "vault",
-        processed_root=processed_root,
-        conn=sqlite3.connect(":memory:"),
-    )
-
-    assert summary.count("unsupported") == 1
-    assert (
-        summary.items[0].message == "user-update snapshot deferred to the authority-overlay stage"
-    )
-
-
-def test_authority_backed_medication_narrative_requires_exact_snapshot_match(
-    tmp_path: Path,
-) -> None:
-    processed_root = tmp_path / "processed"
-    medications = processed_root / "dummy_person" / "Medications"
-    medications.mkdir(parents=True)
-    narrative = medications / "2099-01-01 Synthetic Medication Updates"
-    narrative.write_text(
-        "Synthetic Medication Updates\n\nCurrent:\n\n"
-        "Examplemed 25 mg from 2099-01-02; 50 mg from 2099-01-05; "
-        "100 mg from 2099-01-09 (daily)\n",
-        encoding="utf-8",
-    )
-    snapshot = medications / "2099-01-01-dummy_person-medications"
-    snapshot.write_text(
-        "---\n"
-        "person_id: dummy_person\n"
-        "record_type: medication\n"
-        "category: medications\n"
-        "date: '2099-01-01'\n"
-        "---\n\n"
-        "| medication_name | medication_type | rxnorm_cui | dose | frequency "
-        "| status | start_date | end_date | evidence |\n"
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
-        "| Examplemed | prescription |  | 25 mg | daily | active | 2099-01-02 "
-        "| 2099-01-04 |  |\n"
-        "| Examplemed | prescription |  | 50 mg | daily | active | 2099-01-05 "
-        "| 2099-01-08 |  |\n"
-        "| Examplemed | prescription |  | 100 mg | daily | active | 2099-01-09 |  |  |\n",
-        encoding="utf-8",
-    )
-
-    assert authority_backed_medication_narrative_matches_snapshot(
-        narrative,
-        processed_root,
-    )
-
-    snapshot_content = snapshot.read_text(encoding="utf-8")
-    snapshot.write_text(
-        snapshot_content.replace("date: '2099-01-01'", "date: '2099-01-02'"),
-        encoding="utf-8",
-    )
-    assert not authority_backed_medication_narrative_matches_snapshot(
-        narrative,
-        processed_root,
-    )
-
-    snapshot.write_text(
-        snapshot_content.replace("100 mg", "75 mg"),
-        encoding="utf-8",
-    )
-    assert not authority_backed_medication_narrative_matches_snapshot(
-        narrative,
-        processed_root,
-    )
-
-
-def test_batch_defers_exact_authority_backed_medication_narrative(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    processed_root = tmp_path / "processed"
-    medications = processed_root / "dummy_person" / "Medications"
-    medications.mkdir(parents=True)
-    (medications / "2099-01-01 Synthetic Medication Updates").write_text(
-        "Synthetic Medication Updates\n\nCurrent:\n\n"
-        "Examplemed 25 mg from 2099-01-02; 50 mg from 2099-01-05 (daily)\n",
-        encoding="utf-8",
-    )
-    (medications / "2099-01-01-dummy_person-medications").write_text(
-        "---\n"
-        "person_id: dummy_person\n"
-        "record_type: medication\n"
-        "category: medications\n"
-        "date: '2099-01-01'\n"
-        "---\n\n"
-        "| medication_name | medication_type | rxnorm_cui | dose | frequency "
-        "| status | start_date | end_date | evidence |\n"
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
-        "| Examplemed | prescription |  | 25 mg | daily | active | 2099-01-02 "
-        "| 2099-01-04 |  |\n"
-        "| Examplemed | prescription |  | 50 mg | daily | active | 2099-01-05 |  |  |\n",
-        encoding="utf-8",
-    )
-
-    class UnexpectedRegistry:
-        def handler_for(self, *_args: object) -> ReprocessRegistration:
-            raise AssertionError("authority-backed narrative must not reach medical handlers")
-
-    monkeypatch.setattr(
-        "famed.retained_replay.build_retained_reprocess_registry",
-        lambda **_kwargs: UnexpectedRegistry(),
-    )
-
-    summary = replay_retained_medical_sources(
-        root=tmp_path,
-        vault_root=tmp_path / "vault",
-        processed_root=processed_root,
-        conn=sqlite3.connect(":memory:"),
-    )
-
-    assert summary.count("unsupported") == 2
-    narrative_item = next(
-        item for item in summary.items if "Medication Updates" in item.source_path.name
-    )
-    assert (
-        narrative_item.message
-        == "authority-backed medication narrative deferred to the authority-overlay stage"
-    )
 
 
 def test_batch_deduplicates_fhir_refresh_for_mixed_lab_and_medication_person(

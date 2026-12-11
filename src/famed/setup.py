@@ -22,6 +22,8 @@ from famed.storage_contract import (
     audit_text_keys_sql,
     configured_storage_roots,
 )
+from famed.user_fact_migration import migrate_legacy_user_fact_notes
+from famed.user_facts import USER_FACT_STATEMENTS, backup_database
 
 # Genotype calls are stored compactly: per-source facts (person, provider,
 # path, build) once in genotype_sources, per-call facts in genotype_calls keyed
@@ -198,7 +200,7 @@ CREATE TABLE IF NOT EXISTS dna_imports (
 );
 
 """
-    + ";\n".join((*GENOTYPE_STORAGE_STATEMENTS, *RECORD_TABLE_STATEMENTS))
+    + ";\n".join((*GENOTYPE_STORAGE_STATEMENTS, *RECORD_TABLE_STATEMENTS, *USER_FACT_STATEMENTS))
     + ";\n"
 )
 
@@ -735,6 +737,19 @@ def main() -> int:
     initialize_database(db_path)
     with sqlite3.connect(db_path) as conn:
         sync_household_record_tables(conn, vault_root)
+        conn.commit()
+        backup = backup_database(db_path, db_path.parent / "backups")
+        migrated = migrate_legacy_user_fact_notes(
+            conn, vault_root, configured_storage_roots(root).processed
+        )
+    if not (migrated.rekeyed_rows or migrated.removed_files):
+        backup.unlink(missing_ok=True)
+    if migrated.removed_files:
+        print(
+            f"Moved user-authored facts into the database: {migrated.rekeyed_rows} rows re-keyed, "
+            f"{migrated.history_facts} history facts, {migrated.refutations} refutations; "
+            f"{len(migrated.removed_files)} legacy notes and copies removed."
+        )
 
     keychain_status = "Skipped keychain setup by request."
     if not args.skip_keychain:

@@ -1043,7 +1043,7 @@ def _find_user_corrected_medication(
     """Return (source_path, dose, frequency) for a matching user-authored medication row.
 
     Matches rows with ``source_type`` of ``'user_correction'`` or ``'user_update'`` so
-    that dated update notes (REQ-024) receive the same re-import protection as explicit
+    that dated user updates (REQ-024) receive the same re-import protection as explicit
     corrections (REQ-023).
     """
     rows = conn.execute(
@@ -1285,7 +1285,7 @@ def replace_medications_for_source_path(
         for medication in medications
         if medication.get("person_id")
     )
-    # Keep explicit user corrections and user update notes authoritative across re-imports.
+    # Keep explicit user corrections and dated user update rows authoritative across re-imports.
     conn.execute(
         """
         DELETE FROM medications

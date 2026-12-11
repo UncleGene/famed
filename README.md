@@ -79,7 +79,8 @@ data/inbox/<person>/  ──►  your AI agent runs fm-ingest-inbox
 - The agent you already use is the AI. famed does not call any model service
   itself and needs no API keys.
 - Original documents are kept unchanged in `data/processed/`. The vault is the
-  readable record; the SQLite database is a rebuildable index.
+  readable record; the SQLite database indexes it and is rebuildable from the
+  documents, except for facts you enter yourself, which live only there.
 
 ## Requirements
 
@@ -114,7 +115,8 @@ python scripts/setup.py               # creates the vault, database, and folders
 | `data/inbox/` | Where you drop new files |
 | `data/processed/` | Original documents, kept after import |
 | `data/quarantine/` | Files that need your attention |
-| `data/famed.db` | Local search index |
+| `data/famed.db` | Local database; the only copy of facts you enter yourself |
+| `data/backups/`, `data/exports/` | Automatic database copies and a readable list of your entered facts, refreshed on each update or correction |
 
 All of these are git-ignored. Re-running setup only adds what is missing. On
 Linux, or to skip the macOS Keychain step, use
@@ -192,7 +194,7 @@ History, Genes, and Reports.
 |---|---|---|
 | Add new documents after a visit | `Use fm-ingest-inbox to process my inbox.` | [how-to-add-medical-history](docs/procedures/how-to-add-medical-history.md) |
 | Prepare for an appointment | `Use fm-prepare-doctor-visit for dummy_alice.` Print or share the packet. | — |
-| Record something that isn't in any document ("started vitamin D 2000 IU today", a home blood-pressure reading) | `Use fm-record-user-update for dummy_alice: …` | [how-to-add-medication](docs/procedures/how-to-add-medication.md) |
+| Record something that isn't in any document ("started vitamin D 2000 IU today", a home blood-pressure reading) | `Use fm-record-user-update for dummy_alice: …` | [how-to-recalculate-after-data-correction](docs/procedures/how-to-recalculate-after-data-correction.md) |
 | See what needs your decision | `Use fm-review-pending.` | [how-to-review-pending-items](docs/procedures/how-to-review-pending-items.md) |
 | Fix a misread value | `Use fm-correct-fact to correct dummy_alice's glucose on 2024-01-15 to 88 mg/dL.` | [how-to-correct-auto-imported-value](docs/procedures/how-to-correct-auto-imported-value.md) |
 | Remove a diagnosis a clinic summary got wrong | `Use fm-correct-fact to refute dummy_alice's "<diagnosis>" dated <date>.` | same |

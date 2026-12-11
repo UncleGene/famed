@@ -1,6 +1,6 @@
 ---
 name: fm-record-user-update
-description: Record user-authored fact updates for a person on a given date. Persists same-day updates into category-specific dated authoritative notes in the vault; each note carries source-level authority for its recorded facts (REQ-024, ADR-005). Re-imports of the originating source will respect those update notes exactly as they respect explicit corrections.
+description: Record user-authored fact updates for a person on a given date. Persists same-day updates as dated rows in famed.db that outrank any imported source (REQ-024, ADR-005, ADR-045), after backing up the database, and refreshes the person's readable export of user facts. Re-imports respect those rows exactly as they respect explicit corrections.
 metadata:
   reasoning_class: medium
   category: business-logic
@@ -8,7 +8,7 @@ metadata:
   minimum_capability: C2
   capability_reference: docs/references/model-capability-matrix.md
   status: active
-  links: REQ-003, REQ-009, REQ-024, ADR-003, ADR-002, ADR-001, ADR-008, ADR-014, ADR-015, ADR-004, ADR-008, ADR-005
+  links: REQ-003, REQ-009, REQ-024, ADR-001, ADR-002, ADR-003, ADR-004, ADR-005, ADR-008, ADR-014, ADR-015, ADR-045
 ---
 
 # When to use
@@ -22,7 +22,7 @@ Use this skill when the user wants to record one or more fact changes that are n
 - Recording a diagnosis, procedure, or clinical finding that was communicated verbally or in a non-importable format
 - Any other user-directed fact update across medication, lab, or history categories
 
-All updates reported on the same calendar date for the same person are consolidated by category into dated update notes. Calling this skill a second time on the same date merges the new facts into the existing same-category note rather than creating a duplicate. Same-day updates to the same medication use snapshot semantics: the later value replaces the earlier one.
+All updates reported on the same calendar date for the same person are stored in `famed.db` under that date and category (source key `user_update:<person_id>/<date>/<category>`). No vault note or retained copy is written. Calling this skill a second time on the same date merges the new facts into that date's update rather than creating a duplicate. Same-day updates to the same medication use snapshot semantics: the later value replaces the earlier one.
 
 Do not use this skill for correcting a specific past imported value in-place (use `fm-correct-fact`), for reprocessing a source file (use `fm-reprocess-source`), or for processing inbox documents (use `fm-ingest-inbox`).
 
@@ -127,22 +127,16 @@ Do not use this skill for correcting a specific past imported value in-place (us
 
 6. **Report the outcome.** Show the user:
    - How many new facts were recorded by category
-   - The vault note paths, when that category was recorded:
-     - Medications: `Records/<person_id>/Medications/<date>-<person_id>-medications.md`
-     - Labs: `Records/<person_id>/Labs/<date>-<person_id>-labs.md`
-     - History: `Records/<person_id>/History/<date>-<person_id>-history.md`
-   - The retained source paths (for re-importability):
-     - Medications: `data/processed/<person_id>/Medications/<date>-<person_id>-medications`
-     - Labs: `data/processed/<person_id>/Labs/<date>-<person_id>-labs`
-     - History: `data/processed/<person_id>/History/<date>-<person_id>-history`
-   - Which reports were regenerated (`current-medications.md`, `lab-results.md`)
-   - Note: "These updates carry source-level authority, are stored as retained sources, and will be preserved across re-imports and vault rebuilds."
+   - The backup taken before the write (`data/backups/famed-<stamp>.db`; the
+     five newest are kept)
+   - The refreshed export, `data/exports/<person_id>-user-facts.md`
+   - Which reports were regenerated (`current-medications.md`, `lab-results.md`,
+     `medical-history-summary.md`)
+   - Note: "These updates outrank imported sources and are preserved across
+     re-imports and vault rebuilds."
 
-   Rebuild discovers medication and lab update notes from their DB rows. It
-   discovers History update notes directly from their canonical dated vault
-   paths because History has no DB row. A History note declaring
-   `source_document` or `source_path` is retained-source review material and
-   must not be treated as a dated user update.
+   Rebuild copies these rows, with corrections and history refutations, from
+   the source `famed.db`.
 
 # Skeptic pass
 
@@ -151,9 +145,6 @@ Do not use this skill for correcting a specific past imported value in-place (us
 - Is `status` valid (`active`, `discontinued`)? Default to `active` for new starts.
 - For labs: does `test_name` appear to be a valid test? Does `observed_at` parse as a date?
 - For history: is `description` non-empty and meaningful?
-- For history: verify the dated update note does not declare
-  `source_document` or `source_path`; those fields indicate imported-source
-  provenance rather than user-authored authority.
 - Is the person_id a known person in the vault? Check `Persons/` directory. If not found, stop and ask.
 - Does the date string parse as a valid ISO 8601 date (YYYY-MM-DD)? Reject non-conforming dates.
 - Is any medication already covered by an existing `user_correction` row for the same person? If so, note this to the user — recording the update may conflict; use `fm-correct-fact` to update the correction value instead.
@@ -170,25 +161,17 @@ After `scripts/record_user_update.py` succeeds:
 User updates recorded:
   Person:  <person_id>
   Date:    <date>
-  Vault notes:
-    - Records/<person_id>/Medications/<date>-<person_id>-medications.md  (if medications recorded)
-    - Records/<person_id>/Labs/<date>-<person_id>-labs.md                (if labs recorded)
-    - Records/<person_id>/History/<date>-<person_id>-history.md          (if history recorded)
-  Retained sources:
-    - data/processed/<person_id>/Medications/<date>-<person_id>-medications  (if medications recorded)
-    - data/processed/<person_id>/Labs/<date>-<person_id>-labs                (if labs recorded)
-    - data/processed/<person_id>/History/<date>-<person_id>-history          (if history recorded)
   Facts:   <N> medication(s), <M> lab(s), <K> history fact(s)
+  Backup:  data/backups/famed-<stamp>.db
+  Export:  data/exports/<person_id>-user-facts.md
 
 Artifacts regenerated:
   - Records/<person_id>/Reports/current-medications.md       (if medications recorded)
   - Records/<person_id>/Reports/lab-results.md               (if labs recorded)
-  - Records/<person_id>/Medications/_index.md                (if medications recorded)
-  - Records/<person_id>/Labs/_index.md                       (if labs recorded)
-  - Records/<person_id>/History/_index.md                    (if history recorded)
+  - Records/<person_id>/Reports/medical-history-summary.md   (if history recorded)
 
-Note: These updates carry source-level authority, are stored as retained sources,
-and will be preserved across re-imports and vault rebuilds.
+Note: These updates outrank imported sources and are preserved across
+re-imports and vault rebuilds.
 ```
 
 # Hand-off

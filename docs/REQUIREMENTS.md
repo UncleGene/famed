@@ -34,7 +34,7 @@ Status values: `active`, `planned`.
 | REQ-021 | Privacy and security | Local-first, tracked-file privacy, network rules |
 | REQ-022 | Success criteria | Product-level acceptance |
 | REQ-023 | Fact corrections | User corrections, refutation, revocation |
-| REQ-024 | Dated update notes | User-authored updates |
+| REQ-024 | Dated user updates | User-authored updates |
 | REQ-025 | Flagged for discussion | Out-of-range and trending labs report |
 
 ---
@@ -684,9 +684,10 @@ Status: active
 A user's explicit correction outranks every later import of the same fact.
 
 **Behavior:**
-- `fm-correct-fact` applies a correction immediately: vault note and DB row
-  updated, `source_type: user_correction`, audit event with actor, reason, old
-  and new values.
+- `fm-correct-fact` applies a correction immediately: after a backup of
+  `famed.db`, the DB row is written with `source_type: user_correction`, the
+  person's user-facts export is refreshed, and an audit event records actor,
+  reason, old and new values.
 - Re-imports skip user-corrected rows (non-interactive: emit
   `skipped_user_correction`; interactive with a differing value: keep / accept /
   revoke).
@@ -701,7 +702,7 @@ A user's explicit correction outranks every later import of the same fact.
 #### Dose correction
 - Given a supplement row imported at `100 mcg`
 - When the user corrects it to `200 mcg`
-- Then the row and note show `200 mcg` with `source_type: user_correction`, an
+- Then the row shows `200 mcg` with `source_type: user_correction`, an
   audit event records both values, and re-importing the source does not
   overwrite it.
 
@@ -719,53 +720,50 @@ A user's explicit correction outranks every later import of the same fact.
 - Then the import value is skipped and `skipped_user_correction` is recorded.
 
 **Acceptance:** No live correction is overwritten. Every correction, skip, and
-revocation is audited. Correction and revocation are idempotent. Regenerated
-notes keep `source_type: user_correction`.
+revocation is audited. Correction and revocation are idempotent. Rebuilt rows,
+copied from the source DB, keep `source_type: user_correction`.
 
 **Links:** ADR-001, ADR-003, ADR-004, ADR-006, ADR-025, ADR-042 | See also: REQ-005, REQ-024
 
 ---
 
-## REQ-024 Dated Update Notes
+## REQ-024 Dated User Updates
 Status: active
 
-User-authored updates on a given date are consolidated into dated notes that
-carry source-level authority.
+User-authored updates on a given date are kept in `famed.db` with authority
+above any imported source.
 
 **Behavior:**
-- `fm-record-user-update` writes one note per person, date, and category
+- `fm-record-user-update` writes `famed.db` rows for one person and date
   (medications, labs, history) as described in ADR-005, merging same-date
-  updates.
-- Notes use their category-native front matter (`record_type: medication`;
-  `record_type: lab_panel` with `source_type: user_update`; `record_type:
-  user_update` with `category: history`).
+  updates. It writes no vault note and no retained copy.
+- Before the write it takes a consistent backup of `famed.db`; after it, it
+  refreshes the person's readable export of user-authored facts.
 - Re-imports respect these rows exactly as they respect `user_correction` rows.
-- Rebuild authority replay discovers medication and lab update notes through
-  their DB rows and History update notes through their canonical paths. A
-  History note that declares `source_document` or `source_path` is
-  source-derived review material, not a user update.
-- Notes for other dates or categories are never rewritten.
+- Rebuild authority replay copies these rows from the source `famed.db`.
+- Updates for other dates or categories are never rewritten.
 
 **Key scenarios:**
 
 #### Multiple updates the same day
 - Given the user reports on one date that a supplement was stopped and a new
   prescription started
-- Then both facts land in
-  `Records/dummy_alice/Medications/<date>-dummy_alice-medications.md`.
+- Then both facts are stored under that date's medication update and appear in
+  `current-medications.md`.
 
 #### Same-day change
 - Given a new prescription recorded at 10 mg earlier today
 - When the user reports 20 mg later the same day
-- Then the note shows 20 mg only.
+- Then the stored update shows 20 mg only.
 
 #### Multi-category update
 - Given a new medication, a home glucose reading, and a diagnosis reported
   together
-- Then each is written to its category's dated note.
+- Then each is stored in its category and shown in that category's report.
 
-**Acceptance:** One note per person/date/category. Category-native front matter
-validates. Re-imports respect update authority. Relevant reports regenerate.
+**Acceptance:** No vault note or retained copy is written. Re-imports respect
+update authority. A backup precedes and an export follows every write. Relevant
+reports regenerate.
 
 **Links:** ADR-003, ADR-005, ADR-006, ADR-038, ADR-042 | See also: REQ-006, REQ-009, REQ-023
 

@@ -124,8 +124,11 @@ Do not use this skill for reprocessing a retained source file (use `fm-reprocess
    - Confirmation of old → new values (or revocation of old correction)
    - Which reports were regenerated (`lab-results.md`, `lab-conflicts.md`, or `current-medications.md`, `medication-conflicts.md`, or for history `medical-history-summary.md`, history dependents, and `fhir-export.json`); history refutations also report how many notes moved the fact to `refuted_facts`
    - The audit event that was logged (`user_fact_corrected` or `user_correction_revoked`)
+   - The backup taken before the write (`data/backups/famed-<stamp>.db`) and the
+     refreshed export `data/exports/<person_id>-user-facts.md`; corrections and
+     refutations live only in `famed.db` (ADR-045)
 
-7. **Inform user about re-import behaviour.** After apply: "The corrected value will be preserved if the originating source is re-imported; any conflicting import value will be skipped with a `skipped_user_correction` audit event." For a history refutation: "Any source asserting this label on this date, including future exports, is kept out of accepted facts and reports; it stays visible under `Refuted by User` and in `History/history-corrections.md`. Existing doctor-visit packets are dated snapshots — generate a new one." After revoke: "Source authority is restored; the next re-import of the originating source will apply its value normally and may reopen a source contradiction."
+7. **Inform user about re-import behaviour.** After apply: "The corrected value will be preserved if the originating source is re-imported; any conflicting import value will be skipped with a `skipped_user_correction` audit event." For a history refutation: "Any source asserting this label on this date, including future exports, is kept out of accepted facts and reports; it stays visible under `Refuted by User` in the history notes and summary, and in the person's user-facts export. Existing doctor-visit packets are dated snapshots — generate a new one." After revoke: "Source authority is restored; the next re-import of the originating source will apply its value normally and may reopen a source contradiction."
 
 # Skeptic pass
 
@@ -153,6 +156,7 @@ Correction applied:
   New value: <new>
   Audit:     user_fact_corrected logged
   Conflict:  medication_conflict_resolution_recorded logged (when applicable)
+  Export:    data/exports/<person_id>-user-facts.md
 
 Reports regenerated:
   - Records/<person_id>/Reports/<report1>.md

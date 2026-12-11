@@ -36,7 +36,7 @@ Guardrails every importer and report must honor.
 | Medication import | RxNorm null with no review path | Reviewed RxNorm lane + visible `unresolved` state |
 | Medication import | Refill window stored as therapy end | `authorized_through` separate from `end_date` (ADR-041) |
 | Medication import | Export date taken as list currency | Judge a list by its drugs' start dates, never by archive or import date (ADR-041) |
-| Legacy migration | A dated user update relabeled as a source import | Relabel only the exact row whose note already declares retained-source provenance |
+| Legacy migration | A user-fact note deleted before its facts are proven in the DB | Check every note and copy against `famed.db` in one transaction; delete files only after commit |
 | History summary | Same-day screening aliases shown twice | Collapse narrow same-event aliases at render time; keep accepted facts |
 | Lab import | An individual-panel note superseded by a later comprehensive export | `superseded_by` only under full single-note coverage (ADR-038) |
 | Test isolation | A test writes fixtures into the live processed tree | Writers resolve storage from an injected root; tests run from an unrelated CWD |
@@ -75,13 +75,12 @@ implementation.
    audited and verified by replay comparison before any note is deleted:
    History and vitals already have DB tables (`history_records`,
    `history_facts`, `vitals`) that mirror their notes after every write
-   (`record_tables.py`). Remaining slices:
-   1. User updates and corrections (`fm-record-user-update`, `fm-correct-fact`)
-      write to the DB.
-   2. Query, advisory synthesis and doctor-packet context rendered from the DB.
-   3. Retire record notes and vault-sync code; trim the ADRs ADR-045 lists,
+   (`record_tables.py`). User-authored facts already live only in the DB, with
+   a backup before and a readable export after each write (`user_facts.py`).
+   Remaining slices:
+   1. Query, advisory synthesis and doctor-packet context rendered from the DB.
+   2. Retire record notes and vault-sync code; trim the ADRs ADR-045 lists,
       `SYSTEM.md`, `CORE.md`, `README.md` and the `AGENTS.md` invariants.
-   Includes a routine DB backup and a readable export of user-authored facts.
 2. **Storage reduction.** Retire processed files whose facts other retained
    files already cover; let a newer health-history export from the same network
    replace the older one; replace re-downloadable DNA sources with a textual
@@ -110,6 +109,7 @@ work starts.
 | Interaction severity scoring | A source-backed non-normal phenotype × medication pair and an approved non-dosing contract |
 | External FHIR profile validation | A concrete exchange target |
 | Per-person export for sharing | A sharing requirement (ADR-010) |
+| Encryption of `famed.db`, its backups and user-fact exports | The data leaves a FileVault-protected disk (sync, cloud backup, shared machine), or a concrete threat model; needs its own decision on key storage and the SQLite build |
 
 ## Open Findings
 

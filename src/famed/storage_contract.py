@@ -45,6 +45,7 @@ AuditEventType = Literal[
     "skipped_user_correction",
     "user_correction_revoked",
     "user_update_recorded",
+    "user_fact_note_migrated",
     "inbox_route_quarantined",
     "placeholder_import_accepted",
     "sync_resolution_recorded",
@@ -121,6 +122,7 @@ AUDIT_USER_FACT_CORRECTED: AuditEventType = "user_fact_corrected"
 AUDIT_SKIPPED_USER_CORRECTION: AuditEventType = "skipped_user_correction"
 AUDIT_USER_CORRECTION_REVOKED: AuditEventType = "user_correction_revoked"
 AUDIT_USER_UPDATE_RECORDED: AuditEventType = "user_update_recorded"
+AUDIT_USER_FACT_NOTE_MIGRATED: AuditEventType = "user_fact_note_migrated"
 AUDIT_INBOX_ROUTE_QUARANTINED: AuditEventType = "inbox_route_quarantined"
 AUDIT_PLACEHOLDER_IMPORT_ACCEPTED: AuditEventType = "placeholder_import_accepted"
 AUDIT_SYNC_RESOLUTION_RECORDED: AuditEventType = "sync_resolution_recorded"
@@ -157,6 +159,7 @@ VALID_AUDIT_EVENT_TYPES: tuple[AuditEventType, ...] = (
     AUDIT_SKIPPED_USER_CORRECTION,
     AUDIT_USER_CORRECTION_REVOKED,
     AUDIT_USER_UPDATE_RECORDED,
+    AUDIT_USER_FACT_NOTE_MIGRATED,
     AUDIT_INBOX_ROUTE_QUARANTINED,
     AUDIT_PLACEHOLDER_IMPORT_ACCEPTED,
     AUDIT_SYNC_RESOLUTION_RECORDED,

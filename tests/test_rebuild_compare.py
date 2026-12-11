@@ -465,32 +465,6 @@ def test_markdown_difference_separates_formatting_volatile_and_substantive() -> 
     assert _markdown_difference_kind(quoted, changed) == "substantive"
 
 
-def test_relative_recovered_snapshot_is_contract_explained(tmp_path: Path) -> None:
-    stores = _stores(tmp_path)
-    recovered = Path("dummy_person/Medications/2099-01-01-dummy_person-medications")
-    target = stores[5] / recovered
-    target.parent.mkdir(parents=True)
-    target.write_text("synthetic update", encoding="utf-8")
-
-    audit = compare_rebuild(
-        source_vault=stores[0],
-        source_db=stores[1],
-        source_processed=stores[2],
-        target_vault=stores[3],
-        target_db=stores[4],
-        target_processed=stores[5],
-        output_path=tmp_path / "audit.json",
-        source_findings_ledger=None,
-        allowed_target_files={recovered},
-    )
-    indexed = {str(item["kind"]): item for item in _differences(audit)}
-
-    recovered_difference = indexed["redriven_recovered_authority_snapshot"]
-    assert recovered_difference["triage_status"] == "contract_explained"
-    assert recovered_difference["samples"] == [recovered.as_posix()]
-    assert "redriven_only" not in indexed
-
-
 def test_database_column_order_is_not_schema_drift(tmp_path: Path) -> None:
     stores = _stores(tmp_path)
     with sqlite3.connect(stores[4]) as conn:

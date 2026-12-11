@@ -4,6 +4,8 @@ ADR-045 moves record facts into famed.db. Until the notes are retired, the notes
 stay authoritative and these tables mirror them: each sync replaces a person's
 rows with what that person's History and Vitals notes hold, so a sync is
 idempotent and a deleted or edited note never leaves a stale row behind.
+User-authored history facts are not mirrored: they live only in the
+``famed.user_facts`` tables, which no sync touches.
 """
 
 from __future__ import annotations
@@ -103,25 +105,20 @@ def _text(value: Any) -> str | None:
 
 
 def _history_rows(
-    note_path: str, person_id: str, text: str, fm: dict[str, Any]
+    note_path: str, person_id: str, fm: dict[str, Any]
 ) -> tuple[tuple[Any, ...], list[tuple[Any, ...]]] | None:
-    from famed.history_sync import _read_user_update_history_facts
-
     record_type = fm.get("record_type")
-    if record_type == "history":
-        groups = {
-            "accepted": fm.get("accepted_facts") or [],
-            "refuted": fm.get("refuted_facts") or [],
-        }
-    elif record_type == "user_update" and fm.get("category") == "history":
-        groups = {"accepted": _read_user_update_history_facts(text), "refuted": []}
-    else:
+    if record_type != "history":
         return None
+    groups = {
+        "accepted": fm.get("accepted_facts") or [],
+        "refuted": fm.get("refuted_facts") or [],
+    }
     record = (
         note_path,
         person_id,
         record_type,
-        _text(fm.get("event_date") or fm.get("date")),
+        _text(fm.get("event_date")),
         _text(fm.get("title")),
         _text(fm.get("provider")),
         _text(fm.get("summary")),
@@ -248,7 +245,7 @@ def _replace_person_rows(conn: sqlite3.Connection, vault_root: Path, person_id: 
     person_dir = vault_root / "Records" / person_id
     for path in sorted((person_dir / "History").glob("*.md")):
         note = _read_note(path, vault_root)
-        parsed = _history_rows(note[0], person_id, note[1], note[2]) if note else None
+        parsed = _history_rows(note[0], person_id, note[2]) if note else None
         if parsed is None:
             continue
         record, facts = parsed

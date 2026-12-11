@@ -1,7 +1,7 @@
-"""Tests for user_update_sync — REQ-021 isolation and REQ-024 update notes.
+"""Tests for user_update_sync — REQ-024 dated user updates stored in famed.db (ADR-045).
 
-Covers: medication snapshot semantics, lab user-updates, history user-updates,
-multi-category note rendering, and category-specific note routing.
+Covers: medication snapshot semantics, lab and history user-updates, the
+user-update source key, and the CLI's backup-and-export wrapper.
 """
 
 from __future__ import annotations
@@ -16,16 +16,13 @@ from pathlib import Path
 import pytest
 
 from famed.medication_sync import upsert_medication, write_medication_conflicts_report
-from famed.person_sync import validate_note_front_matter
 from famed.reprocess_sources import ReprocessError
 from famed.setup import SCHEMA_SQL
+from famed.user_facts import load_user_history_updates, user_update_source_key
 from famed.user_update_sync import (
     record_user_update_history_facts,
     record_user_update_lab_facts,
     record_user_update_medications,
-    reprocess_retained_user_update_history_source,
-    reprocess_retained_user_update_lab_source,
-    reprocess_retained_user_update_medication_source,
 )
 
 
@@ -121,31 +118,8 @@ def _write_rxnorm_record(
     )
 
 
-def _med_note_path(
-    vault_root: Path, person_id: str = "dummy_alice", date_str: str = "2023-05-04"
-) -> Path:
-    """Return the expected category-specific note path for a medications update."""
-    return (
-        vault_root
-        / "Records"
-        / person_id
-        / "Medications"
-        / f"{date_str}-{person_id}-medications.md"
-    )
-
-
-def _lab_note_path(
-    vault_root: Path, person_id: str = "dummy_alice", date_str: str = "2023-05-04"
-) -> Path:
-    """Return the expected category-specific note path for a labs update."""
-    return vault_root / "Records" / person_id / "Labs" / f"{date_str}-{person_id}-labs.md"
-
-
-def _hist_note_path(
-    vault_root: Path, person_id: str = "dummy_alice", date_str: str = "2023-05-04"
-) -> Path:
-    """Return the expected category-specific note path for a history update."""
-    return vault_root / "Records" / person_id / "History" / f"{date_str}-{person_id}-history.md"
+MED_KEY = user_update_source_key("dummy_alice", "2023-05-04", "medications")
+LAB_KEY = user_update_source_key("dummy_alice", "2023-05-04", "labs")
 
 
 def _copy_record_user_update_script(tmp_path: Path) -> tuple[Path, Path]:
@@ -157,13 +131,23 @@ def _copy_record_user_update_script(tmp_path: Path) -> tuple[Path, Path]:
     return script_path, fake_repo_root
 
 
+def _run_cli(script_path: Path, *args: str, cwd: Path | None = None) -> None:
+    subprocess.run(
+        [sys.executable, str(script_path), "--person-id", "dummy_alice", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
 # ---------------------------------------------------------------------------
-# retained-source storage isolation
+# famed.db is the only store
 # ---------------------------------------------------------------------------
 
 
-class TestRetainedSourceStorageIsolation:
-    def test_default_root_follows_vault_not_working_directory(
+class TestUserUpdatesWriteOnlyTheDatabase:
+    def test_no_note_or_retained_copy_is_written(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
@@ -171,7 +155,6 @@ class TestRetainedSourceStorageIsolation:
         unrelated_cwd = tmp_path / "unrelated-cwd"
         unrelated_cwd.mkdir()
         monkeypatch.chdir(unrelated_cwd)
-
         vault_root = tmp_path / "vault"
         _scaffold_person(vault_root)
         conn = _db(tmp_path)
@@ -187,53 +170,44 @@ class TestRetainedSourceStorageIsolation:
             conn,
         )
         record_user_update_history_facts(
-            "dummy_alice",
-            "2023-05-04",
-            [_hist("Synthetic history fact")],
-            vault_root,
-            conn,
+            "dummy_alice", "2023-05-04", [_hist("Synthetic history fact")], vault_root, conn
         )
 
-        processed_root = tmp_path / "data" / "processed" / "dummy_alice"
-        assert (processed_root / "Medications" / "2023-05-04-dummy_alice-medications").exists()
-        assert (processed_root / "Labs" / "2023-05-04-dummy_alice-labs").exists()
-        assert (processed_root / "History" / "2023-05-04-dummy_alice-history").exists()
-        assert not (unrelated_cwd / "data" / "processed").exists()
+        records = vault_root / "Records" / "dummy_alice"
+        for folder in ("Medications", "Labs", "History"):
+            assert not list((records / folder).glob("2023-05-04-*")), folder
+        assert not (tmp_path / "data").exists()
+        assert not (unrelated_cwd / "data").exists()
+        assert conn.execute("SELECT source_path FROM medications").fetchall() == [(MED_KEY,)]
+        assert conn.execute("SELECT source_path FROM lab_results").fetchall() == [(LAB_KEY,)]
+        history = load_user_history_updates(conn, "dummy_alice")
+        assert [row["description"] for row in history] == ["Synthetic history fact"]
 
-    def test_explicit_processed_root_overrides_vault_default(self, tmp_path: Path) -> None:
+    def test_empty_update_writes_nothing(self, tmp_path: Path) -> None:
         vault_root = tmp_path / "vault"
-        processed_root = tmp_path / "retained-sources"
         _scaffold_person(vault_root)
         conn = _db(tmp_path)
 
-        record_user_update_medications(
-            "dummy_alice",
-            "2023-05-04",
-            [_med("Zetia")],
-            vault_root,
-            conn,
-            processed_root=processed_root,
+        assert (
+            record_user_update_medications("dummy_alice", "2023-05-04", [], vault_root, conn) == 0
         )
-
-        expected = (
-            processed_root / "dummy_alice" / "Medications" / "2023-05-04-dummy_alice-medications"
+        assert record_user_update_lab_facts("dummy_alice", "2023-05-04", [], vault_root, conn) == 0
+        assert (
+            record_user_update_history_facts("dummy_alice", "2023-05-04", [], vault_root, conn) == 0
         )
-        assert expected.exists()
-        assert not (tmp_path / "data" / "processed").exists()
+        assert not (vault_root / "Records").exists()
+        assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone() == (0,)
 
 
-class TestRecordUserUpdateCliStorageIsolation:
-    def test_custom_vault_defaults_to_its_isolated_processed_root(
-        self,
-        tmp_path: Path,
-    ) -> None:
+class TestRecordUserUpdateCli:
+    def test_backs_up_before_and_exports_after_the_write(self, tmp_path: Path) -> None:
         isolated_root = tmp_path / "isolated"
         vault_root = isolated_root / "vault"
-        db_path = isolated_root / "famed.db"
+        db_path = isolated_root / "data" / "famed.db"
         unrelated_cwd = tmp_path / "unrelated-cwd"
         script_path, fake_repo_root = _copy_record_user_update_script(tmp_path)
         unrelated_cwd.mkdir()
-        isolated_root.mkdir()
+        db_path.parent.mkdir(parents=True)
         _scaffold_person(vault_root)
         _write_rxnorm_record(
             isolated_root / "data" / "reference",
@@ -245,89 +219,64 @@ class TestRecordUserUpdateCliStorageIsolation:
         conn.executescript(SCHEMA_SQL)
         conn.close()
 
-        subprocess.run(
-            [
-                sys.executable,
-                str(script_path),
-                "--person-id",
-                "dummy_alice",
-                "--date",
-                "2023-05-04",
-                "--vault-root",
-                str(vault_root),
-                "--db",
-                str(db_path),
-                "--medications-json",
-                json.dumps([_med("Synthetic Medicine")]),
-                "--labs-json",
-                json.dumps([_lab("Glucose", "2023-05-04", value=95.0)]),
-                "--history-json",
-                json.dumps([_hist("Synthetic history fact")]),
-            ],
+        _run_cli(
+            script_path,
+            "--date",
+            "2023-05-04",
+            "--vault-root",
+            str(vault_root),
+            "--db",
+            str(db_path),
+            "--medications-json",
+            json.dumps([_med("Synthetic Medicine")]),
+            "--labs-json",
+            json.dumps([_lab("Glucose", "2023-05-04", value=95.0)]),
+            "--history-json",
+            json.dumps([_hist("Synthetic history fact")]),
             cwd=unrelated_cwd,
-            check=True,
-            capture_output=True,
-            text=True,
         )
 
-        processed_root = isolated_root / "data" / "processed" / "dummy_alice"
-        assert (processed_root / "Medications" / "2023-05-04-dummy_alice-medications").exists()
-        assert (processed_root / "Labs" / "2023-05-04-dummy_alice-labs").exists()
-        assert (processed_root / "History" / "2023-05-04-dummy_alice-history").exists()
-        assert not (fake_repo_root / "data" / "processed").exists()
-        assert not (unrelated_cwd / "data" / "processed").exists()
+        backups = list((db_path.parent / "backups").glob("famed-*.db"))
+        assert len(backups) == 1
+        with sqlite3.connect(backups[0]) as backup:
+            assert backup.execute("SELECT COUNT(*) FROM medications").fetchone() == (0,)
+        export = (db_path.parent / "exports" / "dummy_alice-user-facts.md").read_text(
+            encoding="utf-8"
+        )
+        for expected in ("Synthetic Medicine", "Glucose", "Synthetic history fact", "2023-05-04"):
+            assert expected in export
+        assert not (fake_repo_root / "data").exists()
+        assert not (unrelated_cwd / "data").exists()
         with sqlite3.connect(db_path) as conn:
             assert conn.execute(
                 "SELECT rxnorm_cui FROM medications WHERE person_id = 'dummy_alice'"
             ).fetchone() == ("100001",)
 
-    def test_explicit_storage_roots_are_forwarded(
-        self,
-        tmp_path: Path,
-    ) -> None:
+    def test_explicit_reference_root_is_forwarded(self, tmp_path: Path) -> None:
         vault_root = tmp_path / "vault"
         db_path = tmp_path / "famed.db"
-        processed_root = tmp_path / "retained-sources"
         reference_root = tmp_path / "local-reference"
         _scaffold_person(vault_root)
         _write_rxnorm_record(
-            reference_root,
-            name="Synthetic Medicine",
-            rxcui="100001",
-            reviewed=True,
+            reference_root, name="Synthetic Medicine", rxcui="100001", reviewed=True
         )
-        conn = _db(tmp_path)
-        conn.close()
+        _db(tmp_path).close()
         script_path, _fake_repo_root = _copy_record_user_update_script(tmp_path)
-        subprocess.run(
-            [
-                sys.executable,
-                str(script_path),
-                "--person-id",
-                "dummy_alice",
-                "--date",
-                "2023-05-04",
-                "--vault-root",
-                str(vault_root),
-                "--db",
-                str(db_path),
-                "--processed-root",
-                str(processed_root),
-                "--reference-root",
-                str(reference_root),
-                "--medications-json",
-                json.dumps([_med("Synthetic Medicine")]),
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
+
+        _run_cli(
+            script_path,
+            "--date",
+            "2023-05-04",
+            "--vault-root",
+            str(vault_root),
+            "--db",
+            str(db_path),
+            "--reference-root",
+            str(reference_root),
+            "--medications-json",
+            json.dumps([_med("Synthetic Medicine")]),
         )
 
-        expected = (
-            processed_root / "dummy_alice" / "Medications" / "2023-05-04-dummy_alice-medications"
-        )
-        assert expected.exists()
-        assert not (tmp_path / "data" / "processed").exists()
         with sqlite3.connect(db_path) as conn:
             assert conn.execute(
                 "SELECT rxnorm_cui FROM medications WHERE person_id = 'dummy_alice'"
@@ -345,7 +294,6 @@ class TestRecordUserUpdateMedications:
     ) -> None:
         vault_root = tmp_path / "vault"
         reference_root = tmp_path / "reference"
-        processed_root = tmp_path / "processed"
         _scaffold_person(vault_root)
         conn = _db(tmp_path)
         _insert_db_person(conn)
@@ -362,7 +310,6 @@ class TestRecordUserUpdateMedications:
             [_med("Synthetic Medicine", dose="10 mg", frequency="daily")],
             vault_root,
             conn,
-            processed_root=processed_root,
             reference_root=reference_root,
         )
         second = record_user_update_medications(
@@ -371,7 +318,6 @@ class TestRecordUserUpdateMedications:
             [_med("Synthetic Medicine", dose="10 mg", frequency="daily")],
             vault_root,
             conn,
-            processed_root=processed_root,
             reference_root=reference_root,
         )
 
@@ -379,14 +325,6 @@ class TestRecordUserUpdateMedications:
         assert conn.execute(
             "SELECT rxnorm_cui FROM medications WHERE person_id = 'dummy_alice'"
         ).fetchone() == ("100001",)
-        note = _med_note_path(vault_root, date_str="2099-01-01")
-        retained = (
-            processed_root / "dummy_alice" / "Medications" / "2099-01-01-dummy_alice-medications"
-        )
-        assert "| Synthetic Medicine | prescription | 100001 |" in note.read_text(encoding="utf-8")
-        assert validate_note_front_matter(note) == []
-        assert "[[_index|← Medications]]" in note.read_text(encoding="utf-8")
-        assert retained.read_bytes() == note.read_bytes()
         current = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "current-medications.md"
         ).read_text(encoding="utf-8")
@@ -514,59 +452,6 @@ class TestRecordUserUpdateMedications:
             vault_root / "Records" / "dummy_alice" / "Reports" / "current-medications.md"
         ).read_text(encoding="utf-8")
         assert "| unresolved |" in current
-
-    def test_retained_replay_enriches_from_root_reference_cache_not_cwd(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        root = tmp_path / "isolated-root"
-        vault_root = root / "vault"
-        processed_root = root / "data" / "processed"
-        source_path = (
-            processed_root / "dummy_alice" / "Medications" / "2099-01-01-dummy_alice-medications"
-        )
-        source_path.parent.mkdir(parents=True)
-        source_path.write_text(
-            "---\n"
-            "person_id: dummy_alice\n"
-            "record_type: medication\n"
-            "category: medications\n"
-            "date: 2099-01-01\n"
-            "---\n\n"
-            "## Medications\n\n"
-            "| medication_name | medication_type | rxnorm_cui | dose | frequency | "
-            "status | start_date | end_date | evidence |\n"
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
-            "| Synthetic Medicine | prescription |  | 10 mg | daily | active | "
-            "2099-01-01 |  | fixture |\n",
-            encoding="utf-8",
-        )
-        _write_rxnorm_record(
-            root / "data" / "reference",
-            name="Synthetic Medicine",
-            rxcui="100001",
-            reviewed=True,
-        )
-        _scaffold_person(vault_root)
-        conn = _db(root)
-        unrelated_cwd = tmp_path / "unrelated-cwd"
-        unrelated_cwd.mkdir()
-        monkeypatch.chdir(unrelated_cwd)
-
-        result = reprocess_retained_user_update_medication_source(
-            root=root,
-            vault_root=vault_root,
-            processed_root=processed_root,
-            conn=conn,
-            source_path=source_path,
-        )
-
-        assert result.imported_rows == 1
-        assert conn.execute(
-            "SELECT rxnorm_cui FROM medications WHERE person_id = 'dummy_alice'"
-        ).fetchone() == ("100001",)
-        assert not (unrelated_cwd / "data" / "reference").exists()
 
     def test_authoritative_update_clears_pending_medication_conflict_report(
         self, tmp_path: Path
@@ -913,7 +798,10 @@ class TestRecordUserUpdateMedications:
             """
         ).fetchall()
         assert rows == [(None, "daily", "user_update")]
-        assert "10 mg" not in _med_note_path(vault_root).read_text(encoding="utf-8")
+        current = (
+            vault_root / "Records" / "dummy_alice" / "Reports" / "current-medications.md"
+        ).read_text(encoding="utf-8")
+        assert "10 mg" not in current
         assert conn.execute(
             """
             SELECT COUNT(*) FROM audit_events
@@ -921,7 +809,7 @@ class TestRecordUserUpdateMedications:
             """
         ).fetchone() == (1,)
 
-    def test_creates_note_and_db_row(self, tmp_path: Path) -> None:
+    def test_creates_db_row(self, tmp_path: Path) -> None:
         vault_root = tmp_path / "vault"
         _scaffold_person(vault_root)
         conn = _db(tmp_path)
@@ -929,8 +817,6 @@ class TestRecordUserUpdateMedications:
             "dummy_alice", "2023-05-04", [_med("Zetia", dose="10 mg")], vault_root, conn
         )
         assert count == 1
-        note_path = _med_note_path(vault_root)
-        assert note_path.exists()
         rows = conn.execute(
             "SELECT medication_name, source_type FROM medications WHERE person_id = 'dummy_alice'"
         ).fetchall()
@@ -960,7 +846,7 @@ class TestRecordUserUpdateMedications:
         assert statements[0]["medicationCodeableConcept"] == {"text": "Zetia"}
         assert statements[0]["dosage"] == [{"text": "10 mg daily"}]
 
-    def test_source_path_points_to_note(self, tmp_path: Path) -> None:
+    def test_source_path_is_the_update_key(self, tmp_path: Path) -> None:
         vault_root = tmp_path / "vault"
         _scaffold_person(vault_root)
         conn = _db(tmp_path)
@@ -970,7 +856,7 @@ class TestRecordUserUpdateMedications:
         row = conn.execute(
             "SELECT source_path FROM medications WHERE person_id = 'dummy_alice' LIMIT 1"
         ).fetchone()
-        assert row[0] == "Records/dummy_alice/Medications/2023-05-04-dummy_alice-medications.md"
+        assert row[0] == MED_KEY
 
     def test_same_date_merge_adds_new_rows(self, tmp_path: Path) -> None:
         vault_root = tmp_path / "vault"
@@ -1140,51 +1026,21 @@ class TestRecordUserUpdateMedications:
         ).fetchone()
         assert row == ("10 mg", "daily", "discontinued")
 
-    def test_note_contains_all_merged_facts(self, tmp_path: Path) -> None:
+    def test_same_date_updates_share_one_key_and_dates_stay_apart(self, tmp_path: Path) -> None:
         vault_root = tmp_path / "vault"
         _scaffold_person(vault_root)
         conn = _db(tmp_path)
-        record_user_update_medications(
-            "dummy_alice", "2023-05-04", [_med("Zetia")], vault_root, conn
-        )
-        record_user_update_medications(
-            "dummy_alice", "2023-05-04", [_med("Metformin")], vault_root, conn
-        )
-        content = _med_note_path(vault_root).read_text()
-        assert "Zetia" in content
-        assert "Metformin" in content
-
-    def test_different_dates_produce_separate_notes(self, tmp_path: Path) -> None:
-        vault_root = tmp_path / "vault"
-        _scaffold_person(vault_root)
-        conn = _db(tmp_path)
-        record_user_update_medications(
-            "dummy_alice", "2023-05-04", [_med("Zetia")], vault_root, conn
-        )
-        record_user_update_medications(
-            "dummy_alice", "2023-05-05", [_med("Metformin")], vault_root, conn
-        )
-        note1 = _med_note_path(vault_root, date_str="2023-05-04")
-        note2 = _med_note_path(vault_root, date_str="2023-05-05")
-        assert note1.exists()
-        assert note2.exists()
-        assert "Zetia" in note1.read_text()
-        assert "Metformin" in note2.read_text()
-
-    def test_medications_index_exists(self, tmp_path: Path) -> None:
-        vault_root = tmp_path / "vault"
-        _scaffold_person(vault_root)
-        conn = _db(tmp_path)
-        record_user_update_medications(
-            "dummy_alice", "2023-05-04", [_med("Zetia")], vault_root, conn
-        )
-        index_path = vault_root / "Records" / "dummy_alice" / "Medications" / "_index.md"
-        assert index_path.exists()
-
-        note_path = _med_note_path(vault_root)
-        assert validate_note_front_matter(note_path) == []
-        index = index_path.read_text(encoding="utf-8")
-        assert f"[[{note_path.stem}]]" in index
+        for date_str, name in (
+            ("2023-05-04", "Zetia"),
+            ("2023-05-04", "Metformin"),
+            ("2023-05-05", "Lisinopril"),
+        ):
+            record_user_update_medications("dummy_alice", date_str, [_med(name)], vault_root, conn)
+        rows = conn.execute(
+            "SELECT source_path, medication_name FROM medications ORDER BY source_path, rowid"
+        ).fetchall()
+        later = user_update_source_key("dummy_alice", "2023-05-05", "medications")
+        assert rows == [(MED_KEY, "Zetia"), (MED_KEY, "Metformin"), (later, "Lisinopril")]
 
     def test_audit_event_logged(self, tmp_path: Path) -> None:
         from famed.storage_contract import ensure_audit_events_table
@@ -1261,47 +1117,6 @@ class TestRecordUserUpdateLabFacts:
         assert observations[0]["code"]["text"] == "Glucose"
         assert observations[0]["valueQuantity"] == {"value": 95.0, "unit": "mg/dL"}
 
-    def test_note_contains_lab_section(self, tmp_path: Path) -> None:
-        vault_root = tmp_path / "vault"
-        _scaffold_person(vault_root)
-        conn = _db(tmp_path)
-        record_user_update_lab_facts(
-            "dummy_alice",
-            "2023-05-04",
-            [_lab("Glucose", "2023-05-04", value=95)],
-            vault_root,
-            conn,
-        )
-        content = _lab_note_path(vault_root).read_text()
-        assert "## Results" in content
-        assert "Glucose" in content
-        assert "95" in content
-
-    def test_note_satisfies_vault_contract_and_is_indexed(self, tmp_path: Path) -> None:
-        vault_root = tmp_path / "vault"
-        _scaffold_person(vault_root)
-        conn = _db(tmp_path)
-
-        record_user_update_lab_facts(
-            "dummy_alice",
-            "2023-05-04",
-            [_lab("Glucose", "2023-05-04", value=95)],
-            vault_root,
-            conn,
-        )
-        record_user_update_lab_facts(
-            "dummy_alice",
-            "2023-05-04",
-            [_lab("Glucose", "2023-05-04", value=95)],
-            vault_root,
-            conn,
-        )
-
-        note_path = _lab_note_path(vault_root)
-        assert validate_note_front_matter(note_path) == []
-        index = note_path.with_name("_index.md").read_text(encoding="utf-8")
-        assert index.count(f"[[{note_path.stem}]]") == 1
-
     def test_same_day_lab_dedup(self, tmp_path: Path) -> None:
         vault_root = tmp_path / "vault"
         _scaffold_person(vault_root)
@@ -1326,32 +1141,6 @@ class TestRecordUserUpdateLabFacts:
         ).fetchall()
         assert len(rows) == 1
 
-    def test_no_combined_note_is_written_at_person_root(self, tmp_path: Path) -> None:
-        """Each category writes only to its own subfolder note.
-
-        Guards against reintroducing the retired combined
-        ``Records/{person_id}/{date}-{person_id}-updates.md`` layout.
-        """
-        vault_root = tmp_path / "vault"
-        _scaffold_person(vault_root)
-        conn = _db(tmp_path)
-        record_user_update_medications(
-            "dummy_alice", "2023-05-04", [_med("Zetia")], vault_root, conn
-        )
-        record_user_update_lab_facts(
-            "dummy_alice",
-            "2023-05-04",
-            [_lab("Glucose", "2023-05-04", value=95)],
-            vault_root,
-            conn,
-        )
-        med_note = _med_note_path(vault_root)
-        content = med_note.read_text()
-        assert "Zetia" in content
-        assert "Glucose" not in content
-        combined = vault_root / "Records" / "dummy_alice" / "2023-05-04-dummy_alice-updates.md"
-        assert not combined.exists()
-
 
 # ---------------------------------------------------------------------------
 # record_user_update_history_facts
@@ -1359,7 +1148,7 @@ class TestRecordUserUpdateLabFacts:
 
 
 class TestRecordUserUpdateHistoryFacts:
-    def test_persists_history_in_note(self, tmp_path: Path) -> None:
+    def test_persists_history_and_shows_it_in_the_summary(self, tmp_path: Path) -> None:
         vault_root = tmp_path / "vault"
         _scaffold_person(vault_root)
         conn = _db(tmp_path)
@@ -1371,31 +1160,20 @@ class TestRecordUserUpdateHistoryFacts:
             conn,
         )
         assert count == 1
-        content = _hist_note_path(vault_root).read_text()
-        assert "## History" in content
-        assert "Seasonal allergies" in content
-        assert "diagnosis" in content
-        assert conn.execute(
-            "SELECT description, category FROM history_facts WHERE fact_status = 'accepted'"
-        ).fetchall() == [("Seasonal allergies", "diagnosis")]
-
-    def test_note_is_linked_from_history_index(self, tmp_path: Path) -> None:
-        vault_root = tmp_path / "vault"
-        _scaffold_person(vault_root)
-        conn = _db(tmp_path)
-
-        record_user_update_history_facts(
-            "dummy_alice",
-            "2023-05-04",
-            [_hist("Seasonal allergies")],
-            vault_root,
-            conn,
-        )
-
-        note_path = _hist_note_path(vault_root)
-        assert validate_note_front_matter(note_path) == []
-        index = note_path.with_name("_index.md").read_text(encoding="utf-8")
-        assert f"[[{note_path.stem}]]" in index
+        assert load_user_history_updates(conn, "dummy_alice") == [
+            {
+                "update_date": "2023-05-04",
+                "description": "Seasonal allergies",
+                "category": "diagnosis",
+                "recorded_date": "2023-05-01",
+                "details": None,
+            }
+        ]
+        assert conn.execute("SELECT COUNT(*) FROM history_facts").fetchone() == (0,)
+        summary = (
+            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
+        ).read_text(encoding="utf-8")
+        assert "Seasonal allergies" in summary
 
     def test_same_day_history_dedup(self, tmp_path: Path) -> None:
         vault_root = tmp_path / "vault"
@@ -1477,265 +1255,9 @@ class TestReimportProtection:
         record_user_update_medications(
             "dummy_alice", "2023-05-04", [_med("Zetia")], vault_root, conn
         )
-        note_relative = "Records/dummy_alice/Medications/2023-05-04-dummy_alice-medications.md"
-
-        replace_medications_for_source_path(conn, note_relative, [], non_interactive=True)
+        replace_medications_for_source_path(conn, MED_KEY, [], non_interactive=True)
 
         rows = conn.execute(
             "SELECT medication_name FROM medications WHERE source_type = 'user_update'"
         ).fetchall()
         assert len(rows) == 1  # user_update row was NOT deleted
-
-
-# ---------------------------------------------------------------------------
-# reprocess_retained_user_update_lab_source / _history_source
-# ---------------------------------------------------------------------------
-
-
-_LAB_NOTE_FRONT_MATTER = (
-    "---\n"
-    "person_id: {person_id}\n"
-    "record_type: lab_panel\n"
-    "observed_at: '{date_str}'\n"
-    "source_type: user_update\n"
-    "---\n\n"
-    "# Lab Panel — {date_str}\n\n"
-    "[[_index|← Labs]]\n\n"
-    "## Results\n\n"
-    "| test_name | loinc_code | value | unit | reference_range_low "
-    "| reference_range_high | observed_at |\n"
-    "| --- | --- | --- | --- | --- | --- | --- |\n"
-)
-
-_HISTORY_NOTE_FRONT_MATTER = (
-    "---\n"
-    "person_id: {person_id}\n"
-    "record_type: user_update\n"
-    "category: history\n"
-    "date: '{date_str}'\n"
-    "---\n\n"
-    "# History Update — {date_str}\n\n"
-    "[[_index|← History]]\n\n"
-    "## History\n\n"
-    "| Description | Category | Date | Details |\n"
-    "| --- | --- | --- | --- |\n"
-)
-
-
-class TestReprocessRetainedUserUpdateLabSource:
-    def test_multiple_rows_round_trip(self, tmp_path: Path) -> None:
-        vault_root = tmp_path / "vault"
-        _scaffold_person(vault_root)
-        conn = _db(tmp_path)
-        processed_root = tmp_path / "processed"
-        source_path = processed_root / "dummy_alice" / "Labs" / "2023-03-01-dummy_alice-labs"
-        source_path.parent.mkdir(parents=True)
-        source_path.write_text(
-            _LAB_NOTE_FRONT_MATTER.format(person_id="dummy_alice", date_str="2023-03-01")
-            + "| Glucose | 2345-7 | 95 | mg/dL | 70 | 100 | 2023-03-01 |\n"
-            "| Hemoglobin A1c |  | 5.4 | % |  | 5.7 | 2023-03-01 |\n"
-            "| Synthetic screen |  | Negative |  |  |  | 2023-03-01 |\n",
-            encoding="utf-8",
-        )
-
-        result = reprocess_retained_user_update_lab_source(
-            root=tmp_path,
-            vault_root=vault_root,
-            processed_root=processed_root,
-            conn=conn,
-            source_path=source_path,
-        )
-
-        assert result.imported_rows == 3
-        assert result.affected_person_ids == {"dummy_alice"}
-        rows = conn.execute(
-            "SELECT test_name, value, value_text, unit, reference_range_low, "
-            "reference_range_high "
-            "FROM lab_results WHERE person_id = 'dummy_alice' ORDER BY test_name"
-        ).fetchall()
-        assert rows == [
-            ("Glucose", 95.0, "95", "mg/dL", 70.0, 100.0),
-            ("Hemoglobin A1c", 5.4, "5.4", "%", None, 5.7),
-            ("Synthetic screen", None, "Negative", None, None, None),
-        ]
-        note_path = _lab_note_path(vault_root, date_str="2023-03-01")
-        assert note_path.exists()
-
-    def test_empty_results_table_is_a_no_op_not_an_error(self, tmp_path: Path) -> None:
-        vault_root = tmp_path / "vault"
-        _scaffold_person(vault_root)
-        conn = _db(tmp_path)
-        processed_root = tmp_path / "processed"
-        source_path = processed_root / "dummy_alice" / "Labs" / "2023-09-01-dummy_alice-labs"
-        source_path.parent.mkdir(parents=True)
-        source_path.write_text(
-            _LAB_NOTE_FRONT_MATTER.format(person_id="dummy_alice", date_str="2023-09-01"),
-            encoding="utf-8",
-        )
-
-        result = reprocess_retained_user_update_lab_source(
-            root=tmp_path,
-            vault_root=vault_root,
-            processed_root=processed_root,
-            conn=conn,
-            source_path=source_path,
-        )
-
-        assert result.imported_rows == 0
-        assert result.affected_person_ids == {"dummy_alice"}
-
-    def test_rejects_path_outside_processed_labs(self, tmp_path: Path) -> None:
-        conn = _db(tmp_path)
-        processed_root = tmp_path / "processed"
-        source_path = (
-            processed_root / "dummy_alice" / "Medications" / "2023-03-01-dummy_alice-medications"
-        )
-        source_path.parent.mkdir(parents=True)
-        source_path.write_text("not a labs file", encoding="utf-8")
-
-        with pytest.raises(ReprocessError, match="must be under data/processed"):
-            reprocess_retained_user_update_lab_source(
-                root=tmp_path,
-                vault_root=tmp_path / "vault",
-                processed_root=processed_root,
-                conn=conn,
-                source_path=source_path,
-            )
-
-    def test_rejects_missing_front_matter(self, tmp_path: Path) -> None:
-        conn = _db(tmp_path)
-        processed_root = tmp_path / "processed"
-        source_path = processed_root / "dummy_alice" / "Labs" / "2023-03-01-dummy_alice-labs"
-        source_path.parent.mkdir(parents=True)
-        source_path.write_text("no front matter here", encoding="utf-8")
-
-        with pytest.raises(ReprocessError, match="front matter"):
-            reprocess_retained_user_update_lab_source(
-                root=tmp_path,
-                vault_root=tmp_path / "vault",
-                processed_root=processed_root,
-                conn=conn,
-                source_path=source_path,
-            )
-
-    def test_rejects_person_id_mismatch(self, tmp_path: Path) -> None:
-        conn = _db(tmp_path)
-        processed_root = tmp_path / "processed"
-        source_path = processed_root / "dummy_alice" / "Labs" / "2023-03-01-dummy_alice-labs"
-        source_path.parent.mkdir(parents=True)
-        source_path.write_text(
-            _LAB_NOTE_FRONT_MATTER.format(person_id="dummy_bob", date_str="2023-03-01"),
-            encoding="utf-8",
-        )
-
-        with pytest.raises(ReprocessError, match="person_id mismatch"):
-            reprocess_retained_user_update_lab_source(
-                root=tmp_path,
-                vault_root=tmp_path / "vault",
-                processed_root=processed_root,
-                conn=conn,
-                source_path=source_path,
-            )
-
-
-class TestReprocessRetainedUserUpdateHistorySource:
-    def test_multiple_facts_round_trip(self, tmp_path: Path) -> None:
-        vault_root = tmp_path / "vault"
-        _scaffold_person(vault_root)
-        conn = _db(tmp_path)
-        processed_root = tmp_path / "processed"
-        source_path = processed_root / "dummy_alice" / "History" / "2023-03-01-dummy_alice-history"
-        source_path.parent.mkdir(parents=True)
-        source_path.write_text(
-            _HISTORY_NOTE_FRONT_MATTER.format(person_id="dummy_alice", date_str="2023-03-01")
-            + "| Annual physical exam | screening | 2023-03-01 | Routine checkup |\n",
-            encoding="utf-8",
-        )
-
-        result = reprocess_retained_user_update_history_source(
-            root=tmp_path,
-            vault_root=vault_root,
-            processed_root=processed_root,
-            conn=conn,
-            source_path=source_path,
-        )
-
-        assert result.imported_rows == 1
-        assert result.affected_person_ids == {"dummy_alice"}
-        note_path = _hist_note_path(vault_root, date_str="2023-03-01")
-        content = note_path.read_text(encoding="utf-8")
-        assert "Annual physical exam" in content
-
-    def test_empty_history_table_is_a_no_op_not_an_error(self, tmp_path: Path) -> None:
-        vault_root = tmp_path / "vault"
-        _scaffold_person(vault_root)
-        conn = _db(tmp_path)
-        processed_root = tmp_path / "processed"
-        source_path = processed_root / "dummy_alice" / "History" / "2023-09-01-dummy_alice-history"
-        source_path.parent.mkdir(parents=True)
-        source_path.write_text(
-            _HISTORY_NOTE_FRONT_MATTER.format(person_id="dummy_alice", date_str="2023-09-01"),
-            encoding="utf-8",
-        )
-
-        result = reprocess_retained_user_update_history_source(
-            root=tmp_path,
-            vault_root=vault_root,
-            processed_root=processed_root,
-            conn=conn,
-            source_path=source_path,
-        )
-
-        assert result.imported_rows == 0
-        assert result.affected_person_ids == {"dummy_alice"}
-
-    def test_rejects_path_outside_processed_history(self, tmp_path: Path) -> None:
-        conn = _db(tmp_path)
-        processed_root = tmp_path / "processed"
-        source_path = processed_root / "dummy_alice" / "Labs" / "2023-03-01-dummy_alice-labs"
-        source_path.parent.mkdir(parents=True)
-        source_path.write_text("not a history file", encoding="utf-8")
-
-        with pytest.raises(ReprocessError, match="must be under data/processed"):
-            reprocess_retained_user_update_history_source(
-                root=tmp_path,
-                vault_root=tmp_path / "vault",
-                processed_root=processed_root,
-                conn=conn,
-                source_path=source_path,
-            )
-
-    def test_rejects_missing_front_matter(self, tmp_path: Path) -> None:
-        conn = _db(tmp_path)
-        processed_root = tmp_path / "processed"
-        source_path = processed_root / "dummy_alice" / "History" / "2023-03-01-dummy_alice-history"
-        source_path.parent.mkdir(parents=True)
-        source_path.write_text("no front matter here", encoding="utf-8")
-
-        with pytest.raises(ReprocessError, match="front matter"):
-            reprocess_retained_user_update_history_source(
-                root=tmp_path,
-                vault_root=tmp_path / "vault",
-                processed_root=processed_root,
-                conn=conn,
-                source_path=source_path,
-            )
-
-    def test_rejects_person_id_mismatch(self, tmp_path: Path) -> None:
-        conn = _db(tmp_path)
-        processed_root = tmp_path / "processed"
-        source_path = processed_root / "dummy_alice" / "History" / "2023-03-01-dummy_alice-history"
-        source_path.parent.mkdir(parents=True)
-        source_path.write_text(
-            _HISTORY_NOTE_FRONT_MATTER.format(person_id="dummy_bob", date_str="2023-03-01"),
-            encoding="utf-8",
-        )
-
-        with pytest.raises(ReprocessError, match="person_id mismatch"):
-            reprocess_retained_user_update_history_source(
-                root=tmp_path,
-                vault_root=tmp_path / "vault",
-                processed_root=processed_root,
-                conn=conn,
-                source_path=source_path,
-            )

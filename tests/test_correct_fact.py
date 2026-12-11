@@ -1261,12 +1261,11 @@ def test_history_refutation_hides_label_and_date_across_sources_until_revoked(
     assert _accepted_descriptions(visit) == ["Other synthetic condition"]
     assert _accepted_descriptions(summary) == ["Synthetic condition, unspecified"]
     assert "## Refuted by User" in visit.read_text(encoding="utf-8")
-    touched = {"visit.md", "summary.md", "history-corrections.md"}
-    assert [
-        issue
-        for issue in validate_vault_notes(tmp_path)
-        if issue.path.name in touched or "history-corrections" in issue.message
-    ] == []
+    touched = {"visit.md", "summary.md"}
+    assert [issue for issue in validate_vault_notes(tmp_path) if issue.path.name in touched] == []
+    assert conn.execute(
+        "SELECT description, recorded_date FROM history_refutations"
+    ).fetchall() == [("Synthetic condition, unspecified", "2099-02-01")]
     report = tmp_path / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
     report_text = report.read_text(encoding="utf-8")
     assert "#### Synthetic condition, unspecified\nReported on: 2099-09-09\n" in report_text
@@ -1307,9 +1306,7 @@ def test_history_refutation_hides_label_and_date_across_sources_until_revoked(
         "Synthetic condition, unspecified",
     ]
     assert "## Refuted by User" not in visit.read_text(encoding="utf-8")
-    assert not (
-        tmp_path / "Records" / "dummy_alice" / "History" / "history-corrections.md"
-    ).exists()
+    assert conn.execute("SELECT COUNT(*) FROM history_refutations").fetchone() == (0,)
     last_event = conn.execute(
         "SELECT event_type FROM audit_events WHERE subject_type = 'history' ORDER BY rowid DESC"
     ).fetchone()

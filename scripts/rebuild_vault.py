@@ -91,11 +91,7 @@ def main() -> int:
 
     root = repo_root()
     sys.path.insert(0, str(root / "src"))
-    from famed.authority_replay import (
-        authority_update_snapshot_paths,
-        prepare_authority_update_snapshots,
-        replay_authority_overlays,
-    )
+    from famed.authority_replay import replay_authority_overlays
     from famed.dna_replay import replay_retained_dna_sources
     from famed.dna_sync import DnaSyncError
     from famed.person_sync import PersonSyncError
@@ -138,14 +134,7 @@ def main() -> int:
     retained_decisions = (
         _absolute(root, args.retained_decisions) if args.retained_decisions is not None else None
     )
-    allowed_target_files: set[Path] = set()
-
     try:
-        if args.replay_authority:
-            allowed_target_files = authority_update_snapshot_paths(
-                source_vault=source_vault,
-                source_db=source_db,
-            )
         if medical_replay:
             assert source_processed is not None
             assert target_processed is not None
@@ -160,7 +149,6 @@ def main() -> int:
             validate_retained_source_copy(
                 source_root=source_processed,
                 target_root=target_processed,
-                allowed_target_files=allowed_target_files,
             )
             if retained_decisions is not None:
                 load_retained_history_decisions(
@@ -210,17 +198,6 @@ def main() -> int:
         copied_sources = copy_retained_sources(
             source_root=source_processed,
             target_root=target_processed,
-            allowed_target_files=allowed_target_files,
-        )
-        prepared_update_sources = (
-            prepare_authority_update_snapshots(
-                source_vault=source_vault,
-                source_db=source_db,
-                processed_root=target_processed,
-                source_processed_root=source_processed,
-            )
-            if args.replay_authority
-            else 0
         )
         history_fact_interpreter = (
             load_retained_history_decisions(
@@ -265,14 +242,9 @@ def main() -> int:
             with sqlite3.connect(target_db) as conn:
                 conn.execute("PRAGMA foreign_keys = ON")
                 authority_summary = replay_authority_overlays(
-                    root=root,
-                    source_vault=source_vault,
                     source_db=source_db,
                     target_vault=target_vault,
-                    processed_root=target_processed,
-                    source_processed_root=source_processed,
                     conn=conn,
-                    prepared_update_sources=prepared_update_sources,
                 )
                 foreign_key_issues = conn.execute("PRAGMA foreign_key_check").fetchall()
             if foreign_key_issues:
@@ -285,10 +257,10 @@ def main() -> int:
             return 1
         print(
             "Authority overlay replay complete: "
-            f"{authority_summary.update_sources} update sources, "
-            f"{authority_summary.recovered_update_sources} recovered from vault authority, "
             f"{authority_summary.update_rows} update rows, "
             f"{authority_summary.correction_rows} active corrections, "
+            f"{authority_summary.history_update_rows} history update facts, "
+            f"{authority_summary.refutations} history refutations, "
             f"{len(authority_summary.affected_person_ids)} people affected."
         )
         if args.replay_dna:
@@ -342,7 +314,6 @@ def main() -> int:
                         target_processed=target_processed,
                         output_path=audit_output,
                         source_findings_ledger=source_findings_ledger,
-                        allowed_target_files=allowed_target_files,
                         replay_outcomes=(
                             (item.outcome, str(item.source_path), item.message or "")
                             for item in summary.items

@@ -151,7 +151,9 @@ def test_write_medical_history_summary_report_creates_report() -> None:
             source_file_name="visit.pdf",
         )
 
-        count = write_medical_history_summary_report(vault_root, "dummy_alice")
+        count = write_medical_history_summary_report(
+            sqlite3.connect(":memory:"), vault_root, "dummy_alice"
+        )
 
         report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
         assert report.exists()
@@ -190,7 +192,7 @@ def test_write_medical_history_summary_report_sorts_dated_before_undated() -> No
             source_file_name="j.pdf",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -214,7 +216,7 @@ def test_write_medical_history_summary_report_null_dates_shown_as_undated() -> N
             source_file_name="x.pdf",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -257,7 +259,7 @@ def test_history_summary_compacts_multiple_archive_members_to_archive_path() -> 
                 encoding="utf-8",
             )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -280,7 +282,7 @@ def test_write_medical_history_summary_report_registers_in_reports_index() -> No
             source_file_name="v.pdf",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         index = vault_root / "Records" / "dummy_alice" / "Reports" / "_index.md"
         assert index.exists()
@@ -300,8 +302,8 @@ def test_write_medical_history_summary_report_is_idempotent() -> None:
             source_file_name="v.pdf",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
         content = report.read_text(encoding="utf-8")
@@ -314,7 +316,9 @@ def test_write_medical_history_summary_report_returns_zero_for_no_notes() -> Non
         tmp_path = Path(td)
         vault_root, _ = _scaffold(tmp_path, "dummy_alice")
 
-        count = write_medical_history_summary_report(vault_root, "dummy_alice")
+        count = write_medical_history_summary_report(
+            sqlite3.connect(":memory:"), vault_root, "dummy_alice"
+        )
 
         assert count == 0
         report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -348,7 +352,9 @@ def test_write_medical_history_summary_report_skips_index_and_non_history_notes(
             source_file_name="r.pdf",
         )
 
-        count = write_medical_history_summary_report(vault_root, "dummy_alice")
+        count = write_medical_history_summary_report(
+            sqlite3.connect(":memory:"), vault_root, "dummy_alice"
+        )
 
         assert count == 1
         content = (
@@ -380,7 +386,7 @@ def test_backfill_history_reports_covers_all_persons_with_history() -> None:
         (vault_root / "Records" / "dummy_carol" / "History").mkdir(parents=True)
         (vault_root / "Records" / "dummy_carol" / "Reports").mkdir(parents=True)
 
-        result = backfill_history_reports(vault_root)
+        result = backfill_history_reports(sqlite3.connect(":memory:"), vault_root)
 
         assert set(result.keys()) == {"dummy_alice", "dummy_bob"}
         assert result["dummy_alice"] == 1
@@ -782,7 +788,9 @@ def test_write_medical_history_summary_report_shows_accepted_facts() -> None:
             encoding="utf-8",
         )
 
-        count = write_medical_history_summary_report(vault_root, "dummy_alice")
+        count = write_medical_history_summary_report(
+            sqlite3.connect(":memory:"), vault_root, "dummy_alice"
+        )
 
         assert count == 1
         content = (
@@ -795,33 +803,36 @@ def test_write_medical_history_summary_report_shows_accepted_facts() -> None:
         assert "Reported on: 2021-03-10" in content
 
 
-def test_write_medical_history_summary_report_omits_empty_user_update_from_review_sources() -> None:
+def test_summary_reads_user_history_updates_from_the_db_not_legacy_notes() -> None:
+    from famed.user_facts import add_user_history_updates
+
     with tempfile.TemporaryDirectory() as td:
         tmp_path = Path(td)
         vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
-        fm: dict[str, Any] = {
-            "person_id": "dummy_alice",
-            "record_type": "user_update",
-            "category": "history",
-            "date": "2023-05-30",
-        }
-        yaml_block = yaml.safe_dump(fm, sort_keys=False, allow_unicode=False).strip()
         (history_dir / "2023-05-30-dummy_alice-history.md").write_text(
-            f"---\n{yaml_block}\n---\n\n"
-            "# History Update - 2023-05-30\n\n"
-            "## History\n\n"
-            "| Description | Category | Date | Details |\n"
-            "| --- | --- | --- | --- |\n",
+            "---\nperson_id: dummy_alice\nrecord_type: user_update\ncategory: history\n"
+            "date: '2023-05-30'\n---\n\n## History\n\n"
+            "| Description | Category | Date | Details |\n| --- | --- | --- | --- |\n"
+            "| Legacy note fact | finding | 2023-05-30 |  |\n",
             encoding="utf-8",
         )
+        conn = sqlite3.connect(":memory:")
+        add_user_history_updates(
+            conn,
+            "dummy_alice",
+            "2023-06-01",
+            [{"description": "History of Synthetic user fact", "category": "diagnosis"}],
+        )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        assert write_medical_history_summary_report(conn, vault_root, "dummy_alice") == 1
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
         ).read_text()
+        assert "Synthetic user fact" in content
+        assert "History of Synthetic" not in content
+        assert "Legacy note fact" not in content
         assert "## Sources Still Needing Review" not in content
-        assert "History Update" not in content
 
 
 def test_write_medical_history_summary_report_groups_facts_by_medical_topic() -> None:
@@ -867,7 +878,7 @@ def test_write_medical_history_summary_report_groups_facts_by_medical_topic() ->
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
         content = report.read_text(encoding="utf-8")
@@ -929,7 +940,7 @@ def test_write_medical_history_summary_report_renders_structured_digest() -> Non
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -977,7 +988,7 @@ def test_write_medical_history_summary_report_digest_sorted_chronologically() ->
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1042,7 +1053,7 @@ def test_write_medical_history_summary_report_routes_psychiatric_injury_respirat
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1108,7 +1119,7 @@ def test_write_medical_history_summary_report_digest_shows_allowlist_fallback() 
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1151,7 +1162,7 @@ def test_write_medical_history_summary_report_deduplicates_same_grouped_fact_acr
                 encoding="utf-8",
             )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1191,7 +1202,7 @@ def test_write_medical_history_summary_report_deduplicates_same_dated_fact_acros
                 encoding="utf-8",
             )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1261,7 +1272,7 @@ def test_history_summary_deduplicates_same_day_mammogram_screening_aliases() -> 
                 encoding="utf-8",
             )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1303,7 +1314,7 @@ def test_history_summary_keeps_distinct_same_day_screenings() -> None:
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1353,7 +1364,7 @@ def test_history_summary_deduplicates_equivalent_follow_up_facts() -> None:
                 encoding="utf-8",
             )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1404,7 +1415,7 @@ def test_write_medical_history_summary_report_groups_related_knee_and_colonoscop
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1452,7 +1463,7 @@ def test_write_medical_history_summary_report_moves_history_entries_to_context()
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1509,7 +1520,7 @@ def test_write_medical_history_summary_report_hides_negative_boilerplate_facts()
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1597,7 +1608,7 @@ def test_write_medical_history_summary_report_routes_heartburn_and_preventive_it
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1690,7 +1701,7 @@ def test_write_medical_history_summary_report_suppresses_same_day_composite_fact
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1746,7 +1757,7 @@ def test_repeated_short_fragment_does_not_wrongly_mark_long_fact_as_composite() 
                 accepted_facts=[fragment_fact],
             )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1768,7 +1779,7 @@ def test_write_medical_history_summary_report_needs_review_no_facts_table() -> N
             verification_status="needs_review",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1793,7 +1804,7 @@ def test_write_medical_history_summary_report_ignores_deleted_no_fact_notes() ->
         )
         note_path.unlink()
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
         assert not report.exists()
@@ -2098,7 +2109,7 @@ def test_write_medical_history_summary_report_shows_value_unit_confidence() -> N
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -2157,7 +2168,7 @@ def test_write_medical_history_summary_report_ignores_implausible_bmi_in_earlier
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5203,7 +5214,7 @@ def test_write_medical_history_summary_report_hides_encounter_metadata() -> None
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5262,7 +5273,7 @@ def test_write_medical_history_summary_report_suppresses_subsumed_same_day_facts
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5314,7 +5325,7 @@ def test_write_medical_history_summary_report_shows_review_reason_marker() -> No
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5389,7 +5400,7 @@ def test_write_medical_history_summary_report_flags_questionable_diagnosis_suppo
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5465,7 +5476,7 @@ def test_write_medical_history_summary_report_omits_supported_hypertension_revie
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5578,7 +5589,7 @@ def test_history_summary_suppresses_procedure_order_when_later_result_exists() -
             ],
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5613,7 +5624,7 @@ def test_history_summary_keeps_procedure_order_without_later_result() -> None:
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5647,7 +5658,7 @@ def test_history_summary_suppresses_empty_body_chronic_issue_sections() -> None:
                 encoding="utf-8",
             )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5702,7 +5713,7 @@ def test_history_summary_keeps_chronic_section_with_meaningful_detail() -> None:
             ],
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5763,7 +5774,7 @@ def test_history_summary_rolls_up_repeated_chronic_mentions_in_multi_condition_i
             ],
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5804,7 +5815,7 @@ def test_history_summary_rolls_up_repeated_urinary_incontinence_mentions() -> No
                 ],
             )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5893,7 +5904,7 @@ def test_history_summary_keeps_single_chronic_mention_individually_dated() -> No
             ],
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5941,7 +5952,7 @@ def test_history_summary_suppresses_context_redundant_with_same_issue_event() ->
             ],
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5972,7 +5983,7 @@ def test_history_summary_keeps_context_when_sole_evidence_for_issue() -> None:
             ],
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -6026,7 +6037,7 @@ def test_history_summary_suppresses_unchanged_medication_repeat() -> None:
             history_dir, "Omeprazole 20 mg daily — active", "Omeprazole 20 mg daily — continued"
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -6052,7 +6063,7 @@ def test_history_summary_keeps_medication_dose_change() -> None:
             history_dir, "Omeprazole 20 mg daily — active", "Omeprazole 40 mg daily — active"
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -6074,7 +6085,7 @@ def test_history_summary_keeps_medication_status_change() -> None:
             "Pepcid (famotidine) 20 mg — discontinued",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -6140,7 +6151,7 @@ def test_history_summary_collapses_same_day_condition_aliases_to_preferred_label
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -6198,7 +6209,7 @@ def test_history_summary_prefers_natural_language_condition_name_over_coded_labe
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(vault_root, "dummy_alice")
+        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -6493,7 +6504,7 @@ def test_identical_history_events_on_three_or_more_dates_roll_up(tmp_path: Path)
         [{"description": "Gross hematuria", "category": "diagnosis"}],
     )
 
-    write_medical_history_summary_report(vault_root, "dummy_alice")
+    write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
     content = (
         vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
     ).read_text(encoding="utf-8")

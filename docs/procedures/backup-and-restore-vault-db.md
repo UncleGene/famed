@@ -4,6 +4,15 @@
 
 Create a local backup copy of the vault and SQLite database, and restore safely when needed.
 
+## Automatic backups
+
+`famed.db` is the only copy of user-entered facts: dated updates, corrections
+and history refutations. Every `fm-record-user-update` and `fm-correct-fact`
+write first takes a consistent copy to `data/backups/famed-<stamp>.db` and
+keeps the five newest. After the write, a readable list of that person's user
+facts is refreshed at `data/exports/<person_id>-user-facts.md`. These copies
+stay on the same disk, so they do not replace the full backup below.
+
 ## Backup
 
 Run from repository root:
@@ -12,7 +21,7 @@ Run from repository root:
 mkdir -p backups
 stamp=$(date +%Y%m%d-%H%M%S)
 cp -R famed-vault "backups/famed-vault-$stamp"
-cp data/famed.db "backups/famed-db-$stamp.sqlite"
+sqlite3 data/famed.db ".backup 'backups/famed-db-$stamp.sqlite'"
 ```
 
 Optional integrity check:

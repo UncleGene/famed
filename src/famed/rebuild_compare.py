@@ -31,6 +31,8 @@ CANONICAL_TABLES = (
     "history_records",
     "history_facts",
     "vitals",
+    "user_history_updates",
+    "history_refutations",
 )
 OPERATIONAL_TABLES = ("audit_events", "ingestion_log", "sync_conflicts")
 SEMANTIC_COLUMNS = {
@@ -124,6 +126,16 @@ SEMANTIC_COLUMNS = {
         "confidence",
         "evidence_snippet",
     ),
+    "user_history_updates": (
+        "person_id",
+        "update_date",
+        "ordinal",
+        "description",
+        "category",
+        "recorded_date",
+        "details",
+    ),
+    "history_refutations": ("person_id", "description", "recorded_date", "reason", "refuted_at"),
 }
 AUTHORITY_COLUMNS = {
     "lab_results": ("person_id", "test_name", "observed_at", "source_type"),
@@ -525,15 +537,11 @@ def _compare_processed(
     working: dict[str, str],
     redriven: dict[str, str],
     differences: list[dict[str, Any]],
-    *,
-    allowed_target_files: set[str],
 ) -> None:
     working_paths = set(working)
     redriven_paths = set(redriven)
     working_only = sorted(working_paths - redriven_paths)
     redriven_only = sorted(redriven_paths - working_paths)
-    recovered = sorted(path for path in redriven_only if path in allowed_target_files)
-    unexplained_target = [path for path in redriven_only if path not in allowed_target_files]
     mismatched = sorted(
         path for path in working_paths & redriven_paths if working[path] != redriven[path]
     )
@@ -549,20 +557,11 @@ def _compare_processed(
     _append_difference(
         differences,
         layer="processed_sources",
-        category="authority_overlay",
-        kind="redriven_recovered_authority_snapshot",
-        status="contract_explained",
-        count=len(recovered),
-        samples=recovered[:SAMPLE_LIMIT],
-    )
-    _append_difference(
-        differences,
-        layer="processed_sources",
         category="retained_source",
         kind="redriven_only",
         status="needs_review",
-        count=len(unexplained_target),
-        samples=unexplained_target[:SAMPLE_LIMIT],
+        count=len(redriven_only),
+        samples=redriven_only[:SAMPLE_LIMIT],
     )
     _append_difference(
         differences,
@@ -882,7 +881,6 @@ def compare_rebuild(
     target_processed: Path,
     output_path: Path,
     source_findings_ledger: Path | None = FINDINGS_LEDGER_PATH,
-    allowed_target_files: set[Path] | None = None,
     replay_outcomes: Iterable[tuple[str, str, str]] = (),
 ) -> dict[str, Any]:
     """Compare working and redriven stores without mutating either side."""
@@ -905,19 +903,10 @@ def compare_rebuild(
     target_processed_inventory = _inventory(target_processed)
     target_vault_inventory = _inventory(target_vault)
     differences: list[dict[str, Any]] = []
-    allowed_relative = {
-        (
-            path.relative_to(source_processed).as_posix()
-            if path.is_absolute() and path.is_relative_to(source_processed)
-            else path.as_posix()
-        )
-        for path in (allowed_target_files or set())
-    }
     _compare_processed(
         working_before["processed"],
         target_processed_inventory,
         differences,
-        allowed_target_files=allowed_relative,
     )
     validations = {
         "database": _compare_db(source_db, target_db, differences),

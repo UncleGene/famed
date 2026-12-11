@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -350,7 +351,7 @@ def test_top_level_reports_index_keeps_nested_packet_link_after_report_regenerat
         person_id,
         generated_at=datetime(2023, 5, 7, 4, 0, 0, tzinfo=UTC),
     )
-    write_medical_history_summary_report(vault_root, person_id)
+    write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, person_id)
 
     top_index = reports_dir / "_index.md"
     top_content = top_index.read_text(encoding="utf-8")

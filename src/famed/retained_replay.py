@@ -10,7 +10,7 @@ import tempfile
 import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -46,7 +46,6 @@ from famed.medication_sync import (
     canonicalize_candidate_medication_facts,
     fill_rxnorm_cuis,
     medication_document_date,
-    parse_medication_markdown_table,
     persist_medication_rows,
     reprocess_retained_supplement_source,
     write_current_medications_report,
@@ -65,10 +64,6 @@ from famed.reprocess_sources import (
 )
 from famed.source_paths import split_archive_source_path
 from famed.storage_contract import PROCESSED_ROOT
-from famed.user_update_sync import (
-    reprocess_retained_user_update_history_source,
-    reprocess_retained_user_update_lab_source,
-)
 
 ReplayOutcome = Literal["imported", "redundant", "zero_fact", "unsupported", "failed"]
 HISTORY_DECISIONS_SCHEMA = "famed.history-extraction-decisions.v1"
@@ -82,11 +77,6 @@ _LAB_PDF_DOCUMENT_PREFIXES = {
     "ophthalmology": ("HUMPHREY VISUAL FIELD", "OCT, "),
     "cardiology": ("ECG ", "TRANSTHORACIC ECHO"),
 }
-_MEDICATION_TIMELINE_ENTRY = re.compile(
-    r"(?P<dose>\d+(?:\.\d+)?\s*(?:mg|mcg|µg|g|IU|kg))\s+from\s+"
-    r"(?P<start_date>\d{4}-\d{2}-\d{2})",
-    flags=re.IGNORECASE,
-)
 
 
 def retained_lab_pdf_document_domain(source_path: Path) -> str | None:
@@ -932,19 +922,6 @@ def build_retained_reprocess_registry(
             refresh_reports=refresh_reports,
         ),
     )
-    if not batch_mode:
-        registry.register(
-            name="user_update_labs",
-            category_parts=("Labs",),
-            suffixes={""},
-            handler=lambda source_path: reprocess_retained_user_update_lab_source(
-                root=root,
-                vault_root=vault_root,
-                processed_root=processed_root,
-                conn=conn,
-                source_path=source_path,
-            ),
-        )
     registry.register(
         name="history",
         category_parts=("History",),
@@ -961,19 +938,6 @@ def build_retained_reprocess_registry(
             refresh_reports=refresh_reports,
         ),
     )
-    if not batch_mode:
-        registry.register(
-            name="user_update_history",
-            category_parts=("History",),
-            suffixes={""},
-            handler=lambda source_path: reprocess_retained_user_update_history_source(
-                root=root,
-                vault_root=vault_root,
-                processed_root=processed_root,
-                conn=conn,
-                source_path=source_path,
-            ),
-        )
     registry.register(
         name="history_archive",
         category_parts=("HealthSummary",),
@@ -997,16 +961,11 @@ def copy_retained_sources(
     *,
     source_root: Path,
     target_root: Path,
-    allowed_target_files: set[Path] | None = None,
 ) -> list[Path]:
     """Copy retained evidence into the isolated target without mutating the source."""
     source_root = source_root.resolve()
     target_root = target_root.resolve()
-    source_files = _validate_retained_source_copy(
-        source_root,
-        target_root,
-        allowed_target_files=allowed_target_files,
-    )
+    source_files = _validate_retained_source_copy(source_root, target_root)
 
     for relative_path, source_path in source_files.items():
         target_path = target_root / relative_path
@@ -1019,22 +978,12 @@ def validate_retained_source_copy(
     *,
     source_root: Path,
     target_root: Path,
-    allowed_target_files: set[Path] | None = None,
 ) -> None:
     """Validate retained-copy compatibility without mutating either root."""
-    _validate_retained_source_copy(
-        source_root.resolve(),
-        target_root.resolve(),
-        allowed_target_files=allowed_target_files,
-    )
+    _validate_retained_source_copy(source_root.resolve(), target_root.resolve())
 
 
-def _validate_retained_source_copy(
-    source_root: Path,
-    target_root: Path,
-    *,
-    allowed_target_files: set[Path] | None = None,
-) -> dict[Path, Path]:
+def _validate_retained_source_copy(source_root: Path, target_root: Path) -> dict[Path, Path]:
     if not source_root.is_dir():
         raise ReprocessError(f"source processed root does not exist: {source_root}")
     if _paths_overlap(source_root, target_root):
@@ -1048,161 +997,13 @@ def _validate_retained_source_copy(
         if target_root.exists()
         else set()
     )
-    allowed = allowed_target_files or set()
-    if any(path.is_absolute() or ".." in path.parts for path in allowed):
-        raise ReprocessError("allowed target files must be relative paths within the target root")
-    unexpected = sorted(target_files - set(source_files) - allowed)
+    unexpected = sorted(target_files - set(source_files))
     if unexpected:
         raise ReprocessError(
             "target processed root contains files outside the source corpus: "
             + ", ".join(str(path) for path in unexpected)
         )
     return source_files
-
-
-def _user_update_snapshot_front_matter(source_path: Path) -> dict[str, Any] | None:
-    if source_path.suffix:
-        return None
-    try:
-        content = source_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeError):
-        return None
-    if not content.startswith("---\n"):
-        return None
-    closing = content.find("\n---\n", 4)
-    if closing < 0:
-        return None
-    try:
-        front_matter = yaml.safe_load(content[4:closing])
-    except yaml.YAMLError:
-        return None
-    if not isinstance(front_matter, dict):
-        return None
-    return front_matter
-
-
-def is_user_update_snapshot(source_path: Path) -> bool:
-    front_matter = _user_update_snapshot_front_matter(source_path)
-    if front_matter is None:
-        return False
-    if front_matter.get("source_type") == "user_update":
-        return True
-    if front_matter.get("record_type") == "user_update":
-        return True
-    return (
-        front_matter.get("record_type") == "medication"
-        and front_matter.get("category") == "medications"
-        and bool(front_matter.get("date"))
-    )
-
-
-def _parse_medication_timeline_semantics(
-    content: str,
-) -> tuple[tuple[str, str, str, str, str, str], ...] | None:
-    candidates = [
-        line.strip()
-        for line in content.splitlines()
-        if len(_MEDICATION_TIMELINE_ENTRY.findall(line)) >= 2
-    ]
-    if len(candidates) != 1:
-        return None
-    outer = re.fullmatch(
-        r"(?P<body>.+?)\s+\((?P<frequency>[^()]+)\)",
-        candidates[0],
-    )
-    if not outer:
-        return None
-    body = outer.group("body")
-    frequency = outer.group("frequency").strip().casefold()
-    entries = list(_MEDICATION_TIMELINE_ENTRY.finditer(body))
-    if len(entries) < 2:
-        return None
-    name = body[: entries[0].start()].strip().casefold()
-    if not name:
-        return None
-    if body[entries[-1].end() :].strip():
-        return None
-    if any(
-        body[left.end() : right.start()].strip() != ";"
-        for left, right in zip(entries, entries[1:], strict=False)
-    ):
-        return None
-
-    starts: list[date] = []
-    try:
-        starts = [date.fromisoformat(entry.group("start_date")) for entry in entries]
-    except ValueError:
-        return None
-    if starts != sorted(starts) or len(starts) != len(set(starts)):
-        return None
-
-    semantics = []
-    for index, (entry, start) in enumerate(zip(entries, starts, strict=True)):
-        end = starts[index + 1] - timedelta(days=1) if index + 1 < len(starts) else None
-        semantics.append(
-            (
-                name,
-                " ".join(entry.group("dose").split()).casefold(),
-                frequency,
-                start.isoformat(),
-                end.isoformat() if end else "",
-                "active",
-            )
-        )
-    return tuple(semantics)
-
-
-def authority_backed_medication_narrative_matches_snapshot(
-    source_path: Path,
-    processed_root: Path,
-) -> bool:
-    """Return whether a strict raw timeline exactly matches its authority snapshot."""
-    try:
-        relative = source_path.resolve().relative_to(processed_root.resolve())
-    except ValueError:
-        return False
-    if len(relative.parts) != 3 or relative.parts[1] != "Medications" or source_path.suffix:
-        return False
-    source_date = re.match(r"(?P<date>\d{4}-\d{2}-\d{2})(?:\s|-)", source_path.name)
-    if not source_date:
-        return False
-    person_id = relative.parts[0]
-    snapshot = (
-        processed_root
-        / person_id
-        / "Medications"
-        / f"{source_date.group('date')}-{person_id}-medications"
-    )
-    front_matter = _user_update_snapshot_front_matter(snapshot)
-    if (
-        front_matter is None
-        or str(front_matter.get("person_id") or "") != person_id
-        or str(front_matter.get("date") or "") != source_date.group("date")
-        or front_matter.get("record_type") != "medication"
-        or front_matter.get("category") != "medications"
-    ):
-        return False
-    try:
-        raw_semantics = _parse_medication_timeline_semantics(
-            source_path.read_text(encoding="utf-8")
-        )
-        snapshot_facts = parse_medication_markdown_table(snapshot.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError):
-        return False
-    if raw_semantics is None or not snapshot_facts:
-        return False
-    snapshot_semantics = tuple(
-        (
-            fact.name.strip().casefold(),
-            " ".join((fact.dose or "").split()).casefold(),
-            (fact.frequency or "").strip().casefold(),
-            (fact.start_date or "").strip(),
-            (fact.end_date or "").strip(),
-            (fact.status or "").strip().casefold(),
-        )
-        for fact in snapshot_facts
-    )
-    return raw_semantics == snapshot_semantics
 
 
 def _rollback_source_replay(
@@ -1239,30 +1040,6 @@ def replay_retained_medical_sources(
     history_person_ids: set[str] = set()
     for source_path in sorted(path for path in processed_root.rglob("*") if path.is_file()):
         relative_path = source_path.relative_to(processed_root)
-        if is_user_update_snapshot(source_path):
-            items.append(
-                RetainedReplayItem(
-                    source_path=relative_path,
-                    outcome="unsupported",
-                    message="user-update snapshot deferred to the authority-overlay stage",
-                )
-            )
-            continue
-        if authority_backed_medication_narrative_matches_snapshot(
-            source_path,
-            processed_root,
-        ):
-            items.append(
-                RetainedReplayItem(
-                    source_path=relative_path,
-                    outcome="unsupported",
-                    message=(
-                        "authority-backed medication narrative deferred to the "
-                        "authority-overlay stage"
-                    ),
-                )
-            )
-            continue
         try:
             registration = registry.handler_for(source_path, processed_root)
         except ReprocessError as exc:
@@ -1335,7 +1112,7 @@ def replay_retained_medical_sources(
             if person_id not in lab_person_ids:
                 refresh_fhir_dependent_export(conn, vault_root, person_id)
         for person_id in sorted(history_person_ids):
-            write_medical_history_summary_report(vault_root, person_id)
+            write_medical_history_summary_report(conn, vault_root, person_id)
             sync_person_record_tables(conn, vault_root, person_id)
     except Exception:
         conn.execute("ROLLBACK TO retained_replay_reports")

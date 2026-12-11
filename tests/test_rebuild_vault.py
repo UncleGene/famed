@@ -15,6 +15,7 @@ from famed.rebuild_vault import (
     validate_existing_identity_layer,
 )
 from famed.setup import initialize_database
+from famed.user_facts import user_update_source_key
 
 TEMPLATE_ROOT = Path(__file__).resolve().parents[1] / "vault-template"
 
@@ -342,45 +343,13 @@ def test_retained_decision_cli_keeps_history_decisions_alias(script_name: str) -
     assert "--history-decisions" in result.stdout
 
 
-def test_fresh_cli_replay_prepares_authority_snapshot_before_medical_sources(
+def test_fresh_cli_replay_copies_user_rows_from_the_source_db(
     tmp_path: Path,
 ) -> None:
     source_vault, source_db = _source(tmp_path)
-    update_note = (
-        source_vault
-        / "Records"
-        / "dummy_alice"
-        / "Medications"
-        / "2099-01-01-dummy_alice-medications.md"
-    )
-    update_note.parent.mkdir(parents=True)
-    update_note.write_text(
-        "---\n"
-        "person_id: dummy_alice\n"
-        "record_type: medication\n"
-        "category: medications\n"
-        "date: 2099-01-01\n"
-        "---\n\n"
-        "## Medications\n\n"
-        "| medication_name | medication_type | rxnorm_cui | dose | frequency | "
-        "status | start_date | end_date | evidence |\n"
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
-        "| Examplemed | prescription |  | 25 mg | daily | active | 2099-01-02 "
-        "| 2099-01-04 | fixture |\n"
-        "| Examplemed | prescription |  | 50 mg | daily | active | 2099-01-05 "
-        "|  | fixture |\n",
-        encoding="utf-8",
-    )
+    update_key = user_update_source_key("dummy_alice", "2099-01-01", "medications")
     source_processed = tmp_path / "source-processed"
-    narrative = (
-        source_processed / "dummy_alice" / "Medications" / "2099-01-01 Synthetic Medication Updates"
-    )
-    narrative.parent.mkdir(parents=True)
-    narrative.write_text(
-        "Synthetic Medication Updates\n\nCurrent:\n\n"
-        "Examplemed 25 mg from 2099-01-02; 50 mg from 2099-01-05 (daily)\n",
-        encoding="utf-8",
-    )
+    (source_processed / "dummy_alice").mkdir(parents=True)
     with sqlite3.connect(source_db) as conn:
         conn.executemany(
             "INSERT INTO persons (id, display_name) VALUES (?, ?)",
@@ -405,7 +374,7 @@ def test_fresh_cli_replay_prepares_authority_snapshot_before_medical_sources(
                     "2099-01-04",
                     "active",
                     "user_update",
-                    "Records/dummy_alice/Medications/2099-01-01-dummy_alice-medications.md",
+                    update_key,
                 ),
                 (
                     "timeline-2",
@@ -418,14 +387,12 @@ def test_fresh_cli_replay_prepares_authority_snapshot_before_medical_sources(
                     None,
                     "active",
                     "user_update",
-                    "Records/dummy_alice/Medications/2099-01-01-dummy_alice-medications.md",
+                    update_key,
                 ),
             ),
         )
         conn.commit()
     source_db_before = source_db.read_bytes()
-    update_note_before = update_note.read_bytes()
-    narrative_before = narrative.read_bytes()
 
     target_vault = tmp_path / "target-vault"
     target_db = tmp_path / "target.db"
@@ -456,15 +423,12 @@ def test_fresh_cli_replay_prepares_authority_snapshot_before_medical_sources(
 
     assert result.returncode == 0, result.stderr
     assert "0 failed" in result.stdout
-    assert "1 recovered from vault authority" in result.stdout
-    assert "authority-backed medication narrative deferred" in result.stdout
+    assert "2 update rows" in result.stdout
     assert source_db.read_bytes() == source_db_before
-    assert update_note.read_bytes() == update_note_before
-    assert narrative.read_bytes() == narrative_before
     with sqlite3.connect(target_db) as conn:
         assert conn.execute(
-            "SELECT COUNT(*) FROM medications WHERE source_type = 'user_update'"
-        ).fetchone() == (2,)
+            "SELECT id, source_path FROM medications WHERE source_type = 'user_update' ORDER BY id"
+        ).fetchall() == [("timeline-1", update_key), ("timeline-2", update_key)]
 
 
 def test_identity_rebuild_rejects_dangling_relationship_before_writes(tmp_path: Path) -> None:

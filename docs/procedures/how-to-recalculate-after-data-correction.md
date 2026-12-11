@@ -34,7 +34,8 @@ Use:
 Use fm-record-user-update ...
 ```
 
-That writes the dated update note and refreshes the relevant medication/lab outputs.
+That backs up `famed.db`, writes the dated update rows, refreshes the person's
+user-facts export in `data/exports/`, and refreshes the relevant reports.
 
 ## Notes
 

@@ -62,11 +62,11 @@ metadata:
 2. Confirm source and target paths differ and vault trees do not overlap.
 3. For a non-DNA issue, run
    `python scripts/rebuild_vault.py --source-vault <source_vault> --source-db <source_db> --target-vault <target_vault> --target-db <target_db> --replay-medical --replay-authority --source-processed <source_processed> --target-processed <target_processed>`.
-   With authority replay requested, the orchestrator validates and materializes
-   category-native update snapshots in isolated processed storage before
-   ordinary replay. This permits an authority-backed raw narrative to prove
-   exact equality on a fresh target; update rows still persist only in the later
-   authority-overlay stage.
+   With authority replay requested, the authority-overlay stage copies every
+   user-authored fact from the source `famed.db` after ordinary replay: dated
+   `user_update` rows first, then active `user_correction` rows, plus
+   `user_history_updates` and `history_refutations` (ADR-045). User facts have
+   no retained source file.
    Do not add `--replay-dna` merely to obtain a broad audit. After replay, use
    read-only, issue-scoped comparisons for the affected canonical tables and
    vault paths. This scoped result is diagnostic evidence, not a complete
@@ -96,37 +96,27 @@ metadata:
    cardiology study-name prefix routes to History review without moving the
    source or changing its provenance. Verify ordinary lab PDFs still use the
    lab handler.
-   A raw multi-dose medication narrative may defer to the authority stage only
-   when its strict timeline semantics exactly match the validated same-day
-   update snapshot. Verify the ordinary stage writes no duplicate rows and a
-   one-field mismatch remains failed.
-6. Verify that validated dated-update snapshots are available before ordinary
-   replay when needed for an exact deferral proof, that their rows replay only
-   after ordinary sources, and that active corrections apply last. Compare
-   authority-row counts with the source DB. Medication and lab update notes are
-   discovered from their DB rows; category-native History update notes are also
-   discovered directly from the source vault because History has no DB row.
-7. If an authoritative dated update note lacks its retained snapshot, recover the category-native snapshot from the validated source-vault note and preserve its bytes exactly in the target vault. Exclude any History note declaring `source_document` or `source_path`; retained-source-derived interpretation is review material, not user-authored authority.
-8. When DNA is in scope, verify retained DNA source counts, import/genotype
+6. Verify that user-authored rows replay only after ordinary sources and that
+   active corrections apply last. Compare update, correction, history-update and
+   refutation counts with the source DB.
+7. When DNA is in scope, verify retained DNA source counts, import/genotype
    counts, canonical provenance, source-byte preservation, and the clean
    foreign-key check. The stage must refresh DNA-dependent reports with no
    working findings-ledger path. Otherwise record that DNA replay was omitted
    by scope and do not claim DNA parity.
-9. For a full audit, verify final household regeneration excludes the working
+8. For a full audit, verify final household regeneration excludes the working
    findings ledger, then inspect the versioned JSON audit across processed
    sources, multiplicity-aware semantic DB state, user-authority markers,
    provenance, vault artifacts, reports, ledger inputs, and volatile metadata.
    For a scoped non-DNA audit, inspect only the named tables, source outcomes,
    and vault paths with read-only comparisons and record the exclusions.
-10. Triage every discrepancy. `candidate_bug` identifies a structural mismatch, `contract_explained` requires a proved contract rule and remains visible, and `needs_review` must not be silently classified. Generated Lab and medication notes carrying `projection_role: source_evidence` remain reviewable evidence differences rather than canonical-data bugs; verify each note names one retained source. Compatible legacy retained-source notes receive the same review classification. Canonical DB and current-report differences retain their ordinary candidate status; dated user updates and corrections remain authority records rather than source evidence.
-11. Fix confirmed implementation bugs through their owning workflow. Reprocess working storage only as a separately reviewed action; comparison itself never mutates it.
-12. To rerun after correcting a parser or classification, replace
+9. Triage every discrepancy. `candidate_bug` identifies a structural mismatch, `contract_explained` requires a proved contract rule and remains visible, and `needs_review` must not be silently classified. Generated Lab and medication notes carrying `projection_role: source_evidence` remain reviewable evidence differences rather than canonical-data bugs; verify each note names one retained source. Compatible legacy retained-source notes receive the same review classification. Canonical DB and current-report differences retain their ordinary candidate status; dated user updates and corrections remain authority records rather than source evidence.
+10. Fix confirmed implementation bugs through their owning workflow. Reprocess working storage only as a separately reviewed action; comparison itself never mutates it.
+11. To rerun after correcting a parser or classification, replace
     `--replay-medical` with `--resume-medical`; the command revalidates identity
     and foreign keys, resets target-derived state to the identity boundary,
     refreshes static target files from the current tracked template, and
-    replays from scratch. A target-only recovered update snapshot is refreshed
-    from the current validated vault note; a real snapshot present in the
-    source processed tree remains higher authority.
+    replays from scratch.
 
 # Skeptic pass
 - Stop if any relationship targets an unknown person; do not create an inferred identity.
@@ -135,19 +125,12 @@ metadata:
 - Never coerce an unsupported or miscategorized source through the wrong category parser.
 - Permit the documented bounded filename router for domain-study PDFs retained
   under `Labs/`; reject broader clinical keyword classification.
-- Replay retained `user_update` snapshots only in the authority-overlay stage, then apply active `user_correction` rows last.
-- Preparing an update snapshot before ordinary replay is evidence
-  materialization only. Do not persist its rows or copy it into the canonical
-  target vault until the authority-overlay stage.
+- Copy `user_update` rows only in the authority-overlay stage, then apply active `user_correction` rows last.
 - Replay DNA only from the isolated target `Genes/` tree, never from the working retained-source tree or working findings ledger.
 - Do not replay DNA for a non-DNA issue. A full comparator currently requires
   DNA replay; use targeted read-only comparisons instead of broadening scope.
-- Permit target-only retained files on resume only when their exact paths derive
-  from current source-DB `user_update` references or from canonical dated
-  History update notes without retained-clinical-source provenance.
-- Never treat a target-only snapshot recovered during an earlier run as source
-  authority. Refresh it from the current validated vault note on resume unless
-  the same path exists as a real retained snapshot in the source processed tree.
+- Reject any target-only retained file on resume; user facts have no retained
+  file.
 - Never suppress a discrepancy merely because the target was produced by a redrive.
 - Never copy working derived state into the target to manufacture parity.
 - Never derive an attended retained semantic decision bundle from working

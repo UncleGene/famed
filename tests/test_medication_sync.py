@@ -1285,7 +1285,7 @@ class TestWriteCurrentMedicationsReport:
         self, tmp_path: Path
     ) -> None:
         """A user-reported discontinuation must suppress an older open-ended active row
-        for the same medication recorded under a different dated update note."""
+        for the same medication recorded under a different dated user update."""
         vault_root = tmp_path / "famed-vault"
         conn = _db(tmp_path)
         conn.execute("INSERT INTO persons (id) VALUES ('dummy_alice')")

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from famed.record_tables import sync_household_record_tables, sync_person_record_tables
+from famed.user_facts import add_user_history_updates
 
 _HISTORY_NOTE = """---
 person_id: dummy_alice
@@ -103,7 +104,9 @@ def _snapshot(conn: sqlite3.Connection) -> tuple[list[tuple[object, ...]], ...]:
     )
 
 
-def test_sync_mirrors_history_and_vitals_notes(tmp_path: Path) -> None:
+def test_sync_mirrors_history_and_vitals_notes_but_not_legacy_user_updates(
+    tmp_path: Path,
+) -> None:
     vault = _vault(tmp_path)
     conn = sqlite3.connect(":memory:")
 
@@ -113,10 +116,7 @@ def test_sync_mirrors_history_and_vitals_notes(tmp_path: Path) -> None:
         "SELECT record_type, event_date, title, verification_status FROM history_records "
         "ORDER BY note_path"
     ).fetchall()
-    assert records == [
-        ("history", "2020-01-02", "Visit Summary", "accepted"),
-        ("user_update", "2021-03-04", None, None),
-    ]
+    assert records == [("history", "2020-01-02", "Visit Summary", "accepted")]
     facts = conn.execute(
         "SELECT fact_status, description, icd_10_code, value, typeof(value), extra_json "
         "FROM history_facts ORDER BY note_path, fact_status, ordinal"
@@ -125,7 +125,6 @@ def test_sync_mirrors_history_and_vitals_notes(tmp_path: Path) -> None:
         ("accepted", "Synthetic condition", "Z00.0", None, "null", None),
         ("accepted", "Weight", None, 70, "integer", json.dumps({"lot_number": "L-1"})),
         ("refuted", "Refuted condition", None, None, "null", None),
-        ("accepted", "Synthetic surgery", None, None, "null", None),
     ]
     assert conn.execute(
         "SELECT vital_name, value, unit, reference_range_low, observed_at, evidence_snippet, "
@@ -162,16 +161,20 @@ def test_sync_is_idempotent_and_follows_note_edits(tmp_path: Path) -> None:
     assert conn.execute("SELECT COUNT(*) FROM vitals").fetchone() == (0,)
 
 
-def test_household_sync_drops_rows_of_removed_people(tmp_path: Path) -> None:
+def test_household_sync_drops_rows_of_removed_people_but_never_user_facts(
+    tmp_path: Path,
+) -> None:
     vault = _vault(tmp_path)
     conn = sqlite3.connect(":memory:")
+    add_user_history_updates(conn, "dummy_alice", "2021-03-04", [{"description": "Synthetic"}])
     sync_household_record_tables(conn, vault)
-    assert conn.execute("SELECT COUNT(*) FROM history_facts").fetchone() == (4,)
+    assert conn.execute("SELECT COUNT(*) FROM history_facts").fetchone() == (3,)
 
     (vault / "Records" / "dummy_alice").rename(tmp_path / "moved")
     sync_household_record_tables(conn, vault)
 
     assert _snapshot(conn) == ([], [], [])
+    assert conn.execute("SELECT COUNT(*) FROM user_history_updates").fetchone() == (1,)
 
 
 def test_vital_import_writes_db_rows(tmp_path: Path) -> None:

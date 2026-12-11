@@ -34,6 +34,7 @@ EXPECTED_TARGET_TABLES = frozenset(
         "genotype_sources",
         "history_facts",
         "history_records",
+        "history_refutations",
         "immunizations",
         "ingestion_log",
         "lab_results",
@@ -41,6 +42,7 @@ EXPECTED_TARGET_TABLES = frozenset(
         "medications",
         "persons",
         "sync_conflicts",
+        "user_history_updates",
         "vitals",
     }
 )

@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import sqlite3
 import sys
 from pathlib import Path
 
@@ -85,9 +84,10 @@ def main() -> None:
         revoke_lab_correction,
         revoke_medication_correction,
     )
+    from famed.user_facts import user_write
 
     try:
-        with sqlite3.connect(db_path) as conn:
+        with user_write(db_path, args.person_id) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
 
             if args.category == "labs":
@@ -216,6 +216,7 @@ def main() -> None:
     except CorrectFactError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
+    print(f"  Export: {db_path.parent / 'exports' / f'{args.person_id}-user-facts.md'}")
 
 
 if __name__ == "__main__":

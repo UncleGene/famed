@@ -36,9 +36,6 @@ from famed.history_sync import (
     _refresh_history_pending_review,
     apply_history_refutations_to_notes,
     history_fact_exists,
-    history_refutation_key,
-    load_history_refutations,
-    write_history_refutations,
     write_medical_history_summary_report,
 )
 from famed.medication_sync import (
@@ -59,9 +56,14 @@ from famed.storage_contract import (
     STATE_PROCESSED,
     log_audit_event,
 )
+from famed.user_facts import (
+    USER_CORRECTION_SOURCE,
+    add_history_refutation,
+    history_refutation_key,
+    remove_history_refutation,
+)
 
-# Synthetic source_path used for correction rows that have no originating source import.
-_USER_CORRECTION_SOURCE = "__user_correction__"
+_USER_CORRECTION_SOURCE = USER_CORRECTION_SOURCE
 
 
 class CorrectFactError(Exception):
@@ -609,8 +611,8 @@ def _regenerate_history_reports(
     vault_root: Path,
     person_id: str,
 ) -> int:
-    changed_notes = apply_history_refutations_to_notes(vault_root, person_id)
-    write_medical_history_summary_report(vault_root, person_id)
+    changed_notes = apply_history_refutations_to_notes(conn, vault_root, person_id)
+    write_medical_history_summary_report(conn, vault_root, person_id)
     refresh_history_dependent_reports(conn, vault_root, person_id)
     refresh_fhir_dependent_export(conn, vault_root, person_id)
     _refresh_history_pending_review(conn, vault_root, person_id)
@@ -638,25 +640,23 @@ def apply_history_refutation(
         raise CorrectFactError(
             f"no history fact {description!r} dated {recorded_date} for person {person_id!r}"
         )
-    refutations = load_history_refutations(vault_root, person_id)
-    if any(
-        history_refutation_key(r["description"], r["recorded_date"]) == key for r in refutations
-    ):
+    added = add_history_refutation(
+        conn,
+        person_id,
+        {
+            "description": description,
+            "recorded_date": recorded_date,
+            "reason": reason,
+            "refuted_at": date.today().isoformat(),
+        },
+    )
+    if not added:
         return {
             "person_id": person_id,
             "description": description,
             "recorded_date": recorded_date,
             "changed_notes": 0,
         }
-    refutations.append(
-        {
-            "description": " ".join(description.split()),
-            "recorded_date": recorded_date,
-            "reason": reason,
-            "refuted_at": date.today().isoformat(),
-        }
-    )
-    write_history_refutations(vault_root, person_id, refutations)
     log_audit_event(
         conn,
         event_type=AUDIT_USER_FACT_CORRECTED,
@@ -689,18 +689,10 @@ def revoke_history_refutation(
     actor: str = "user",
 ) -> dict[str, Any]:
     """Withdraw a history refutation and restore matching facts to accepted facts."""
-    key = history_refutation_key(description, recorded_date)
-    refutations = load_history_refutations(vault_root, person_id)
-    remaining = [
-        r
-        for r in refutations
-        if history_refutation_key(r["description"], r["recorded_date"]) != key
-    ]
-    if len(remaining) == len(refutations):
+    if not remove_history_refutation(conn, person_id, description, recorded_date):
         raise CorrectFactError(
             f"no refutation of {description!r} dated {recorded_date} for person {person_id!r}"
         )
-    write_history_refutations(vault_root, person_id, remaining)
     log_audit_event(
         conn,
         event_type=AUDIT_USER_CORRECTION_REVOKED,

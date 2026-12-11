@@ -77,6 +77,11 @@ from famed.storage_contract import (
     log_audit_event,
     mark_dependent_output_stale,
 )
+from famed.user_facts import (
+    history_refutation_key,
+    load_history_refutations,
+    load_user_history_updates,
+)
 
 
 class HistorySyncError(ValueError):
@@ -838,7 +843,7 @@ def persist_history_review_note(
         status=STATE_PROCESSED,
         message=f"history review note: {note_source_path}",
     )
-    write_medical_history_summary_report(vault_root, person_id)
+    write_medical_history_summary_report(conn, vault_root, person_id)
     _refresh_history_pending_review(conn, vault_root, person_id)
     return note_path
 
@@ -911,7 +916,7 @@ def persist_history_document_review_note(
         status=STATE_PROCESSED,
         message=f"{message_prefix}: {note_source_path}",
     )
-    write_medical_history_summary_report(vault_root, person_id)
+    write_medical_history_summary_report(conn, vault_root, person_id)
     _refresh_history_pending_review(conn, vault_root, person_id)
     return note_path
 
@@ -936,18 +941,10 @@ def remove_linked_category_placeholder_note(
 
 
 def _read_history_note_summary(note_path: Path) -> dict[str, Any] | None:
-    """Return relevant front-matter fields and facts from a history note.
+    """Return relevant front-matter fields and facts from a history-review note.
 
-    Supports two note formats:
-
-    1. History-review notes (``record_type: history``) — facts in
-       ``accepted_facts`` front-matter field.
-    2. User-update history notes (``record_type: user_update``,
-       ``category: history``) — facts as markdown table rows in the
-       ``## History`` section.
-
-    Returns None when the note cannot be read or is not a recognized
-    history note type.
+    Returns None when the note cannot be read or is not a history-review note
+    (``record_type: history``).
     """
     try:
         text = note_path.read_text(encoding="utf-8")
@@ -962,36 +959,16 @@ def _read_history_note_summary(note_path: Path) -> dict[str, Any] | None:
         fm = yaml.safe_load(text[3:end]) or {}
     except yaml.YAMLError:
         return None
-
-    record_type = fm.get("record_type")
-    if record_type not in ("history", "user_update"):
+    if fm.get("record_type") != "history":
         return None
 
-    # History-review notes: facts in front-matter accepted_facts
-    if record_type == "history":
-        raw_facts = fm.get("accepted_facts")
-        accepted_facts: list[dict[str, Any]] = raw_facts if isinstance(raw_facts, list) else []
-    else:
-        # User-update notes: facts as markdown table rows
-        if fm.get("category") != "history":
-            return None
-        accepted_facts = _read_user_update_history_facts(text)
-
+    raw_facts = fm.get("accepted_facts")
+    accepted_facts: list[dict[str, Any]] = raw_facts if isinstance(raw_facts, list) else []
     excl = fm.get("excluded_low_confidence_count") or 0
-    event_date = (
-        str(fm["event_date"])
-        if fm.get("event_date")
-        else (str(fm["date"]) if fm.get("date") else None)
-    )
-    if record_type == "user_update":
-        title = f"History Update — {event_date}" if event_date else "History Update"
-    else:
-        title = str(fm.get("title") or "")
-
     return {
-        "record_type": str(record_type),
-        "event_date": event_date,
-        "title": title,
+        "record_type": "history",
+        "event_date": str(fm["event_date"]) if fm.get("event_date") else None,
+        "title": str(fm.get("title") or ""),
         "source_file_name": str(fm.get("source_file_name") or fm.get("source_document") or ""),
         "source_path": str(fm.get("source_path") or fm.get("source_document") or ""),
         "note_stem": note_path.stem,
@@ -1001,43 +978,35 @@ def _read_history_note_summary(note_path: Path) -> dict[str, Any] | None:
     }
 
 
-def _read_user_update_history_facts(text: str) -> list[dict[str, Any]]:
-    """Parse history facts from the ``## History`` markdown table in a user-update note.
-
-    Returns a list of fact dicts with keys compatible with the history-review
-    fact schema: description, category, recorded_date, details.
-    """
-    facts: list[dict[str, Any]] = []
-    in_history = False
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("## History"):
-            in_history = True
-            continue
-        if in_history and stripped.startswith("## "):
-            break
-        if (
-            in_history
-            and stripped.startswith("| ")
-            and "---" not in stripped
-            and not stripped.startswith("| Description ")
-        ):
-            cells = [c.strip() for c in stripped.strip("|").split("|")]
-            if not cells or not cells[0]:
-                continue
-            description = _clean_history_fact_description(cells[0])
-            if not description:
-                continue
-            fact: dict[str, Any] = {
-                "description": description,
-                "category": _map_user_update_category(cells[1] if len(cells) > 1 else "other"),
-                "recorded_date": cells[2] if len(cells) > 2 and cells[2] else None,
-                "confidence": "high",
-            }
-            if len(cells) > 3 and cells[3]:
-                fact["value"] = cells[3]
-            facts.append(fact)
-    return facts
+def _user_history_update_summaries(
+    conn: sqlite3.Connection, person_id: str
+) -> list[dict[str, Any]]:
+    """One summary entry per dated history update the user recorded (ADR-045)."""
+    by_date: dict[str, list[dict[str, Any]]] = {}
+    for row in load_user_history_updates(conn, person_id):
+        fact: dict[str, Any] = {
+            "description": _clean_history_fact_description(row["description"]),
+            "category": _map_user_update_category(row["category"] or "other"),
+            "recorded_date": row["recorded_date"],
+            "confidence": "high",
+        }
+        if row["details"]:
+            fact["value"] = row["details"]
+        by_date.setdefault(str(row["update_date"]), []).append(fact)
+    return [
+        {
+            "record_type": "user_update",
+            "event_date": update_date,
+            "title": f"History Update — {update_date}",
+            "source_file_name": "",
+            "source_path": "",
+            "note_stem": f"user-update-{update_date}",
+            "verification_status": "accepted",
+            "accepted_facts": facts,
+            "excluded_low_confidence_count": 0,
+        }
+        for update_date, facts in by_date.items()
+    ]
 
 
 def _extract_markdown_heading_section(markdown: str, heading: str) -> str | None:
@@ -1592,53 +1561,6 @@ def _map_user_update_category(raw: str) -> str:
     return _USER_UPDATE_CATEGORY_MAP.get(normalized, "other")
 
 
-HISTORY_CORRECTIONS_NOTE = "history-corrections.md"
-
-
-def history_corrections_note_path(vault_root: Path, person_id: str) -> Path:
-    return vault_root / "Records" / person_id / "History" / HISTORY_CORRECTIONS_NOTE
-
-
-def history_refutation_key(description: str, recorded_date: object) -> tuple[str, str]:
-    """Identity of a refuted fact: whitespace/case-normalized label plus its date."""
-    return " ".join(description.split()).casefold(), str(recorded_date or "")
-
-
-def load_history_refutations(vault_root: Path, person_id: str) -> list[dict[str, str]]:
-    """Return the person's user refutations of history facts (ADR-004)."""
-    note_path = history_corrections_note_path(vault_root, person_id)
-    if not note_path.is_file():
-        return []
-    _, _, fm = _read_history_review_front_matter(note_path)
-    if fm.get("record_type") != "history_correction":
-        raise HistorySyncError(f"not a history correction note: {note_path}")
-    raw = fm.get("refutations")
-    if not isinstance(raw, list):
-        return []
-    return [
-        {key: str(value) for key, value in item.items() if value is not None}
-        for item in raw
-        if isinstance(item, dict) and item.get("description") and item.get("recorded_date")
-    ]
-
-
-def write_history_refutations(
-    vault_root: Path,
-    person_id: str,
-    refutations: list[dict[str, str]],
-) -> None:
-    """Write the person's refutation note, or remove it when none remain.
-
-    The History category index is regenerated so the note never becomes an orphan.
-    """
-    note_path = history_corrections_note_path(vault_root, person_id)
-    if refutations:
-        _render_history_refutations_note(note_path, person_id, refutations)
-    else:
-        note_path.unlink(missing_ok=True)
-    refresh_history_category_index(vault_root, person_id)
-
-
 def refresh_history_category_index(vault_root: Path, person_id: str) -> None:
     write_category_index_note(
         vault_root / "Records" / person_id / "History",
@@ -1646,37 +1568,6 @@ def refresh_history_category_index(vault_root: Path, person_id: str) -> None:
         "History",
         display_name=load_person_display_name(vault_root, person_id),
     )
-
-
-def _render_history_refutations_note(
-    note_path: Path,
-    person_id: str,
-    refutations: list[dict[str, str]],
-) -> None:
-    fm = {
-        "person_id": person_id,
-        "record_type": "history_correction",
-        "title": "History Corrections",
-        "refutations": refutations,
-    }
-    yaml_block = yaml.safe_dump(fm, sort_keys=False, allow_unicode=False).strip()
-    rows = "\n".join(
-        f"| {r['description']} | {r['recorded_date']} | {r.get('reason', '')} "
-        f"| {r.get('refuted_at', '')} |"
-        for r in refutations
-    )
-    body = (
-        "# History Corrections\n\n"
-        "[[_index|← History]]\n\n"
-        "User-refuted history facts. A fact from any source with the same label and "
-        "date is kept out of accepted facts and every report until the refutation "
-        "is revoked through `fm-correct-fact`.\n\n"
-        "| Description | Date | Reason | Refuted |\n"
-        "| --- | --- | --- | --- |\n"
-        f"{rows}\n"
-    )
-    note_path.parent.mkdir(parents=True, exist_ok=True)
-    note_path.write_text(f"---\n{yaml_block}\n---\n\n{body}", encoding="utf-8")
 
 
 def _partition_refuted_facts(
@@ -1719,7 +1610,8 @@ def _write_history_review_facts(
     if refuted:
         facts_section += (
             "\n\n## Refuted by User\n\n"
-            "Kept out of accepted facts and reports by [[history-corrections]].\n\n"
+            "Kept out of accepted facts and reports by a user refutation "
+            "(`fm-correct-fact`).\n\n"
             + "\n".join(
                 f"- {fact.get('description')} ({fact.get('recorded_date') or ''})"
                 for fact in refuted
@@ -1739,7 +1631,7 @@ def _accepted_history_review_notes(
     if not history_dir.is_dir():
         return
     for note_path in sorted(history_dir.glob("*.md")):
-        if note_path.name.startswith("_") or note_path.name == HISTORY_CORRECTIONS_NOTE:
+        if note_path.name.startswith("_"):
             continue
         text, end, fm = _read_history_review_front_matter(note_path)
         if fm.get("record_type") == "history" and fm.get("verification_status") == "accepted":
@@ -1757,14 +1649,16 @@ def history_fact_exists(vault_root: Path, person_id: str, key: tuple[str, str]) 
     return False
 
 
-def apply_history_refutations_to_notes(vault_root: Path, person_id: str) -> int:
+def apply_history_refutations_to_notes(
+    conn: sqlite3.Connection, vault_root: Path, person_id: str
+) -> int:
     """Re-partition accepted history-review notes against current refutations.
 
     Facts matching a refutation move to ``refuted_facts``; previously refuted
     facts whose refutation was revoked move back. Returns the number of notes
     rewritten.
     """
-    refutations = load_history_refutations(vault_root, person_id)
+    refutations = load_history_refutations(conn, person_id)
     changed = 0
     for note_path, text, end, fm in _accepted_history_review_notes(vault_root, person_id):
         current_accepted = fm.get("accepted_facts") or []
@@ -1837,7 +1731,7 @@ def accept_history_candidates(
 
     accepted, refuted = _partition_refuted_facts(
         serializable_facts,
-        load_history_refutations(vault_root, person_id),
+        load_history_refutations(conn, person_id),
         note_date=str(fm.get("event_date") or ""),
     )
     _write_history_review_facts(note_path, text, end, fm, accepted, refuted)
@@ -1851,7 +1745,7 @@ def accept_history_candidates(
         status=STATE_PROCESSED,
         message=f"accepted {len(accepted_rows)} history candidate(s) in {note_path.name}",
     )
-    write_medical_history_summary_report(vault_root, person_id)
+    write_medical_history_summary_report(conn, vault_root, person_id)
     if refresh_dependents:
         refresh_history_dependent_reports(conn, vault_root, person_id)
     refresh_fhir_dependent_export(conn, vault_root, person_id)
@@ -2022,7 +1916,7 @@ def remove_history_review_note_without_facts(
             f"{excluded_low_confidence} low-confidence candidate(s) excluded"
         ),
     )
-    write_medical_history_summary_report(vault_root, person_id)
+    write_medical_history_summary_report(conn, vault_root, person_id)
     refresh_fhir_dependent_export(conn, vault_root, person_id)
     _refresh_history_pending_review(conn, vault_root, person_id)
 
@@ -4643,7 +4537,7 @@ def reprocess_retained_history_archive(
             imported_rows += 1
 
     if refresh_reports:
-        write_medical_history_summary_report(vault_root, person_id)
+        write_medical_history_summary_report(conn, vault_root, person_id)
         refresh_lab_dependent_reports(conn, vault_root, person_id)
         write_current_medications_report(vault_root, person_id, conn)
         write_medication_conflicts_report(conn, vault_root, person_id)
@@ -4666,25 +4560,26 @@ def reprocess_retained_history_archive(
     return ReprocessResult(imported_rows=imported_rows, affected_person_ids={person_id})
 
 
-def write_medical_history_summary_report(vault_root: Path, person_id: str) -> int:
+def write_medical_history_summary_report(
+    conn: sqlite3.Connection, vault_root: Path, person_id: str
+) -> int:
     """Generate medical-history-summary.md per ADR-014 report-refresh hook.
 
-    Returns the number of history notes included in the report.
+    Returns the number of history entries included in the report: history-review
+    notes plus the user's dated history updates from famed.db.
     Accepted facts are rendered as a medical-history view grouped by clinical
     content. Source visits are retained as provenance rather than used as the
     primary report structure.
     """
+    entries = _user_history_update_summaries(conn, person_id)
     history_dir = vault_root / "Records" / person_id / "History"
-    if not history_dir.is_dir():
-        return 0
-
-    entries: list[dict[str, Any]] = []
-    for note_path in sorted(history_dir.glob("*.md")):
-        if note_path.name == "_index.md":
-            continue
-        summary = _read_history_note_summary(note_path)
-        if summary is not None:
-            entries.append(summary)
+    if history_dir.is_dir():
+        for note_path in sorted(history_dir.glob("*.md")):
+            if note_path.name == "_index.md":
+                continue
+            summary = _read_history_note_summary(note_path)
+            if summary is not None:
+                entries.append(summary)
 
     if not entries:
         return 0
@@ -4722,7 +4617,7 @@ def write_medical_history_summary_report(vault_root: Path, person_id: str) -> in
     return len(sorted_entries)
 
 
-def backfill_history_reports(vault_root: Path) -> dict[str, int]:
+def backfill_history_reports(conn: sqlite3.Connection, vault_root: Path) -> dict[str, int]:
     """Generate medical-history-summary.md for every person with history notes.
 
     Returns a mapping of person_id -> note count written.
@@ -4735,7 +4630,7 @@ def backfill_history_reports(vault_root: Path) -> dict[str, int]:
         if not person_dir.is_dir() or person_dir.name.startswith("_"):
             continue
         person_id = person_dir.name
-        count = write_medical_history_summary_report(vault_root, person_id)
+        count = write_medical_history_summary_report(conn, vault_root, person_id)
         if count > 0:
             results[person_id] = count
     return results

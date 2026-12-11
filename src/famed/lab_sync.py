@@ -1692,7 +1692,7 @@ def replace_lab_results_for_source_path(
         if row[0]
     }
     affected_person_ids.update(str(lab.get("person_id")) for lab in labs if lab.get("person_id"))
-    # Keep explicit user corrections and user update notes authoritative across re-imports.
+    # Keep explicit user corrections and dated user update rows authoritative across re-imports.
     conn.execute(
         """
         DELETE FROM lab_results
