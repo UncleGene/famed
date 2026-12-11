@@ -53,6 +53,7 @@ from famed.medication_sync import (
     write_medication_conflicts_report,
 )
 from famed.person_sync import PersonSyncError, parse_front_matter
+from famed.record_tables import sync_person_record_tables
 from famed.reference_cache import load_loinc_index, load_rxnorm_index
 from famed.reprocess_sources import (
     ReprocessError,
@@ -1335,6 +1336,7 @@ def replay_retained_medical_sources(
                 refresh_fhir_dependent_export(conn, vault_root, person_id)
         for person_id in sorted(history_person_ids):
             write_medical_history_summary_report(vault_root, person_id)
+            sync_person_record_tables(conn, vault_root, person_id)
     except Exception:
         conn.execute("ROLLBACK TO retained_replay_reports")
         conn.execute("RELEASE retained_replay_reports")

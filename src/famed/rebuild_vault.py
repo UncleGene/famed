@@ -32,6 +32,8 @@ EXPECTED_TARGET_TABLES = frozenset(
         "family_links",
         "genotype_calls",
         "genotype_sources",
+        "history_facts",
+        "history_records",
         "immunizations",
         "ingestion_log",
         "lab_results",
@@ -39,6 +41,7 @@ EXPECTED_TARGET_TABLES = frozenset(
         "medications",
         "persons",
         "sync_conflicts",
+        "vitals",
     }
 )
 NON_IDENTITY_TARGET_TABLES = tuple(sorted(EXPECTED_TARGET_TABLES - {"persons", "family_links"}))
@@ -305,7 +308,8 @@ def reset_existing_target_to_identity(
     with sqlite3.connect(target_db) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
         # Sorted order deletes child tables first (audit_event_rows before audit_texts,
-        # genotype_calls before genotype_sources), as foreign_keys = ON requires.
+        # genotype_calls before genotype_sources, history_facts before history_records),
+        # as foreign_keys = ON requires.
         for table in NON_IDENTITY_TARGET_TABLES:
             conn.execute(f"DELETE FROM {table}")
         conn.commit()

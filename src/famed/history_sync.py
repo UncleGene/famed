@@ -2032,8 +2032,11 @@ def _refresh_history_pending_review(
     vault_root: Path,
     person_id: str,
 ) -> None:
-    """Refresh the derived current-review projection after history mutations."""
+    """Refresh history DB rows and the current-review projection after history mutations."""
     from famed.pending_review import refresh_pending_review_report_if_configured
+    from famed.record_tables import sync_person_record_tables
+
+    sync_person_record_tables(conn, vault_root, person_id)
 
     refresh_pending_review_report_if_configured(
         conn,

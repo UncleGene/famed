@@ -65,6 +65,7 @@ Authority: `user_correction / user_update > retained source > vault note > famed
 | Retained sources | `data/processed/<person_id>/<Category>/` | Untracked. Archive members referenced as `archive.zip#member.xml`. |
 | Vault | `famed-vault/` | Human-readable record (ADR-009, ADR-010). |
 | Index | `data/famed.db` | Derived; rebuildable from higher layers. |
+| History and vitals tables | `history_records`, `history_facts`, `vitals` in `famed.db` | Rebuilt per person from that person's History and Vitals notes after every write (`record_tables.py`); notes stay authoritative until ADR-045 moves readers and writers to the DB. |
 | Reference cache | `data/reference/`, `famed-reference.db` | RxNorm, LOINC, CPIC, ClinVar, GenCC, targeted gnomAD (ADR-011). |
 | Findings ledger | `ledger/findings.jsonl` | Append-only (ADR-027). |
 | Audit | `audit_events` view over `audit_event_rows` and `audit_texts` (each repeated text stored once; the view's triggers are the write path) | Append-only; never treated as current state (ADR-043). |

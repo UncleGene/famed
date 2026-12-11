@@ -1375,6 +1375,9 @@ class TestRecordUserUpdateHistoryFacts:
         assert "## History" in content
         assert "Seasonal allergies" in content
         assert "diagnosis" in content
+        assert conn.execute(
+            "SELECT description, category FROM history_facts WHERE fact_status = 'accepted'"
+        ).fetchall() == [("Seasonal allergies", "diagnosis")]
 
     def test_note_is_linked_from_history_index(self, tmp_path: Path) -> None:
         vault_root = tmp_path / "vault"

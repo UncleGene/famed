@@ -28,6 +28,9 @@ CANONICAL_TABLES = (
     "immunizations",
     "dna_imports",
     "genotypes",
+    "history_records",
+    "history_facts",
+    "vitals",
 )
 OPERATIONAL_TABLES = ("audit_events", "ingestion_log", "sync_conflicts")
 SEMANTIC_COLUMNS = {
@@ -85,6 +88,42 @@ SEMANTIC_COLUMNS = {
         "quality",
         "genome_build",
     ),
+    "history_records": (
+        "person_id",
+        "record_type",
+        "event_date",
+        "title",
+        "provider",
+        "summary",
+        "source_file_name",
+        "verification_status",
+        "extraction_mode",
+    ),
+    "history_facts": (
+        "fact_status",
+        "description",
+        "category",
+        "icd_10_code",
+        "recorded_date",
+        "value",
+        "unit",
+        "confidence",
+        "extra_json",
+    ),
+    "vitals": (
+        "person_id",
+        "source_file_name",
+        "event_date",
+        "verification_status",
+        "vital_name",
+        "value",
+        "unit",
+        "reference_range_low",
+        "reference_range_high",
+        "observed_at",
+        "confidence",
+        "evidence_snippet",
+    ),
 }
 AUTHORITY_COLUMNS = {
     "lab_results": ("person_id", "test_name", "observed_at", "source_type"),
@@ -114,6 +153,9 @@ PROVENANCE_COLUMNS = {
     ),
     "dna_imports": ("id", "source_path"),
     "genotypes": ("source_path",),
+    "history_records": ("note_path", "source_path"),
+    "history_facts": ("note_path", "ordinal"),
+    "vitals": ("note_path", "ordinal", "source_path"),
 }
 VOLATILE_COLUMNS = frozenset(
     {

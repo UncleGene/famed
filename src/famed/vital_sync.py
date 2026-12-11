@@ -19,6 +19,7 @@ from famed.import_labs import (
 )
 from famed.lab_sync import log_ingestion_event, source_file_checksum, write_category_index_note
 from famed.person_sync import ensure_person_record_scaffold, load_person_display_name
+from famed.record_tables import sync_person_record_tables
 from famed.storage_contract import (
     AUDIT_VITAL_IMPORT_NEEDS_REVIEW,
     STATE_PROCESSED,
@@ -236,6 +237,8 @@ def persist_vital_rows(
         "Vitals",
         display_name=display_name,
     )
+
+    sync_person_record_tables(conn, vault_root, person_id)
 
     note_source_path = str(note_path.relative_to(vault_root))
     log_ingestion_event(

@@ -60,6 +60,7 @@ from famed.medication_sync import (
     write_medication_conflicts_report,
 )
 from famed.person_sync import ensure_person_record_scaffold, load_person_display_name
+from famed.record_tables import sync_person_record_tables
 from famed.reference_cache import load_rxnorm_index
 from famed.reprocess_sources import ReprocessError, ReprocessResult
 from famed.storage_contract import (
@@ -881,8 +882,9 @@ def record_user_update_history_facts(
     """Persist user-authored history facts on *date_str* for *person_id*.
 
     History facts are stored in the dated update note text (``## History``
-    table section).  There is no separate DB table for history facts — the
-    authority is the vault note itself.  Each fact requires ``description``;
+    table section), which stays authoritative; the person's ``history_records``
+    and ``history_facts`` rows are then rebuilt from their notes (ADR-045).
+    Each fact requires ``description``;
     optional: ``category``, ``date``.
 
     Same-date dedup: facts with the same normalized description are skipped.
@@ -909,6 +911,7 @@ def record_user_update_history_facts(
 
     note_content = _render_history_note(person_id, date_str, existing)
     note_path.write_text(note_content, encoding="utf-8")
+    sync_person_record_tables(conn, vault_root, person_id)
 
     # Also write retained source file for re-importability
     if write_retained_source:

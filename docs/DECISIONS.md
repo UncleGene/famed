@@ -140,7 +140,7 @@ slices land.
 
 ### Context
 A user who fixes a persisted fact must not have the fix undone by the next
-re-import. History facts have no DB row, and a clinic export can repeat an
+re-import. History facts have no authoritative DB row (`history_facts` only mirrors notes), and a clinic export can repeat an
 unsupported diagnosis across several documents with the same visit date.
 
 ### Decision
@@ -1256,7 +1256,8 @@ The user reads only generated reports and never reads or edits record notes
 (Labs, History, Medications, Immunizations, Vitals). Each fact is kept twice,
 as a vault note and a DB row, and large sync modules keep the two consistent.
 Record notes hold about 2.5 MB of content, so the gain is simpler code and a single place
-to change a fact, not storage. History and vitals exist only as vault notes.
+to change a fact, not storage. History and vitals are authoritative only as vault notes;
+their DB tables mirror the notes.
 
 ### Decision
 1. Target authority order:
@@ -1277,8 +1278,8 @@ to change a fact, not storage. History and vitals exist only as vault notes.
 - `famed.db` becomes the only copy of user-entered facts. It needs a routine
   backup and a readable export of user-authored facts.
 - Records can no longer be browsed in Obsidian.
-- New DB tables are needed for history facts and vitals, and the history
-  extractor, user-update and correction skills must write to them.
+- The history facts and vitals tables exist as note mirrors; the history
+  extractor, user-update and correction skills must still write to them directly.
 - Most vault-sync code (`lab_sync.py`, `history_sync.py`, the vault/DB
   divergence rules) is removed when the migration finishes.
 

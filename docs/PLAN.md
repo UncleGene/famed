@@ -70,7 +70,19 @@ Guardrails every importer and report must honor.
 In order. Each item still goes through scoping and user confirmation before
 implementation.
 
-1. **Storage reduction.** Retire processed files whose facts other retained
+1. **DB-authoritative records (ADR-045).** Decided: record facts move into
+   `famed.db`; the vault keeps reports and person pages. Slices, each reversible,
+   audited and verified by replay comparison before any note is deleted:
+   History and vitals already have DB tables (`history_records`,
+   `history_facts`, `vitals`) that mirror their notes after every write
+   (`record_tables.py`). Remaining slices:
+   1. User updates and corrections (`fm-record-user-update`, `fm-correct-fact`)
+      write to the DB.
+   2. Query, advisory synthesis and doctor-packet context rendered from the DB.
+   3. Retire record notes and vault-sync code; trim the ADRs ADR-045 lists,
+      `SYSTEM.md`, `CORE.md`, `README.md` and the `AGENTS.md` invariants.
+   Includes a routine DB backup and a readable export of user-authored facts.
+2. **Storage reduction.** Retire processed files whose facts other retained
    files already cover; let a newer health-history export from the same network
    replace the older one; replace re-downloadable DNA sources with a textual
    reference to what to re-download from the vendor; sweep data the vault and DB
@@ -78,16 +90,6 @@ implementation.
    audited removal (ADR-006); likely amends ADR-017 and ADR-044.
    - **Further lossless DB compaction.** Remaining candidate: `genotype_calls`
      (about 94 MB: text rsIDs and allele pairs).
-2. **DB-authoritative records (ADR-045).** Decided: record facts move into
-   `famed.db`; the vault keeps reports and person pages. Slices, each reversible,
-   audited and verified by replay comparison before any note is deleted:
-   1. DB tables for history facts and vitals, migrated from vault notes.
-   2. User updates and corrections (`fm-record-user-update`, `fm-correct-fact`)
-      write to the DB.
-   3. Query, advisory synthesis and doctor-packet context rendered from the DB.
-   4. Retire record notes and vault-sync code; trim the ADRs ADR-045 lists,
-      `SYSTEM.md`, `CORE.md`, `README.md` and the `AGENTS.md` invariants.
-   Includes a routine DB backup and a readable export of user-authored facts.
 3. **iPhone companion app.** Read access on the phone to the generated data and
    reports. Needs a decision on transport and sync (local-first, no conflicting
    editable state) before design.

@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from famed.record_tables import RECORD_TABLE_STATEMENTS, sync_household_record_tables
 from famed.storage_contract import (
     AUDIT_EVENTS_SCHEMA_SQL,
     AUDIT_EVENTS_SCHEMA_STATEMENTS,
@@ -197,7 +198,7 @@ CREATE TABLE IF NOT EXISTS dna_imports (
 );
 
 """
-    + ";\n".join(GENOTYPE_STORAGE_STATEMENTS)
+    + ";\n".join((*GENOTYPE_STORAGE_STATEMENTS, *RECORD_TABLE_STATEMENTS))
     + ";\n"
 )
 
@@ -732,6 +733,8 @@ def main() -> int:
     copy_template_tree(template_root, vault_root)
     ensure_data_directories(root)
     initialize_database(db_path)
+    with sqlite3.connect(db_path) as conn:
+        sync_household_record_tables(conn, vault_root)
 
     keychain_status = "Skipped keychain setup by request."
     if not args.skip_keychain:
