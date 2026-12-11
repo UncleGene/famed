@@ -14,7 +14,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from famed.allergies import render_allergy_section
 from famed.lab_sync import lab_range_distance, write_category_index_note
 from famed.person_sync import load_person_display_name, load_person_from_note
 from famed.report_rendering import (
@@ -189,6 +188,16 @@ def _problem_lines(history: ReportInput) -> list[str]:
         return ["_No problem list in the medical history summary._"]
     cleaned = [re.sub(r" \[\[#[^\]]*\]\]", "", line) for line in digest]
     return [*cleaned, "", f"Detail: {history.link}"]
+
+
+def _allergy_lines(medications: ReportInput) -> list[str]:
+    """Allergy status as current-medications.md renders it from History facts."""
+    if not medications.exists:
+        return ["_Allergy status not available yet (current medications report missing)._", ""]
+    section = _section(medications.body, "## Allergies")
+    if not section:
+        return [f"_No allergy status in the current medications report._ ({medications.link})", ""]
+    return [*section.splitlines(), ""]
 
 
 def _medication_lines(medications: ReportInput) -> list[str]:
@@ -466,7 +475,7 @@ def write_doctor_visit_packet(
 
     labs = _lab_observations(reports["health_advisory"])
     medication_lines = _medication_lines(reports["current_medications"])
-    allergy_lines = render_allergy_section(vault_root, person_id)[2:]
+    allergy_lines = _allergy_lines(reports["current_medications"])
 
     packet_dir = _packet_dir(vault_root, person_id)
     packet_dir.mkdir(parents=True, exist_ok=True)

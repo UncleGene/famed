@@ -75,12 +75,15 @@ implementation.
    audited and verified by replay comparison before any note is deleted:
    History and vitals already have DB tables (`history_records`,
    `history_facts`, `vitals`) that mirror their notes after every write
-   (`record_tables.py`). User-authored facts already live only in the DB, with
-   a backup before and a readable export after each write (`user_facts.py`).
-   Remaining slices:
-   1. Query, advisory synthesis and doctor-packet context rendered from the DB.
-   2. Retire record notes and vault-sync code; trim the ADRs ADR-045 lists,
-      `SYSTEM.md`, `CORE.md`, `README.md` and the `AGENTS.md` invariants.
+   (`record_tables.py`), synced by each History note write before any report
+   refresh. User-authored facts already live only in the DB, with a backup
+   before and a readable export after each write (`user_facts.py`). Question
+   context, the health advisory, FHIR conditions, allergies, coronary-calcium
+   findings and pending review read the DB; the doctor-visit packet reads only
+   reports. Remaining slice: retire record notes and vault-sync code (the
+   medical history summary and the writers still use notes); trim the ADRs
+   ADR-045 lists, `SYSTEM.md`, `CORE.md`, `README.md` and the `AGENTS.md`
+   invariants.
 2. **Storage reduction.** Retire processed files whose facts other retained
    files already cover; let a newer health-history export from the same network
    replace the older one; replace re-downloadable DNA sources with a textual

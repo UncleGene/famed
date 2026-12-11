@@ -843,6 +843,7 @@ def persist_history_review_note(
         status=STATE_PROCESSED,
         message=f"history review note: {note_source_path}",
     )
+    sync_history_mirror(conn, vault_root, person_id)
     write_medical_history_summary_report(conn, vault_root, person_id)
     _refresh_history_pending_review(conn, vault_root, person_id)
     return note_path
@@ -916,6 +917,7 @@ def persist_history_document_review_note(
         status=STATE_PROCESSED,
         message=f"{message_prefix}: {note_source_path}",
     )
+    sync_history_mirror(conn, vault_root, person_id)
     write_medical_history_summary_report(conn, vault_root, person_id)
     _refresh_history_pending_review(conn, vault_root, person_id)
     return note_path
@@ -1672,6 +1674,8 @@ def apply_history_refutations_to_notes(
             continue
         _write_history_review_facts(note_path, text, end, fm, accepted, refuted)
         changed += 1
+    if changed:
+        sync_history_mirror(conn, vault_root, person_id)
     return changed
 
 
@@ -1735,6 +1739,7 @@ def accept_history_candidates(
         note_date=str(fm.get("event_date") or ""),
     )
     _write_history_review_facts(note_path, text, end, fm, accepted, refuted)
+    sync_history_mirror(conn, vault_root, person_id)
 
     log_audit_event(
         conn,
@@ -1895,6 +1900,7 @@ def remove_history_review_note_without_facts(
 
     note_name = note_path.name
     note_path.unlink(missing_ok=True)
+    sync_history_mirror(conn, vault_root, person_id)
     person_history_dir = vault_root / "Records" / person_id / "History"
     display_name = load_person_display_name(vault_root, person_id)
     write_category_index_note(
@@ -1921,16 +1927,24 @@ def remove_history_review_note_without_facts(
     _refresh_history_pending_review(conn, vault_root, person_id)
 
 
+def sync_history_mirror(conn: sqlite3.Connection, vault_root: Path, person_id: str) -> None:
+    """Mirror the person's History notes into the DB right after any note changes.
+
+    Report readers use the DB tables, so every History note write calls this
+    before any report is refreshed (ADR-045).
+    """
+    from famed.record_tables import sync_person_record_tables
+
+    sync_person_record_tables(conn, vault_root, person_id)
+
+
 def _refresh_history_pending_review(
     conn: sqlite3.Connection,
     vault_root: Path,
     person_id: str,
 ) -> None:
-    """Refresh history DB rows and the current-review projection after history mutations."""
+    """Refresh the current-review projection after history mutations."""
     from famed.pending_review import refresh_pending_review_report_if_configured
-    from famed.record_tables import sync_person_record_tables
-
-    sync_person_record_tables(conn, vault_root, person_id)
 
     refresh_pending_review_report_if_configured(
         conn,
@@ -4536,15 +4550,16 @@ def reprocess_retained_history_archive(
             _ = note_path
             imported_rows += 1
 
+    for candidate in legacy_file_paths:
+        candidate.unlink(missing_ok=True)
+    sync_history_mirror(conn, vault_root, person_id)
+
     if refresh_reports:
         write_medical_history_summary_report(conn, vault_root, person_id)
         refresh_lab_dependent_reports(conn, vault_root, person_id)
         write_current_medications_report(vault_root, person_id, conn)
         write_medication_conflicts_report(conn, vault_root, person_id)
         refresh_medication_dependent_reports(conn, vault_root, person_id)
-
-    for candidate in legacy_file_paths:
-        candidate.unlink(missing_ok=True)
 
     auto_accept_history_review_notes_for_source_prefix(
         conn=conn,

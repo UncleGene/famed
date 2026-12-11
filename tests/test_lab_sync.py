@@ -99,6 +99,7 @@ from famed.lab_sync import (
     write_labs_index_note,
 )
 from famed.person_sync import parse_front_matter
+from famed.record_tables import sync_person_record_tables
 from famed.setup import SCHEMA_SQL, initialize_database
 from famed.storage_contract import AUDIT_EVENTS_SCHEMA_SQL
 
@@ -7850,7 +7851,9 @@ def test_extract_coronary_calcium_appends_value_and_unit(tmp_path: Path) -> None
         encoding="utf-8",
     )
 
-    findings = _extract_coronary_calcium_findings(vault, "dummy_alice")
+    conn = sqlite3.connect(":memory:")
+    sync_person_record_tables(conn, vault, "dummy_alice")
+    findings = _extract_coronary_calcium_findings(conn, "dummy_alice")
     joined = "\n".join(findings)
     # Value-bearing fact renders the number and unit.
     assert "Observed Agatston coronary calcium score: 51.9 Agatston score." in joined
@@ -8151,6 +8154,7 @@ def test_write_flagged_includes_coronary_calcium_findings_from_history(tmp_path:
         encoding="utf-8",
     )
 
+    sync_person_record_tables(conn, vault, "dummy_alice")
     report_path, _ = write_flagged_for_discussion_report(conn, vault, "dummy_alice")
     assert report_path is not None
     report = report_path.read_text(encoding="utf-8")

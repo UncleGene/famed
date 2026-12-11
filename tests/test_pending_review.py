@@ -20,6 +20,7 @@ from famed.pending_review import (
     validate_pending_review_item,
 )
 from famed.person_sync import validate_note_front_matter
+from famed.record_tables import sync_household_record_tables
 from famed.setup import SCHEMA_SQL
 from famed.storage_contract import (
     AUDIT_LAB_OBSERVATION_REJECTED,
@@ -246,6 +247,7 @@ def test_snapshot_includes_current_history_review_notes(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
+    sync_household_record_tables(conn, vault_root)
     snapshot = derive_pending_review_snapshot(conn, root=tmp_path, vault_root=vault_root)
 
     items = snapshot.items_for_person("person_one")
@@ -275,6 +277,7 @@ def test_snapshot_surfaces_history_note_missing_source_provenance(tmp_path: Path
         encoding="utf-8",
     )
 
+    sync_household_record_tables(conn, vault_root)
     snapshot = derive_pending_review_snapshot(conn, root=tmp_path, vault_root=vault_root)
 
     item = snapshot.items_for_person("person_one")[0]

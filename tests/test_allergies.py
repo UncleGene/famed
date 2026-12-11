@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 from famed.allergies import render_allergy_section
+from famed.record_tables import sync_person_record_tables
 
 
 def _write_history(
@@ -24,6 +26,12 @@ def _write_history(
     (history_dir / name).write_text(f"---\n{block}\n---\n", encoding="utf-8")
 
 
+def _section(vault_root: Path) -> str:
+    conn = sqlite3.connect(":memory:")
+    sync_person_record_tables(conn, vault_root, "dummy_alice")
+    return "\n".join(render_allergy_section(conn, "dummy_alice"))
+
+
 def test_documented_allergy_is_listed_with_date_and_source(tmp_path: Path) -> None:
     vault_root = tmp_path / "famed-vault"
     _write_history(
@@ -33,7 +41,7 @@ def test_documented_allergy_is_listed_with_date_and_source(tmp_path: Path) -> No
         [{"description": "Example-drug allergy documented", "category": "allergy"}],
     )
 
-    section = "\n".join(render_allergy_section(vault_root, "dummy_alice"))
+    section = _section(vault_root)
 
     assert section.startswith("## Allergies")
     assert "Example-drug allergy documented" in section
@@ -56,7 +64,7 @@ def test_later_no_known_allergies_never_hides_a_documented_allergy(tmp_path: Pat
         [{"description": "No known allergies documented", "category": "allergy"}],
     )
 
-    section = "\n".join(render_allergy_section(vault_root, "dummy_alice"))
+    section = _section(vault_root)
 
     assert "Example-drug allergy documented" in section
     assert "2022-01-01" in section
@@ -65,14 +73,14 @@ def test_later_no_known_allergies_never_hides_a_documented_allergy(tmp_path: Pat
 
 def test_no_known_allergies_and_unknown_states_are_distinct(tmp_path: Path) -> None:
     vault_root = tmp_path / "famed-vault"
-    unknown = "\n".join(render_allergy_section(vault_root, "dummy_alice"))
+    unknown = _section(vault_root)
     _write_history(
         vault_root,
         "2021-02-02-visit-history-review.md",
         "2021-02-02",
         [{"description": "No known allergies documented", "category": "allergy"}],
     )
-    nka = "\n".join(render_allergy_section(vault_root, "dummy_alice"))
+    nka = _section(vault_root)
 
     assert "No allergy information recorded" in unknown
     assert "No known allergies documented" in nka

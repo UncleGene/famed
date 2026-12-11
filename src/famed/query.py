@@ -1,13 +1,17 @@
-"""Vault context assembly and optional engine-backed question answering."""
+"""Question context for one person: generated reports plus famed.db records (ADR-045)."""
 
 from __future__ import annotations
 
 import re
+import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
 import yaml
+
+from famed.record_tables import load_history_facts
+from famed.report_rendering import markdown_table_cell
 
 _FRONT_MATTER_RE = re.compile(r"^---\n(.*?)\n---", re.DOTALL)
 
@@ -19,8 +23,6 @@ _EXPECTED_REPORTS: frozenset[str] = frozenset(
     }
 )
 
-_CATEGORY_ORDER = ("Reports", "Labs", "Medications", "History")
-
 
 class QueryEngine(Protocol):
     def answer(self, context: str, question: str) -> str: ...
@@ -28,15 +30,14 @@ class QueryEngine(Protocol):
 
 _CATEGORY_LABELS: dict[str, str] = {
     "Reports": "Reports (authoritative summaries)",
-    "Labs": "Lab Panel Notes",
-    "Medications": "Medication Notes",
-    "History": "History Notes",
+    "Labs": "Lab Results (famed.db)",
+    "Medications": "Medications (famed.db)",
+    "History": "History Facts (famed.db)",
 }
 
 
 @dataclass
-class VaultNote:
-    path: Path
+class ContextBlock:
     relative_name: str
     content: str
     verified: bool
@@ -52,41 +53,80 @@ def _parse_front_matter(content: str) -> dict[str, Any]:
         return {}
 
 
-def _read_category_notes(category_dir: Path, category: str) -> list[VaultNote]:
-    if not category_dir.is_dir():
+def _report_blocks(reports_dir: Path) -> list[ContextBlock]:
+    if not reports_dir.is_dir():
         return []
-    notes: list[VaultNote] = []
-    for path in sorted(category_dir.glob("*.md")):
+    blocks: list[ContextBlock] = []
+    for path in sorted(reports_dir.glob("*.md")):
         if path.name.startswith("_"):
             continue
         try:
             content = path.read_text(encoding="utf-8")
         except OSError:
             continue
-        fm = _parse_front_matter(content)
-        verified = fm.get("verification_status") != "needs_review"
-        notes.append(
-            VaultNote(
-                path=path,
-                relative_name=f"{category}/{path.name}",
-                content=content,
-                verified=verified,
+        verified = _parse_front_matter(content).get("verification_status") != "needs_review"
+        blocks.append(ContextBlock(f"Reports/{path.name}", content, verified))
+    return blocks
+
+
+def _table(headers: tuple[str, ...], rows: list[tuple[Any, ...]]) -> str:
+    lines = ["| " + " | ".join(headers) + " |", "|" + " --- |" * len(headers)]
+    lines += ["| " + " | ".join(markdown_table_cell(v) for v in row) + " |" for row in rows]
+    return "\n".join(lines)
+
+
+def _record_blocks(conn: sqlite3.Connection, person_id: str) -> list[ContextBlock]:
+    """Labs, medications and History facts, each row citing its retained source."""
+    blocks: list[ContextBlock] = []
+    labs = conn.execute(
+        "SELECT test_name, COALESCE(value_text, value), unit, reference_range_low, "
+        "reference_range_high, observed_at, source_type, source_path FROM lab_results "
+        "WHERE person_id = ? ORDER BY observed_at, test_name COLLATE NOCASE",
+        (person_id,),
+    ).fetchall()
+    if labs:
+        headers = ("Test", "Value", "Unit", "Low", "High", "Observed", "Kind", "Source")
+        blocks.append(ContextBlock("Labs/lab_results", _table(headers, labs), True))
+    medications = conn.execute(
+        "SELECT medication_name, medication_type, dose, frequency, status, start_date, "
+        "end_date, source_type, source_path FROM medications WHERE person_id = ? "
+        "ORDER BY medication_name COLLATE NOCASE, start_date",
+        (person_id,),
+    ).fetchall()
+    if medications:
+        headers = ("Medication", "Type", "Dose", "Frequency", "Status", "Start", "End", "Kind")
+        blocks.append(
+            ContextBlock(
+                "Medications/medications",
+                _table((*headers, "Source"), medications),
+                True,
             )
         )
-    return notes
+    by_status: dict[bool, list[tuple[Any, ...]]] = {True: [], False: []}
+    for record, fact in load_history_facts(conn, person_id):
+        by_status[record["verification_status"] != "needs_review"].append(
+            (
+                fact.get("description"),
+                fact.get("category"),
+                fact.get("recorded_date") or record["event_date"],
+                fact.get("confidence"),
+                record["source_path"] or record["note_path"],
+            )
+        )
+    headers = ("Fact", "Category", "Date", "Confidence", "Source")
+    for verified, rows in ((True, by_status[True]), (False, by_status[False])):
+        if rows:
+            name = "History/history_facts" + ("" if verified else " (needs review)")
+            blocks.append(ContextBlock(name, _table(headers, rows), verified))
+    return blocks
 
 
-def collect_person_vault_notes(vault_root: Path, person_id: str) -> list[VaultNote]:
-    """Return all vault notes for *person_id* in display order.
-
-    Order: Reports first, then Labs, Medications, History.
-    Skips ``_index.md``, ``_template.md``, and other underscore-prefixed files.
-    """
-    records_dir = vault_root / "Records" / person_id
-    notes: list[VaultNote] = []
-    for category in _CATEGORY_ORDER:
-        notes.extend(_read_category_notes(records_dir / category, category))
-    return notes
+def collect_person_context(
+    conn: sqlite3.Connection, vault_root: Path, person_id: str
+) -> list[ContextBlock]:
+    """Return the person's reports, then their labs, medications and History facts."""
+    reports = _report_blocks(vault_root / "Records" / person_id / "Reports")
+    return [*reports, *_record_blocks(conn, person_id)]
 
 
 def list_person_ids(vault_root: Path) -> list[str]:
@@ -97,15 +137,15 @@ def list_person_ids(vault_root: Path) -> list[str]:
     return sorted(p.stem for p in persons_dir.glob("*.md") if not p.name.startswith("_"))
 
 
-def _missing_reports(notes: list[VaultNote]) -> list[str]:
+def _missing_reports(notes: list[ContextBlock]) -> list[str]:
     present = {Path(n.relative_name).name for n in notes if n.relative_name.startswith("Reports/")}
     return sorted(_EXPECTED_REPORTS - present)
 
 
-def format_query_context(notes: list[VaultNote], person_id: str) -> str:
-    """Render vault notes as a structured prompt context block."""
+def format_query_context(notes: list[ContextBlock], person_id: str) -> str:
+    """Render the context blocks as one structured prompt context."""
     missing = _missing_reports(notes)
-    parts: list[str] = [f"=== VAULT NOTES FOR {person_id} ==="]
+    parts: list[str] = [f"=== HEALTH RECORD CONTEXT FOR {person_id} ==="]
     if missing:
         parts.append(f"\nMissing expected reports (not yet generated): {', '.join(missing)}")
 
@@ -126,12 +166,13 @@ def format_query_context(notes: list[VaultNote], person_id: str) -> str:
 
 
 def answer_vault_question(
+    conn: sqlite3.Connection,
     vault_root: Path,
     person_id: str,
     question: str,
     engine: QueryEngine,
 ) -> str:
-    """Assemble vault context for *person_id* and return the engine's answer."""
-    notes = collect_person_vault_notes(vault_root, person_id)
+    """Assemble the context for *person_id* and return the engine's answer."""
+    notes = collect_person_context(conn, vault_root, person_id)
     context = format_query_context(notes, person_id)
     return engine.answer(context, question)

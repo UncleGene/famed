@@ -23,10 +23,10 @@ from famed.lab_sync import (
     write_category_index_note,
 )
 from famed.person_sync import load_person_display_name
+from famed.record_tables import load_history_facts
 from famed.report_rendering import (
     markdown_table_cell,
     render_yaml_front_matter,
-    split_front_matter,
 )
 from famed.report_sources import (
     ReportInput,
@@ -506,16 +506,14 @@ def _lab_screening_currency(
     return _currency_annotation(last_done, next_due, today)
 
 
-def _read_accepted_facts(note_path: Path) -> list[dict[str, Any]]:
-    try:
-        text = note_path.read_text(encoding="utf-8")
-    except OSError:
-        return []
-    front_matter, _ = split_front_matter(text)
-    raw_facts = front_matter.get("accepted_facts")
-    if not isinstance(raw_facts, list):
-        return []
-    return [fact for fact in raw_facts if isinstance(fact, dict)]
+def _accepted_facts_by_note(
+    conn: sqlite3.Connection, person_id: str
+) -> list[tuple[str, list[dict[str, Any]]]]:
+    """Accepted History facts grouped per note, in note-path order (ADR-045)."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for record, fact in load_history_facts(conn, person_id):
+        grouped.setdefault(str(record["note_path"]), []).append(fact)
+    return list(grouped.items())
 
 
 def _colonoscopy_next_due(facts: list[dict[str, Any]], last_done: date) -> date | None:
@@ -538,17 +536,11 @@ def _colonoscopy_next_due(facts: list[dict[str, Any]], last_done: date) -> date 
     return None
 
 
-def _colorectal_screening_currency(vault_root: Path, person_id: str, today: date) -> str | None:
-    history_dir = vault_root / "Records" / person_id / "History"
-    if not history_dir.is_dir():
-        return None
-
+def _colorectal_screening_currency(
+    conn: sqlite3.Connection, person_id: str, today: date
+) -> str | None:
     most_recent: tuple[date, date] | None = None  # (last_done, next_due)
-    for note_path in sorted(history_dir.glob("*.md")):
-        if note_path.name == "_index.md":
-            continue
-        facts = _read_accepted_facts(note_path)
-
+    for _note_path, facts in _accepted_facts_by_note(conn, person_id):
         last_done: date | None = None
         for fact in facts:
             if str(fact.get("category") or "").strip().casefold() == "follow_up":
@@ -588,7 +580,7 @@ def _screening_currency(
     today: date,
 ) -> str | None:
     if name == "Colorectal cancer screening":
-        return _colorectal_screening_currency(vault_root, person_id, today)
+        return _colorectal_screening_currency(conn, person_id, today)
     return _lab_screening_currency(conn, person_id, name, today)
 
 
@@ -948,19 +940,15 @@ def _family_history_issue_is_reportable(description: str) -> bool:
     return _family_history_issue_has_heritable_signal(normalized)
 
 
-def _load_relative_conditions(vault_root: Path, relative_id: str) -> list[tuple[str, str]]:
+def _load_relative_conditions(
+    conn: sqlite3.Connection, vault_root: Path, relative_id: str
+) -> list[tuple[str, str]]:
     """Return (condition, source_note_path) pairs, one per distinct reportable condition."""
-    history_dir = vault_root / "Records" / relative_id / "History"
-    if not history_dir.is_dir():
-        return []
-
     seen: set[str] = set()
     pairs: list[tuple[str, str]] = []
     questionable_labels = _questionable_family_history_labels(vault_root, relative_id)
-    for note_path in sorted(history_dir.glob("*.md")):
-        if note_path.name == "_index.md":
-            continue
-        for fact in _read_accepted_facts(note_path):
+    for note_path, facts in _accepted_facts_by_note(conn, relative_id):
+        for fact in facts:
             category = str(fact.get("category") or "").strip().casefold()
             if category not in _FAMILY_HISTORY_CATEGORIES:
                 continue
@@ -972,7 +960,7 @@ def _load_relative_conditions(vault_root: Path, relative_id: str) -> list[tuple[
                 continue
             if canonical not in seen:
                 seen.add(canonical)
-                pairs.append((canonical, f"Records/{relative_id}/History/{note_path.name}"))
+                pairs.append((canonical, note_path))
                 if len(pairs) >= 10:
                     return pairs
     return pairs
@@ -1008,7 +996,7 @@ def load_family_history_context(
     for row in rows:
         relative_id = str(row[0])
         relationship_type = str(row[1])
-        pairs = _load_relative_conditions(vault_root, relative_id)
+        pairs = _load_relative_conditions(conn, vault_root, relative_id)
         if not pairs:
             continue
         conditions, source_notes = (list(values) for values in zip(*pairs, strict=True))

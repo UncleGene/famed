@@ -19,10 +19,12 @@ from famed.findings_ledger import FINDINGS_LEDGER_PATH
 from famed.genetics_report import write_genetics_report
 from famed.health_advisory import load_heritable_dependents, write_health_advisory
 from famed.query import list_person_ids
+from famed.record_tables import load_history_records, sync_household_record_tables
 from famed.report_consistency import (
     ReportConsistencyError,
     find_genetics_contradictions,
 )
+from famed.user_facts import load_user_history_updates
 
 _CompositeRefreshStep = Callable[..., Path]
 
@@ -138,7 +140,8 @@ def _person_has_medical_data(conn: sqlite3.Connection, vault_root: Path, person_
     """Return True if the person has any substantive medical data.
 
     Composites are skipped when this returns False — a person with no
-    medications, labs, genotypes, immunizations, or history notes would
+    medications, labs, genotypes, immunizations, or history (mirrored notes or
+    user updates) would
     produce only empty shells that carry no information.
     """
     for table, extra in [
@@ -155,10 +158,7 @@ def _person_has_medical_data(conn: sqlite3.Connection, vault_root: Path, person_
                 return True
         except sqlite3.OperationalError:
             pass
-    history_dir = vault_root / "Records" / person_id / "History"
-    if history_dir.is_dir():
-        return any(p.suffix == ".md" and not p.name.startswith("_") for p in history_dir.iterdir())
-    return False
+    return bool(load_history_records(conn, person_id) or load_user_history_updates(conn, person_id))
 
 
 def _delete_stale_composite_reports(vault_root: Path, person_id: str) -> None:
@@ -393,6 +393,8 @@ def refresh_derived_reports_for_household(
     (ADR-025 decision #4 consistency gate).
     """
     ref_db_path = ref_db_path or default_annotation_reference_db_path()
+    # Readers use the History mirror; catch notes changed outside a write path.
+    sync_household_record_tables(conn, vault_root)
     person_ids = list_person_ids(vault_root)
     result = {
         person_id: refresh_dna_dependent_reports(

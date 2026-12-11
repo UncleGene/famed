@@ -128,6 +128,7 @@ def _write_rich_reports(vault_root: Path, person_id: str = "dummy_alice") -> Non
         "current-medications.md",
         "current_medications",
         "Current Medications",
+        "## Allergies\n\n- No allergy information recorded in the vault.\n\n"
         "## Prescriptions\n\n### Regular\n"
         "| Medication | Dose | Frequency | Status | Start | End | Refills through | RxNorm |\n"
         "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
@@ -265,7 +266,7 @@ def test_packet_states_missing_inputs_instead_of_failing(tmp_path: Path) -> None
 
     assert "_Medical history summary not available yet._" in content
     assert "_Current medications report not available yet._" in content
-    assert "No allergy information recorded" in content
+    assert "_Allergy status not available yet" in content
     front_matter = yaml.safe_load(content.split("---\n", 2)[1])
     assert front_matter["missing_reports"] == [
         "medical_history_summary",

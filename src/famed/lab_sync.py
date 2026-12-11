@@ -17,11 +17,11 @@ from typing import Any, cast
 import yaml
 
 from famed.person_sync import (
-    PersonSyncError,
     load_person_display_name,
     normalize_person_id,
     parse_front_matter,
 )
+from famed.record_tables import load_history_facts
 from famed.reference_cache import load_loinc_analyte_keys, load_loinc_classes, lookup_loinc_code
 from famed.storage_contract import (
     AUDIT_LAB_DEDUPLICATED_ROW_RESTORED,
@@ -2727,47 +2727,29 @@ def _is_out_of_range_result_stale(
     return latest_date < cutoff
 
 
-def _read_accepted_history_facts(note_path: Path) -> list[dict[str, Any]]:
-    try:
-        content = note_path.read_text(encoding="utf-8")
-        front_matter = parse_front_matter(content)
-    except (OSError, PersonSyncError):
-        return []
-    raw_facts = front_matter.get("accepted_facts")
-    if not isinstance(raw_facts, list):
-        return []
-    return [fact for fact in raw_facts if isinstance(fact, dict)]
-
-
-def _extract_coronary_calcium_findings(vault_root: Path, person_id: str) -> list[str]:
-    history_dir = vault_root / "Records" / person_id / "History"
-    if not history_dir.is_dir():
-        return []
-
+def _extract_coronary_calcium_findings(conn: sqlite3.Connection, person_id: str) -> list[str]:
     findings: list[tuple[date, str]] = []
     seen: set[tuple[str, str, str]] = set()
-    for note_path in sorted(history_dir.glob("*.md")):
-        if note_path.name == "_index.md":
+    for record, fact in load_history_facts(conn, person_id):
+        stem = Path(str(record["note_path"])).stem
+        source_link = f"[[Records/{person_id}/History/{stem}|{stem}]]"
+        description = str(fact.get("description") or "").strip()
+        if not description:
             continue
-        source_link = f"[[Records/{person_id}/History/{note_path.stem}|{note_path.stem}]]"
-        for fact in _read_accepted_history_facts(note_path):
-            description = str(fact.get("description") or "").strip()
-            if not description:
-                continue
-            normalized = description.casefold()
-            if not any(term in normalized for term in _CAC_DESCRIPTION_TERMS):
-                continue
-            recorded_date = _parse_iso_date(fact.get("recorded_date"))
-            rendered_date = recorded_date.isoformat() if recorded_date is not None else "Undated"
-            value = str(fact.get("value") or "").strip()
-            unit = str(fact.get("unit") or "").strip()
-            measure = f": {value} {unit}".rstrip() if value else ""
-            rendered = f"- {rendered_date} — {description}{measure}. Source: {source_link}"
-            dedupe_key = (rendered_date, description.casefold(), value)
-            if dedupe_key in seen:
-                continue
-            seen.add(dedupe_key)
-            findings.append((recorded_date or date.min, rendered))
+        normalized = description.casefold()
+        if not any(term in normalized for term in _CAC_DESCRIPTION_TERMS):
+            continue
+        recorded_date = _parse_iso_date(fact.get("recorded_date"))
+        rendered_date = recorded_date.isoformat() if recorded_date is not None else "Undated"
+        value = str(fact.get("value") or "").strip()
+        unit = str(fact.get("unit") or "").strip()
+        measure = f": {value} {unit}".rstrip() if value else ""
+        rendered = f"- {rendered_date} — {description}{measure}. Source: {source_link}"
+        dedupe_key = (rendered_date, description.casefold(), value)
+        if dedupe_key in seen:
+            continue
+        seen.add(dedupe_key)
+        findings.append((recorded_date or date.min, rendered))
 
     findings.sort(key=lambda item: (item[0], item[1]), reverse=True)
     return [rendered for _sort_key, rendered in findings]
@@ -3538,7 +3520,7 @@ def write_flagged_for_discussion_report(
     trend_rows = build_lab_trends_from_db(
         conn, person_id, analyte_keys=lab_analyte_keys(vault_root)
     )
-    coronary_calcium_findings = _extract_coronary_calcium_findings(vault_root, person_id)
+    coronary_calcium_findings = _extract_coronary_calcium_findings(conn, person_id)
     if not trend_rows and not coronary_calcium_findings:
         _remove_inapplicable_report(vault_root, person_id, "flagged-for-discussion.md")
         return None, 0

@@ -2381,7 +2381,7 @@ def write_current_medications_report(
         f"---\n{yaml_block}\n---\n",
         "# Current Medications\n",
         f"{evidence_link}\n" if evidence_link else "",
-        "\n".join(render_allergy_section(vault_root, person_id)),
+        "\n".join(render_allergy_section(conn, person_id)),
         _render_grouped_medication_sections(all_meds),
     ]
 

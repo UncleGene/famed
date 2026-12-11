@@ -509,10 +509,13 @@ Status: active
 Answer plain-language questions about one person's data.
 
 **Behavior:**
-- `fm-query` reads the person's current vault notes and linked sources; the live
-  agent does the reasoning, with no separately configured model service.
+- `fm-query` reads the person's generated reports and `famed.db` records
+  (ADR-045), citing report files and each row's retained source path or
+  user-update key; the live agent does the reasoning, with no separately
+  configured model service.
 - Answers cite sources and include confidence; stale artifacts are excluded or
-  flagged; unverified notes stay labeled as unverified.
+  flagged; History facts from notes marked `needs_review` stay labeled
+  `[UNVERIFIED]`.
 
 **Acceptance:** Every answer cites current sources. A run succeeds with no model
 service installed.

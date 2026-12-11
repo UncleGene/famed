@@ -20,6 +20,7 @@ from famed.medication_sync import (
 )
 from famed.person_sync import load_person_display_name
 from famed.query import list_person_ids
+from famed.record_tables import load_history_records
 
 PENDING_REVIEW_ITEM_SCHEMA = "famed.pending-review-item.v1"
 ReviewKind = Literal[
@@ -181,47 +182,27 @@ def _medication_conflict_items(
 
 
 def _history_source_items(
+    conn: sqlite3.Connection,
     root: Path,
     vault_root: Path,
     person_id: str,
 ) -> list[PendingReviewItem]:
     """Project unresolved retained history notes into the current review queue."""
-    history_dir = vault_root / "Records" / person_id / "History"
-    if not history_dir.is_dir():
-        return []
-
     items: list[PendingReviewItem] = []
     detail_report = f"Records/{person_id}/Reports/medical-history-summary.md"
-    for note_path in sorted(history_dir.glob("*.md")):
-        if note_path.name == "_index.md":
+    for record in load_history_records(conn, person_id):
+        if record["verification_status"] != "needs_review":
             continue
-        try:
-            text = note_path.read_text(encoding="utf-8")
-            if not text.startswith("---"):
-                continue
-            end = text.find("\n---", 3)
-            if end == -1:
-                continue
-            front_matter = yaml.safe_load(text[3:end]) or {}
-        except (OSError, yaml.YAMLError):
-            continue
-        if not isinstance(front_matter, dict):
-            continue
-        if front_matter.get("record_type") != "history":
-            continue
-        if front_matter.get("verification_status") != "needs_review":
-            continue
-
-        source_path = str(front_matter.get("source_path") or "").strip()
+        note_path = vault_root / str(record["note_path"])
+        source_path = str(record["source_path"] or "").strip()
         missing_provenance = not source_path
         if missing_provenance:
             try:
                 source_path = note_path.relative_to(root).as_posix()
             except ValueError:
                 source_path = note_path.relative_to(vault_root.parent).as_posix()
-        accepted_facts = front_matter.get("accepted_facts")
-        has_accepted_facts = isinstance(accepted_facts, list) and bool(accepted_facts)
-        subject = str(front_matter.get("source_file_name") or note_path.stem).strip()
+        has_accepted_facts = bool(record["accepted_count"])
+        subject = str(record["source_file_name"] or note_path.stem).strip()
         if missing_provenance:
             reason = "History review note lacks retained source provenance."
         elif has_accepted_facts:
@@ -384,7 +365,7 @@ def derive_pending_review_snapshot(
     person_ids = list_person_ids(vault_root)
     items: list[PendingReviewItem] = []
     for person_id in person_ids:
-        items.extend(_history_source_items(root, vault_root, person_id))
+        items.extend(_history_source_items(conn, root, vault_root, person_id))
         for gap in current_lab_rejection_gaps(conn, root=root, person_id=person_id):
             items.append(
                 validate_pending_review_item(

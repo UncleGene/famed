@@ -2,48 +2,36 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-from typing import Any
+import sqlite3
 
-import yaml
+from famed.record_tables import load_history_facts
 
 _NO_KNOWN_PREFIXES = ("no known", "nkda", "nka", "no allergies")
 
 
-def _accepted_allergy_statements(vault_root: Path, person_id: str) -> list[tuple[str, str, str]]:
+def _accepted_allergy_statements(
+    conn: sqlite3.Connection, person_id: str
+) -> list[tuple[str, str, str]]:
     """Return (date, description, note link target) for accepted allergy facts."""
-    history_dir = vault_root / "Records" / person_id / "History"
     statements: list[tuple[str, str, str]] = []
-    if not history_dir.is_dir():
-        return statements
-    for note_path in sorted(history_dir.glob("*.md")):
-        text = note_path.read_text(encoding="utf-8")
-        if not text.startswith("---"):
+    for record, fact in load_history_facts(conn, person_id):
+        if str(fact.get("category") or "").casefold() != "allergy":
             continue
-        try:
-            front_matter: dict[str, Any] = yaml.safe_load(text.split("---", 2)[1]) or {}
-        except yaml.YAMLError:
+        description = " ".join(str(fact.get("description") or "").split())
+        if not description:
             continue
-        facts = front_matter.get("accepted_facts") or []
-        for fact in facts:
-            if str(fact.get("category") or "").casefold() != "allergy":
-                continue
-            description = " ".join(str(fact.get("description") or "").split())
-            if not description:
-                continue
-            date = str(fact.get("recorded_date") or front_matter.get("event_date") or "")
-            target = f"Records/{person_id}/History/{note_path.stem}"
-            statements.append((date, description, target))
+        date = str(fact.get("recorded_date") or record["event_date"] or "")
+        statements.append((date, description, str(record["note_path"]).removesuffix(".md")))
     return statements
 
 
-def render_allergy_section(vault_root: Path, person_id: str) -> list[str]:
+def render_allergy_section(conn: sqlite3.Connection, person_id: str) -> list[str]:
     """Render the allergy status block.
 
     A documented allergy is never hidden by a later "no known allergies"
     statement; that disagreement is shown for the clinician to confirm.
     """
-    statements = _accepted_allergy_statements(vault_root, person_id)
+    statements = _accepted_allergy_statements(conn, person_id)
     documented = [s for s in statements if not s[1].casefold().startswith(_NO_KNOWN_PREFIXES)]
     no_known = sorted(s for s in statements if s[1].casefold().startswith(_NO_KNOWN_PREFIXES))
     lines = ["## Allergies", ""]

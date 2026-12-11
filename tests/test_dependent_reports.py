@@ -430,3 +430,35 @@ def test_composite_refresh_removes_retired_report_notes(
 
     assert not [f for f in dependent_reports.RETIRED_REPORT_FILENAMES if (reports_dir / f).exists()]
     assert calls == ["alerts", "health_advisory"]
+
+
+def test_household_refresh_syncs_the_history_mirror_before_any_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conn = sqlite3.connect(":memory:")
+    vault_root = tmp_path / "vault"
+    (vault_root / "Persons").mkdir(parents=True)
+    (vault_root / "Persons" / "dummy_alice.md").write_text(
+        "---\nperson_id: dummy_alice\n---\n", encoding="utf-8"
+    )
+    history = vault_root / "Records" / "dummy_alice" / "History"
+    history.mkdir(parents=True)
+    (history / "2099-01-01-edited-history-review.md").write_text(
+        "---\nperson_id: dummy_alice\nrecord_type: history\nverification_status: accepted\n"
+        "accepted_facts:\n- description: Synthetic allergy\n  category: allergy\n---\n",
+        encoding="utf-8",
+    )
+    seen: list[int] = []
+
+    def cascade(conn: sqlite3.Connection, *_args: object, **_kwargs: object) -> list[Path]:
+        seen.append(conn.execute("SELECT COUNT(*) FROM history_facts").fetchone()[0])
+        return []
+
+    monkeypatch.setattr(dependent_reports, "refresh_dna_dependent_reports", cascade)
+    monkeypatch.setattr("famed.pending_review.refresh_pending_review_reports", lambda *a, **k: None)
+
+    dependent_reports.refresh_derived_reports_for_household(
+        conn, vault_root, ref_db_path=tmp_path / "ref.db", findings_ledger_path=None
+    )
+
+    assert seen == [1]

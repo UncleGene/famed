@@ -55,4 +55,5 @@ python scripts/setup.py --skip-keychain
   and leaves the table unchanged.
 - Setup creates the `history_records`, `history_facts` and `vitals` tables and
   fills them from the existing History and Vitals notes; re-running it rebuilds
-  them from the notes.
+  them from the notes. Every History note write re-syncs them before reports
+  refresh.

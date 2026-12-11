@@ -277,3 +277,51 @@ def sync_household_record_tables(conn: sqlite3.Connection, vault_root: Path) -> 
     conn.execute(f"DELETE FROM vitals WHERE person_id NOT IN ({placeholders})", person_ids)
     for person_id in person_ids:
         sync_person_record_tables(conn, vault_root, person_id)
+
+
+def load_history_facts(
+    conn: sqlite3.Connection, person_id: str, *, status: str = "accepted"
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Return ``(record, fact)`` pairs for one person's mirrored History facts.
+
+    ``record`` is the ``history_records`` row plus the fact's ``ordinal`` in its
+    note; ``fact`` is rebuilt as the note held it (unset fields omitted).
+    Ordered by note path, then fact order, like a sorted walk of the History
+    folder (ADR-045).
+    """
+    ensure_record_tables(conn)
+    cursor = conn.execute(
+        "SELECT r.*, f.ordinal, f.description, f.category, f.icd_10_code, f.recorded_date, "
+        "f.value, f.unit, f.confidence, f.extra_json FROM history_records r "
+        "JOIN history_facts f USING (note_path) "
+        "WHERE r.person_id = ? AND f.fact_status = ? ORDER BY r.note_path, f.ordinal",
+        (person_id, status),
+    )
+    columns = [d[0] for d in cursor.description]
+    record_columns = columns[: columns.index("description")]
+    pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for row in cursor.fetchall():
+        values = dict(zip(columns, row, strict=True))
+        record = {name: values[name] for name in record_columns}
+        fact = {
+            name: values[name]
+            for name in (*_FACT_COLUMNS, "confidence")
+            if values[name] is not None
+        }
+        if values["extra_json"]:
+            fact.update(json.loads(values["extra_json"]))
+        pairs.append((record, fact))
+    return pairs
+
+
+def load_history_records(conn: sqlite3.Connection, person_id: str) -> list[dict[str, Any]]:
+    """Return one person's mirrored History notes, with ``accepted_count``, by note path."""
+    ensure_record_tables(conn)
+    cursor = conn.execute(
+        "SELECT r.*, (SELECT COUNT(*) FROM history_facts f WHERE f.note_path = r.note_path "
+        "AND f.fact_status = 'accepted') AS accepted_count FROM history_records r "
+        "WHERE r.person_id = ? ORDER BY r.note_path",
+        (person_id,),
+    )
+    columns = [d[0] for d in cursor.description]
+    return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]

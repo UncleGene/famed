@@ -10,9 +10,8 @@ from pathlib import Path
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
-import yaml
-
 from famed.lab_sync import collapse_archive_restated_lab_rows
+from famed.record_tables import load_history_facts
 
 
 class FhirExportError(ValueError):
@@ -210,64 +209,26 @@ def _load_family_rows(conn: sqlite3.Connection, person_id: str) -> list[dict[str
     ]
 
 
-def _front_matter(note_path: Path) -> dict[str, Any] | None:
-    try:
-        text = note_path.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    if not text.startswith("---"):
-        return None
-    end = text.find("\n---", 3)
-    if end == -1:
-        return None
-    try:
-        value = yaml.safe_load(text[3:end]) or {}
-    except yaml.YAMLError:
-        return None
-    return value if isinstance(value, dict) else None
-
-
-def _load_condition_rows(vault_root: Path, person_id: str) -> list[dict[str, Any]]:
-    history_dir = vault_root / "Records" / person_id / "History"
-    if not history_dir.is_dir():
-        return []
-
+def _load_condition_rows(conn: sqlite3.Connection, person_id: str) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    for note_path in sorted(history_dir.glob("*.md")):
-        if note_path.name.startswith("_"):
+    for record, fact in load_history_facts(conn, person_id):
+        if record["verification_status"] != "accepted":
             continue
-        fm = _front_matter(note_path)
-        if not fm or fm.get("record_type") != "history":
+        category = str(fact.get("category") or "")
+        description = str(fact.get("description") or "").strip()
+        if category not in CONDITION_FACT_CATEGORIES or not description:
             continue
-        if str(fm.get("verification_status") or "") != "accepted":
-            continue
-        accepted_facts = fm.get("accepted_facts")
-        if not isinstance(accepted_facts, list):
-            continue
-        note_source_path = str(
-            fm.get("source_path") or note_path.relative_to(vault_root).as_posix()
+        rows.append(
+            {
+                "id": f"{record['note_path']}:{record['ordinal']}",
+                "description": description,
+                "category": category,
+                "icd_10_code": str(fact.get("icd_10_code") or ""),
+                "recorded_date": str(fact.get("recorded_date") or record["event_date"] or ""),
+                "source_type": "history",
+                "source_path": str(record["source_path"] or record["note_path"]),
+            }
         )
-        event_date = str(fm.get("event_date") or "")
-        for index, fact in enumerate(accepted_facts):
-            if not isinstance(fact, dict):
-                continue
-            category = str(fact.get("category") or "")
-            description = str(fact.get("description") or "").strip()
-            if category not in CONDITION_FACT_CATEGORIES or not description:
-                continue
-            recorded_date = str(fact.get("recorded_date") or event_date)
-            row_key = f"{note_path.relative_to(vault_root).as_posix()}:{index}"
-            rows.append(
-                {
-                    "id": row_key,
-                    "description": description,
-                    "category": category,
-                    "icd_10_code": str(fact.get("icd_10_code") or ""),
-                    "recorded_date": recorded_date,
-                    "source_type": "history",
-                    "source_path": note_source_path,
-                }
-            )
     return rows
 
 
@@ -721,7 +682,7 @@ def build_fhir_bundle(
     medication_rows = _load_medication_rows(conn, person_id)
     immunization_rows = _load_immunization_rows(conn, person_id)
     family_rows = _load_family_rows(conn, person_id)
-    condition_rows = _load_condition_rows(vault_root, person_id) if vault_root else []
+    condition_rows = _load_condition_rows(conn, person_id)
     generated_iso = _generated_iso(generated_at)
     patient_id = _fhir_id("patient", person_id)
     patient = _patient_resource(person, patient_id)

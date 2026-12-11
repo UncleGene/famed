@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 from famed.query import (
-    VaultNote,
+    ContextBlock,
     answer_vault_question,
-    collect_person_vault_notes,
+    collect_person_context,
     format_query_context,
     list_person_ids,
 )
+from famed.record_tables import sync_person_record_tables
+from famed.setup import initialize_database
 
 
 def test_fm_query_skill_states_its_evidence_contract() -> None:
@@ -47,113 +50,82 @@ def _make_person_dirs(vault: Path, person_id: str, *categories: str) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# collect_person_vault_notes
+# collect_person_context
 # ---------------------------------------------------------------------------
 
 
-class TestCollectPersonVaultNotes:
-    def test_reports_come_before_labs(self, tmp_path: Path) -> None:
+def _db(tmp_path: Path) -> sqlite3.Connection:
+    db = tmp_path / "famed.db"
+    initialize_database(db)
+    conn = sqlite3.connect(db)
+    conn.execute("INSERT INTO persons (id, display_name) VALUES ('dummy_alice', 'Dummy')")
+    return conn
+
+
+def _history_note(vault: Path, name: str, status: str, description: str) -> None:
+    p = _make_person_dirs(vault, "dummy_alice", "History")
+    _write_note(
+        p / "History" / name,
+        {
+            "person_id": "dummy_alice",
+            "record_type": "history",
+            "event_date": "2024-02-01",
+            "source_path": f"data/processed/dummy_alice/History/{name}.pdf",
+            "verification_status": status,
+            "accepted_facts": [{"description": description, "category": "diagnosis"}],
+        },
+    )
+
+
+class TestCollectPersonContext:
+    def test_reports_first_then_db_records_citing_their_sources(self, tmp_path: Path) -> None:
         vault = tmp_path / "vault"
         p = _make_person_dirs(vault, "dummy_alice", "Reports", "Labs")
-        _write_note(
-            p / "Labs" / "2024-cbc.md", {"person_id": "dummy_alice", "record_type": "lab_panel"}
-        )
-        _write_note(
-            p / "Reports" / "lab-results.md",
-            {"person_id": "dummy_alice", "record_type": "report"},
-        )
-
-        notes = collect_person_vault_notes(vault, "dummy_alice")
-        categories = [n.relative_name.split("/")[0] for n in notes]
-        assert categories.index("Reports") < categories.index("Labs")
-
-    def test_labs_before_medications(self, tmp_path: Path) -> None:
-        vault = tmp_path / "vault"
-        p = _make_person_dirs(vault, "dummy_alice", "Labs", "Medications")
-        _write_note(p / "Medications" / "med-note.md", {"person_id": "dummy_alice"})
-        _write_note(p / "Labs" / "2024-cbc.md", {"person_id": "dummy_alice"})
-
-        notes = collect_person_vault_notes(vault, "dummy_alice")
-        categories = [n.relative_name.split("/")[0] for n in notes]
-        assert categories.index("Labs") < categories.index("Medications")
-
-    def test_skips_underscore_files(self, tmp_path: Path) -> None:
-        vault = tmp_path / "vault"
-        p = _make_person_dirs(vault, "dummy_alice", "Reports")
+        _write_note(p / "Reports" / "lab-results.md", {"person_id": "dummy_alice"})
         _write_note(p / "Reports" / "_index.md", {"person_id": "dummy_alice"})
-        _write_note(p / "Reports" / "_template.md", {"person_id": "dummy_alice"})
-        _write_note(p / "Reports" / "lab-results.md", {"person_id": "dummy_alice"})
-
-        names = [n.relative_name for n in collect_person_vault_notes(vault, "dummy_alice")]
-        assert "Reports/_index.md" not in names
-        assert "Reports/_template.md" not in names
-        assert "Reports/lab-results.md" in names
-
-    def test_needs_review_sets_verified_false(self, tmp_path: Path) -> None:
-        vault = tmp_path / "vault"
-        p = _make_person_dirs(vault, "dummy_alice", "History")
-        _write_note(
-            p / "History" / "visit.md",
-            {"person_id": "dummy_alice", "verification_status": "needs_review"},
+        _write_note(p / "Labs" / "2024-cbc.md", {"person_id": "dummy_alice"}, body="note body")
+        conn = _db(tmp_path)
+        conn.execute(
+            "INSERT INTO lab_results (id, person_id, test_name, value, unit, observed_at, "
+            "source_type, source_path) VALUES ('l1', 'dummy_alice', 'Glucose', 95, 'mg/dL', "
+            "'2024-01-15', 'source_import', 'data/processed/dummy_alice/Labs/cbc.pdf')"
         )
-        notes = collect_person_vault_notes(vault, "dummy_alice")
-        assert len(notes) == 1
-        assert notes[0].verified is False
-
-    def test_accepted_status_is_verified(self, tmp_path: Path) -> None:
-        vault = tmp_path / "vault"
-        p = _make_person_dirs(vault, "dummy_alice", "History")
-        _write_note(
-            p / "History" / "visit.md",
-            {"person_id": "dummy_alice", "verification_status": "accepted"},
+        conn.execute(
+            "INSERT INTO medications (id, person_id, medication_name, medication_type, dose, "
+            "status, source_type, source_path) VALUES ('m1', 'dummy_alice', 'Examplepril', "
+            "'prescription', '10 mg', 'active', 'user_update', "
+            "'user_update:dummy_alice/2024-01-15/medications')"
         )
-        notes = collect_person_vault_notes(vault, "dummy_alice")
-        assert notes[0].verified is True
 
-    def test_no_verification_status_is_verified(self, tmp_path: Path) -> None:
-        vault = tmp_path / "vault"
-        p = _make_person_dirs(vault, "dummy_alice", "Labs")
-        _write_note(p / "Labs" / "2024-cbc.md", {"person_id": "dummy_alice"})
-        notes = collect_person_vault_notes(vault, "dummy_alice")
-        assert notes[0].verified is True
+        blocks = collect_person_context(conn, vault, "dummy_alice")
 
-    def test_empty_person_returns_empty_list(self, tmp_path: Path) -> None:
-        vault = tmp_path / "vault"
-        (vault / "Records" / "dummy_alice").mkdir(parents=True)
-        assert collect_person_vault_notes(vault, "dummy_alice") == []
+        assert [b.relative_name for b in blocks] == [
+            "Reports/lab-results.md",
+            "Labs/lab_results",
+            "Medications/medications",
+        ]
+        assert "data/processed/dummy_alice/Labs/cbc.pdf" in blocks[1].content
+        assert "user_update:dummy_alice/2024-01-15/medications" in blocks[2].content
+        assert all("note body" not in b.content for b in blocks)
 
-    def test_missing_person_returns_empty_list(self, tmp_path: Path) -> None:
+    def test_history_facts_split_by_review_status(self, tmp_path: Path) -> None:
         vault = tmp_path / "vault"
-        vault.mkdir()
-        assert collect_person_vault_notes(vault, "nobody") == []
+        _history_note(vault, "2024-02-01-a.md", "accepted", "Synthetic condition")
+        _history_note(vault, "2024-02-02-b.md", "needs_review", "Unreviewed condition")
+        conn = _db(tmp_path)
+        sync_person_record_tables(conn, vault, "dummy_alice")
 
-    def test_missing_category_dir_skipped(self, tmp_path: Path) -> None:
-        # Only Reports exists; Labs/Medications/History dirs absent — no error
-        vault = tmp_path / "vault"
-        p = _make_person_dirs(vault, "dummy_alice", "Reports")
-        _write_note(p / "Reports" / "lab-results.md", {"person_id": "dummy_alice"})
-        notes = collect_person_vault_notes(vault, "dummy_alice")
-        assert len(notes) == 1
+        blocks = collect_person_context(conn, vault, "dummy_alice")
 
-    def test_note_content_populated(self, tmp_path: Path) -> None:
-        vault = tmp_path / "vault"
-        p = _make_person_dirs(vault, "dummy_alice", "Reports")
-        _write_note(
-            p / "Reports" / "lab-results.md",
-            {"person_id": "dummy_alice"},
-            body="Glucose: 95",
-        )
-        notes = collect_person_vault_notes(vault, "dummy_alice")
-        assert "Glucose: 95" in notes[0].content
+        assert [(b.relative_name, b.verified) for b in blocks] == [
+            ("History/history_facts", True),
+            ("History/history_facts (needs review)", False),
+        ]
+        assert "Synthetic condition" in blocks[0].content
+        assert "data/processed/dummy_alice/History/2024-02-01-a.md.pdf" in blocks[0].content
 
-    def test_sorted_within_category(self, tmp_path: Path) -> None:
-        vault = tmp_path / "vault"
-        p = _make_person_dirs(vault, "dummy_alice", "Labs")
-        _write_note(p / "Labs" / "2021-02-01-b.md", {"person_id": "dummy_alice"})
-        _write_note(p / "Labs" / "2021-01-01-a.md", {"person_id": "dummy_alice"})
-        notes = collect_person_vault_notes(vault, "dummy_alice")
-        names = [n.relative_name for n in notes]
-        assert names.index("Labs/2021-01-01-a.md") < names.index("Labs/2021-02-01-b.md")
+    def test_person_without_records_has_no_blocks(self, tmp_path: Path) -> None:
+        assert collect_person_context(_db(tmp_path), tmp_path / "vault", "dummy_alice") == []
 
 
 # ---------------------------------------------------------------------------
@@ -174,40 +146,40 @@ class TestFormatQueryContext:
 
     def test_no_missing_line_when_all_reports_present(self) -> None:
         notes = [
-            VaultNote(Path("r"), "Reports/lab-results.md", "", True),
-            VaultNote(Path("r"), "Reports/current-medications.md", "", True),
-            VaultNote(Path("r"), "Reports/medical-history-summary.md", "", True),
+            ContextBlock("Reports/lab-results.md", "", True),
+            ContextBlock("Reports/current-medications.md", "", True),
+            ContextBlock("Reports/medical-history-summary.md", "", True),
         ]
         ctx = format_query_context(notes, "dummy_alice")
         assert "Missing expected reports" not in ctx
 
     def test_unverified_label_for_needs_review_note(self) -> None:
-        notes = [VaultNote(Path("h"), "History/visit.md", "body text", False)]
+        notes = [ContextBlock("History/visit.md", "body text", False)]
         ctx = format_query_context(notes, "dummy_alice")
         assert "[UNVERIFIED" in ctx
         assert "History/visit.md" in ctx
 
     def test_no_unverified_label_for_verified_note(self) -> None:
-        notes = [VaultNote(Path("r"), "Reports/lab-results.md", "labs", True)]
+        notes = [ContextBlock("Reports/lab-results.md", "labs", True)]
         ctx = format_query_context(notes, "dummy_alice")
         assert "[UNVERIFIED" not in ctx
 
     def test_note_content_included(self) -> None:
-        notes = [VaultNote(Path("r"), "Reports/lab-results.md", "Glucose: 95", True)]
+        notes = [ContextBlock("Reports/lab-results.md", "Glucose: 95", True)]
         ctx = format_query_context(notes, "dummy_alice")
         assert "Glucose: 95" in ctx
 
     def test_category_section_headers_present(self) -> None:
         notes = [
-            VaultNote(Path("r"), "Reports/lab-results.md", "", True),
-            VaultNote(Path("l"), "Labs/2024-cbc.md", "", True),
+            ContextBlock("Reports/lab-results.md", "", True),
+            ContextBlock("Labs/2024-cbc.md", "", True),
         ]
         ctx = format_query_context(notes, "dummy_alice")
         assert "Reports" in ctx
         assert "Labs" in ctx
 
     def test_partial_missing_reports_listed(self) -> None:
-        notes = [VaultNote(Path("r"), "Reports/lab-results.md", "", True)]
+        notes = [ContextBlock("Reports/lab-results.md", "", True)]
         ctx = format_query_context(notes, "dummy_alice")
         missing_line = next(
             (line for line in ctx.splitlines() if "Missing expected reports" in line), ""
@@ -271,14 +243,14 @@ class TestAnswerVaultQuestion:
         vault = tmp_path / "vault"
         vault.mkdir()
         engine = _FakeEngine()
-        result = answer_vault_question(vault, "nobody", "What?", engine)
+        result = answer_vault_question(_db(tmp_path), vault, "nobody", "What?", engine)
         assert result == "answer to: What?"
 
     def test_question_forwarded(self, tmp_path: Path) -> None:
         vault = tmp_path / "vault"
         vault.mkdir()
         engine = _FakeEngine()
-        answer_vault_question(vault, "nobody", "Medications?", engine)
+        answer_vault_question(_db(tmp_path), vault, "nobody", "Medications?", engine)
         assert engine.received_question == "Medications?"
 
     def test_context_contains_note_content(self, tmp_path: Path) -> None:
@@ -290,12 +262,12 @@ class TestAnswerVaultQuestion:
             body="Glucose: 95 mg/dL",
         )
         engine = _FakeEngine()
-        answer_vault_question(vault, "dummy_alice", "glucose?", engine)
+        answer_vault_question(_db(tmp_path), vault, "dummy_alice", "glucose?", engine)
         assert "Glucose: 95 mg/dL" in engine.received_context
 
     def test_context_contains_person_id(self, tmp_path: Path) -> None:
         vault = tmp_path / "vault"
         vault.mkdir()
         engine = _FakeEngine()
-        answer_vault_question(vault, "dummy_alice", "anything?", engine)
+        answer_vault_question(_db(tmp_path), vault, "dummy_alice", "anything?", engine)
         assert "dummy_alice" in engine.received_context
