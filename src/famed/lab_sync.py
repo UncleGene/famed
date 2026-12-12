@@ -19,14 +19,12 @@ import yaml
 from famed.person_sync import (
     load_person_display_name,
     normalize_person_id,
-    parse_front_matter,
 )
 from famed.record_tables import load_history_facts
 from famed.reference_cache import load_loinc_analyte_keys, load_loinc_classes, lookup_loinc_code
 from famed.storage_contract import (
     AUDIT_LAB_DEDUPLICATED_ROW_RESTORED,
     AUDIT_LAB_INFERRED_LOINC_REPAIRED,
-    AUDIT_LAB_PANEL_NOTE_MARKED_SUPERSEDED,
     AUDIT_LAB_SOURCE_PROVIDED_LOINC_OVERRIDDEN,
     AUDIT_LAB_VALUE_IMPLAUSIBLE,
     AUDIT_SKIPPED_USER_CORRECTION,
@@ -44,6 +42,7 @@ from famed.storage_contract import (
     record_dedup_link,
     validate_processing_state,
 )
+from famed.user_facts import load_lab_source_remarks
 
 
 class LabSyncError(ValueError):
@@ -489,10 +488,6 @@ _NON_RESULT_LAB_NAME_MARKERS: tuple[str, ...] = (
 _TRAILING_LC_SUFFIX_RE = re.compile(r"\s*-\s*LC\s*$", re.IGNORECASE)
 
 
-LAB_PANEL_TABLE_HEADER = (
-    "| test_name | loinc_code | value | unit | reference_range_low | "
-    "reference_range_high | observed_at |"
-)
 LAB_CONFLICTS_TABLE_HEADER = "| observed_at | test_name | value | unit | source_path |"
 
 
@@ -992,185 +987,6 @@ def lab_payloads_from_mapping(raw_data: dict[str, Any], source_label: str) -> li
         raise LabSyncError(f"tests must contain at least one item in {source_label}")
 
     return payloads
-
-
-def load_labs_from_note(path: Path) -> list[dict[str, Any]]:
-    try:
-        content = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise LabSyncError(f"failed to read note {path}: {exc}") from exc
-
-    try:
-        front_matter = parse_front_matter(content)
-    except ValueError as exc:
-        raise LabSyncError(f"invalid front matter in {path}: {exc}") from exc
-
-    # Backward compatibility: existing notes may still store tests in front matter.
-    if front_matter.get("tests"):
-        return lab_payloads_from_mapping(front_matter, str(path))
-
-    # Single-test notes continue to use front-matter fields.
-    if front_matter.get("test_name"):
-        return [lab_payload_from_mapping(front_matter, str(path))]
-
-    # New format: panel tests are stored in editable markdown table rows.
-    return lab_payloads_from_markdown_table(content, front_matter, str(path))
-
-
-def lab_payloads_from_markdown_table(
-    markdown_content: str,
-    front_matter: dict[str, Any],
-    source_label: str,
-) -> list[dict[str, Any]]:
-    person_id = normalize_person_id(front_matter.get("person_id"))
-    default_observed_at = normalize_observed_at(front_matter.get("observed_at"), source_label)
-    default_source_type = normalize_source_type(front_matter.get("source_type"))
-
-    lines = [line.strip() for line in markdown_content.splitlines()]
-    header_index: int | None = None
-    for index, line in enumerate(lines):
-        if line.startswith("| test_name ") and line.endswith("|"):
-            header_index = index
-            break
-
-    if header_index is None:
-        raise LabSyncError(
-            "lab panel note must include a markdown table with a 'test_name' column "
-            f"in {source_label}"
-        )
-
-    if header_index + 1 >= len(lines):
-        raise LabSyncError(f"markdown lab table is missing alignment row in {source_label}")
-
-    alignment = lines[header_index + 1]
-    if not alignment.startswith("| ---"):
-        raise LabSyncError(f"markdown lab table alignment row is invalid in {source_label}")
-
-    payloads: list[dict[str, Any]] = []
-    for line in lines[header_index + 2 :]:
-        if not line.startswith("|"):
-            break
-        columns = [column.strip() for column in line.strip("|").split("|")]
-        if len(columns) < 7:
-            continue
-
-        if not any(columns):
-            continue
-
-        mapping: dict[str, Any] = {
-            "person_id": person_id,
-            "test_name": columns[0],
-            "loinc_code": columns[1],
-            "value": columns[2],
-            "value_text": columns[2],
-            "unit": columns[3],
-            "reference_range_low": columns[4],
-            "reference_range_high": columns[5],
-            "observed_at": columns[6] or default_observed_at,
-            "source_type": default_source_type,
-        }
-        if front_matter.get("source_path"):
-            mapping["source_path"] = front_matter["source_path"]
-        if columns[2] and not can_parse_optional_float(columns[2]):
-            mapping["value"] = None
-        payloads.append(lab_payload_from_mapping(mapping, source_label))
-
-    if not payloads:
-        raise LabSyncError(f"markdown lab table does not contain any test rows in {source_label}")
-
-    return payloads
-
-
-def render_lab_note(lab: dict[str, Any]) -> str:
-    front_matter: dict[str, Any] = {
-        "person_id": lab["person_id"],
-        "record_type": "lab_result",
-        "observed_at": lab["observed_at"],
-        "loinc_code": lab["loinc_code"],
-        "test_name": lab["test_name"],
-        "value": lab["value"],
-        "unit": lab["unit"],
-        "reference_range_low": lab["reference_range_low"],
-        "reference_range_high": lab["reference_range_high"],
-        "source_type": lab["source_type"],
-    }
-    yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
-
-    return (
-        f"---\n{yaml_block}\n---\n\n"
-        f"# {lab['test_name']}\n\n"
-        "## Notes\n\n"
-        "- Add interpretation notes or context.\n"
-    )
-
-
-def render_lab_panel_note(
-    labs: list[dict[str, Any]],
-    source_file_name: str | None = None,
-    source_path: str | None = None,
-    projection_role: str | None = None,
-) -> str:
-    if not labs:
-        raise LabSyncError("at least one lab test is required to render a lab panel note")
-
-    person_ids = {lab["person_id"] for lab in labs}
-    if len(person_ids) != 1:
-        raise LabSyncError("all tests in a lab panel note must belong to the same person_id")
-
-    observed_ats = [lab["observed_at"] for lab in labs]
-    panel_date = min(observed_ats)[:10]
-
-    front_matter: dict[str, Any] = {
-        "person_id": labs[0]["person_id"],
-        "record_type": "lab_panel",
-        "observed_at": min(observed_ats),
-        "source_type": labs[0]["source_type"],
-    }
-    if source_file_name:
-        front_matter["source_file_name"] = source_file_name
-    if source_path:
-        front_matter["source_path"] = source_path
-    if projection_role:
-        front_matter["projection_role"] = projection_role
-    yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
-
-    table_rows = [LAB_PANEL_TABLE_HEADER, "| --- | --- | --- | --- | --- | --- | --- |"]
-    for lab in labs:
-        table_rows.append(
-            "| "
-            + " | ".join(
-                [
-                    str(lab.get("test_name") or ""),
-                    str(lab.get("loinc_code") or ""),
-                    (
-                        str(lab.get("value_text") or "")
-                        if str(lab.get("value_text") or "").strip()
-                        else ("" if lab.get("value") is None else str(lab.get("value")))
-                    ),
-                    str(lab.get("unit") or ""),
-                    ""
-                    if lab.get("reference_range_low") is None
-                    else str(lab.get("reference_range_low")),
-                    ""
-                    if lab.get("reference_range_high") is None
-                    else str(lab.get("reference_range_high")),
-                    str(lab.get("observed_at") or ""),
-                ]
-            )
-            + " |"
-        )
-    table_block = "\n".join(table_rows)
-
-    return (
-        f"---\n{yaml_block}\n---\n\n"
-        f"# Lab Panel — {panel_date}\n\n"
-        "[[_index|← Labs]]\n\n"
-        "## Results\n\n"
-        f"{table_block}\n\n"
-        "## Notes\n\n"
-        + (f"- Source file: {source_file_name}\n" if source_file_name else "")
-        + "- Edit table values directly if corrections are needed before syncing.\n"
-    )
 
 
 def lab_row_id(person_id: str, source_path: str, row_index: int) -> str:
@@ -1942,8 +1758,8 @@ def _rematerialize_orphaned_observations(conn: sqlite3.Connection, person_ids: s
     A cross-source redundant observation is skipped because an equivalent already
     exists elsewhere. When that owning row is later removed — typically because its
     own source is reprocessed and no longer yields the analyte — the observation
-    would otherwise disappear from the canonical store while still rendering in
-    every source-evidence note (ADR-006, ADR-038, ADR-006).
+    would otherwise disappear from the canonical store although its retained
+    source still states it (ADR-006, ADR-038).
     """
     for link_id, person_id, suppressed_source_path, payload in load_dedup_links(
         conn, subject_type=DEDUP_SUBJECT_LAB_RESULT, person_ids=person_ids
@@ -3120,11 +2936,15 @@ def render_lab_results_report(
     trend_rows: list[dict[str, Any]],
     display_name: str | None = None,
     *,
-    evidence_index_link: str | None = None,
     loinc_classes: Mapping[str, LoincAttributes] | None = None,
+    source_remarks: list[dict[str, Any]] | None = None,
 ) -> str:
     """One lab report: per section, the newest draw first
-    and older rows grey, with collapsed trend charts and exact readings."""
+    and older rows grey, with collapsed trend charts and exact readings.
+
+    ``source_remarks`` are hand-written remarks on a retained source (date,
+    test, remark, source_path), listed before the results they qualify.
+    """
     front_matter: dict[str, Any] = {
         "person_id": person_id,
         "record_type": "report",
@@ -3142,6 +2962,15 @@ def render_lab_results_report(
         f" See [[Records/{person_id}/Reports/flagged-for-discussion|flagged for discussion]]"
         " for what to raise with a clinician.\n",
     ]
+    if source_remarks:
+        lines.append("## Source Remarks\n")
+        for remark in source_remarks:
+            subject = _markdown_cell(remark["test_name"] or "Whole panel")
+            lines.append(
+                f"- **{subject}** ({remark['date'] or 'undated'}): "
+                f"{_markdown_cell(remark['remark'])} Source: `{remark['source_path']}`"
+            )
+        lines.append("")
     for section, rows in _group_lab_rows(trend_rows, loinc_classes):
         ordered = sorted(
             rows,
@@ -3205,9 +3034,21 @@ def render_lab_results_report(
                     )
                 lines.append(">")
             lines.append("")
-    if evidence_index_link:
-        lines += ["## Source Evidence\n", f"Source-scoped notes: {evidence_index_link}\n"]
     return "\n".join(lines)
+
+
+def _lab_source_remarks(conn: sqlite3.Connection, person_id: str) -> list[dict[str, Any]]:
+    """Hand-written source remarks, each dated by the draw it qualifies."""
+    remarks = []
+    for remark in load_lab_source_remarks(conn, person_id):
+        test_name = remark["test_name"]
+        row = conn.execute(
+            "SELECT MIN(observed_at) FROM lab_results WHERE person_id = ? AND source_path = ? "
+            "AND (? = '' OR test_name = ?)",
+            (person_id, remark["source_path"], test_name, test_name),
+        ).fetchone()
+        remarks.append({**remark, "date": str(row[0] or "")[:10]})
+    return sorted(remarks, key=lambda r: (r["date"], r["source_path"], r["test_name"]))
 
 
 def write_lab_results_report(
@@ -3229,8 +3070,8 @@ def write_lab_results_report(
             person_id,
             trend_rows,
             display_name,
-            evidence_index_link=_lab_source_evidence_index_link(vault_root, person_id),
             loinc_classes=lab_report_loinc_classes(vault_root),
+            source_remarks=_lab_source_remarks(conn, person_id),
         ),
         encoding="utf-8",
     )
@@ -3562,51 +3403,6 @@ def write_lab_conflicts_report(
     return report_path, len(conflict_rows)
 
 
-def build_latest_lab_results_from_notes(note_paths: list[Path]) -> list[dict[str, Any]]:
-    """Return the latest value per test, ordered by its contributing panel.
-
-    Tests are ordered by the panel (note) that produced their surviving
-    value, in that panel's own table order, with panels ordered by their
-    earliest draw time. This preserves the source lab report's grouping
-    instead of an arbitrary "whichever panel first mentioned this test name"
-    historical order.
-    """
-    latest_by_test: dict[str, dict[str, Any]] = {}
-    winner_note_by_test: dict[str, Path] = {}
-    rows_by_panel: dict[Path, list[dict[str, Any]]] = {}
-
-    for note_path in sorted(note_paths):
-        try:
-            labs = load_labs_from_note(note_path)
-        except LabSyncError:
-            continue
-        if not labs:
-            continue
-        rows_by_panel[note_path] = labs
-        for lab in labs:
-            test_name = str(lab["test_name"])
-            current = latest_by_test.get(test_name)
-            if current is None or _observed_at_sort_key(
-                str(lab["observed_at"])
-            ) >= _observed_at_sort_key(str(current["observed_at"])):
-                latest_by_test[test_name] = lab
-                winner_note_by_test[test_name] = note_path
-
-    def _panel_sort_key(note_path: Path) -> datetime:
-        return min(
-            _observed_at_sort_key(str(row["observed_at"])) for row in rows_by_panel[note_path]
-        )
-
-    ordered_rows: list[dict[str, Any]] = []
-    for note_path in sorted(rows_by_panel, key=_panel_sort_key):
-        for lab in rows_by_panel[note_path]:
-            test_name = str(lab["test_name"])
-            if winner_note_by_test[test_name] == note_path and latest_by_test[test_name] is lab:
-                ordered_rows.append(lab)
-
-    return ordered_rows
-
-
 def build_latest_lab_results_from_db(
     conn: sqlite3.Connection,
     person_id: str,
@@ -3637,167 +3433,6 @@ def build_latest_lab_results_from_db(
     )
 
 
-def _lab_source_evidence_index_link(vault_root: Path, person_id: str) -> str | None:
-    labs_dir = vault_root / "Records" / person_id / "Labs"
-    for note_path in labs_dir.glob("*.md"):
-        if note_path.name.startswith("_"):
-            continue
-        try:
-            front_matter = parse_front_matter(note_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if front_matter.get("projection_role") != "source_evidence":
-            continue
-        return f"[[Records/{person_id}/Labs/_index|Lab Source Evidence]]"
-    return None
-
-
-def _extract_user_notes_section(existing_content: str) -> str:
-    """Return the text that follows the last ``## Notes`` heading in *existing_content*.
-
-    Only the ``## Notes`` section is preserved on re-import; any content above it
-    (front matter, ``## Results``) is replaced by the fresh import.  If there is no
-    ``## Notes`` heading the caller receives an empty string and the default rendered
-    note is used verbatim.
-    """
-    # Find the last occurrence so nested sub-headings don't confuse the split.
-    marker = "\n## Notes"
-    pos = existing_content.rfind(marker)
-    if pos == -1:
-        return ""
-    return existing_content[pos:]
-
-
-def write_lab_panel_note(
-    note_path: Path,
-    labs: list[dict[str, Any]],
-    source_file_name: str | None = None,
-    source_path: str | None = None,
-    projection_role: str | None = None,
-) -> str:
-    """Write a lab panel note idempotently.
-
-    * If the note does not exist yet, render it fresh and write it.
-    * If the note already exists, regenerate only the front matter and
-      ``## Results`` table while preserving the user-editable ``## Notes``
-      section verbatim.
-
-    Returns the final content that was written.
-    """
-    fresh = render_lab_panel_note(
-        labs,
-        source_file_name=source_file_name,
-        source_path=source_path,
-        projection_role=projection_role,
-    )
-
-    if not note_path.exists():
-        note_path.write_text(fresh, encoding="utf-8")
-        return fresh
-
-    existing = note_path.read_text(encoding="utf-8")
-    user_notes = _extract_user_notes_section(existing)
-
-    if not user_notes:
-        # No Notes section found — safe to overwrite entirely.
-        note_path.write_text(fresh, encoding="utf-8")
-        return fresh
-
-    # Replace everything up to (but not including) ## Notes with the fresh header.
-    fresh_marker = "\n## Notes"
-    fresh_pos = fresh.rfind(fresh_marker)
-    if fresh_pos == -1:
-        # Unexpected: rendered note has no Notes section; just overwrite.
-        note_path.write_text(fresh, encoding="utf-8")
-        return fresh
-
-    updated = fresh[:fresh_pos] + user_notes
-    note_path.write_text(updated, encoding="utf-8")
-    return updated
-
-
-def renormalize_lab_panel_note(note_path: Path) -> bool:
-    """Surgically fill reviewed-LOINC unit cells and drop non-result rows.
-
-    Edits only the ``unit`` cell of empty-unit rows whose ``loinc_code`` is in
-    the reviewed ``CANONICAL_UNIT_BY_LOINC`` map, and removes non-result
-    narrative rows (ADR-035). Every other cell is left byte-for-byte
-    untouched, so pre-existing non-canonical units on unrelated rows are neither
-    re-validated nor rewritten. Returns True when the note changed. Idempotent.
-    """
-    try:
-        content = note_path.read_text(encoding="utf-8")
-    except OSError:
-        return False
-
-    lines = content.splitlines(keepends=True)
-    in_table = False
-    past_alignment = False
-    updated_lines: list[str] = []
-    note_changed = False
-
-    for line in lines:
-        line_content = line.rstrip("\r\n")
-        line_ending = line[len(line_content) :]
-        stripped = line_content.strip()
-
-        if not in_table and stripped.startswith("| test_name ") and stripped.endswith("|"):
-            in_table = True
-            past_alignment = False
-            updated_lines.append(line)
-            continue
-
-        if in_table and not past_alignment:
-            if stripped.startswith("| ---"):
-                past_alignment = True
-            updated_lines.append(line)
-            continue
-
-        if in_table and past_alignment:
-            if not stripped.startswith("|"):
-                in_table = False
-                updated_lines.append(line)
-                continue
-            parts = line_content.split("|")
-            # layout: ['', ' test_name ', ' loinc_code ', ' value ', ' unit ', ...]
-            if len(parts) >= 9 and is_non_result_lab_row(parts[1].strip(), parts[2].strip()):
-                note_changed = True  # drop the row
-                continue
-            new_content, changed = _fill_unit_in_table_line(line_content)
-            if changed:
-                updated_lines.append(new_content + line_ending)
-                note_changed = True
-            else:
-                updated_lines.append(line)
-            continue
-
-        updated_lines.append(line)
-
-    if note_changed:
-        note_path.write_text("".join(updated_lines), encoding="utf-8")
-    return note_changed
-
-
-def _fill_unit_in_table_line(line: str) -> tuple[str, bool]:
-    """Return (updated_line, changed) with the unit cell filled if blank.
-
-    Mirrors ``fill_unit``: only fills when the unit cell is empty and the
-    loinc_code cell is in the reviewed ``CANONICAL_UNIT_BY_LOINC`` map. Existing
-    units are never overwritten. See ADR-035.
-    """
-    parts = line.split("|")
-    # layout: ['', ' test_name ', ' loinc_code ', ' value ', ' unit ', ..., '']
-    if len(parts) < 9:
-        return line, False
-    if parts[4].strip():  # unit already present
-        return line, False
-    unit = CANONICAL_UNIT_BY_LOINC.get(parts[2].strip())
-    if not unit:
-        return line, False
-    parts[4] = f" {unit} "
-    return "|".join(parts), True
-
-
 def backfill_lab_units_in_db(conn: sqlite3.Connection) -> int:
     """Fill empty units for reviewed LOINCs in ``lab_results``.
 
@@ -3821,9 +3456,8 @@ def backfill_reviewed_inferred_loinc_codes(
 ) -> list[InferredLoincRepair]:
     """Correct the closed set of reviewed, previously inferred LOINC mistakes.
 
-    Source-provided codes are never selected. Each changed row is audited, and
-    the returned repair records can be applied surgically to matching vault
-    panel rows with ``repair_inferred_lab_loinc_codes_in_notes``.
+    Source-provided codes are never selected. Each changed row is audited and
+    returned as a repair record.
     """
     rows = conn.execute(
         """
@@ -4000,6 +3634,31 @@ def apply_reviewed_source_provided_loinc_overrides(
     return repairs
 
 
+def fill_blank_loinc_codes_in_db(conn: sqlite3.Connection, loinc_index: dict[str, str]) -> int:
+    """Fill blank ``loinc_code`` values in ``lab_results`` from *loinc_index*.
+
+    Existing codes are never overwritten; a filled code is inference, not source
+    authority (ADR-034). Returns the number of rows filled. Idempotent.
+    """
+    if not loinc_index:
+        return 0
+    rows = conn.execute(
+        "SELECT id, test_name, unit FROM lab_results "
+        "WHERE loinc_code IS NULL OR TRIM(loinc_code) = ''"
+    ).fetchall()
+    filled = 0
+    for row_id, test_name, unit in rows:
+        code = lookup_loinc_code(str(test_name or ""), loinc_index, str(unit or ""))
+        if not code:
+            continue
+        filled += conn.execute(
+            "UPDATE lab_results SET loinc_code = ?, loinc_code_origin = ? "
+            "WHERE id = ? AND (loinc_code IS NULL OR TRIM(loinc_code) = '')",
+            (code, LOINC_CODE_ORIGIN_INFERRED, row_id),
+        ).rowcount
+    return filled
+
+
 def purge_non_result_lab_rows_in_db(conn: sqlite3.Connection) -> int:
     """Delete non-result narrative rows (lot numbers, control flags) from the DB.
 
@@ -4100,22 +3759,7 @@ def write_category_index_note(
         if path.is_dir() and (path / "_index.md").exists()
     )
 
-    link_lines: list[str] = []
-    for path in note_paths:
-        superseded_by = None
-        projection_role = None
-        try:
-            front_matter = parse_front_matter(path.read_text(encoding="utf-8"))
-            superseded_by = front_matter.get("superseded_by")
-            projection_role = front_matter.get("projection_role")
-        except (OSError, ValueError):
-            pass
-        if superseded_by:
-            link_lines.append(f"- [[{path.stem}]] — superseded by [[{superseded_by}]]")
-        elif category in {"Labs", "Medications"} and projection_role == "source_evidence":
-            link_lines.append(f"- [[{path.stem}]] — source evidence")
-        else:
-            link_lines.append(f"- [[{path.stem}]]")
+    link_lines = [f"- [[{path.stem}]]" for path in note_paths]
     for path in child_index_paths:
         link_lines.append(f"- [[{path.parent.name}/_index|{path.parent.name}]]")
 
@@ -4125,28 +3769,6 @@ def write_category_index_note(
     name = display_name or person_id
     person_backlink = f"← {name}" if person_id == "_person_id" else f"[[{person_id}|← {name}]]"
     record_type = f"{category.lower()}_index"
-    if category == "Labs":
-        # Link the canonical report only when it exists (inputs-only, ADR-031).
-        has_results = (category_dir.parent / "Reports" / "lab-results.md").exists()
-        current_view = (
-            f"See [[Records/{person_id}/Reports/lab-results|Lab Results]] "
-            "for the deduplicated canonical view."
-            if has_results
-            else "No current lab results are recorded."
-        )
-        projection_notice = (
-            "> [!info] Canonical current view\n"
-            f"> These notes preserve source-reported evidence. {current_view}\n\n"
-        )
-    elif category == "Medications":
-        projection_notice = (
-            "> [!info] Canonical current view\n"
-            "> These notes preserve source-reported evidence. See "
-            f"[[Records/{person_id}/Reports/current-medications|Current Medications]] "
-            "for the deduplicated canonical view.\n\n"
-        )
-    else:
-        projection_notice = ""
     body = (
         _render_grouped_reports_index(category_dir)
         if category == "Reports"
@@ -4156,540 +3778,12 @@ def write_category_index_note(
         f"---\nperson_id: {person_id}\nrecord_type: {record_type}\n---\n\n"
         f"# {category} — {name}\n\n"
         f"{person_backlink}\n\n"
-        f"{projection_notice}"
         f"{body}"
     )
 
     index_path = category_dir / "_index.md"
     index_path.write_text(content, encoding="utf-8")
     return index_path
-
-
-def write_labs_index_note(
-    person_labs_dir: Path, person_id: str, *, display_name: str | None = None
-) -> Path:
-    """Create or fully regenerate the ``_index.md`` hub for a person's Labs directory.
-
-    Delegates to :func:`write_category_index_note` with ``category="Labs"``.
-    """
-    return write_category_index_note(
-        person_labs_dir, person_id, "Labs", note_label="lab", display_name=display_name
-    )
-
-
-def iter_date_panel_note_paths(person_labs_dir: Path, date_str: str) -> list[Path]:
-    """Return sorted ``{date_str}-*-panel.md`` note paths, excluding index notes."""
-    return [
-        note_path
-        for note_path in sorted(person_labs_dir.glob(f"{date_str}-*-panel.md"))
-        if not note_path.name.startswith("_")
-    ]
-
-
-def find_overlapping_panel_note(
-    person_labs_dir: Path,
-    date_str: str,
-    test_names: frozenset[str],
-    *,
-    prefer_source_less: bool = False,
-) -> Path | None:
-    """Return the path of a lab_panel note that shares at least one test with
-    *test_names* on *date_str*, or ``None`` if no such note exists.
-
-    Only matches ``{date_str}-*-panel.md`` files.  Index notes and unreadable
-    files are skipped.
-    """
-    if not test_names:
-        return None
-    matching_paths: list[Path] = []
-    for note_path in iter_date_panel_note_paths(person_labs_dir, date_str):
-        try:
-            existing_rows = load_labs_from_note(note_path)
-        except (LabSyncError, OSError):
-            continue
-        existing_names = frozenset(str(r.get("test_name") or "") for r in existing_rows)
-        if existing_names & test_names:
-            matching_paths.append(note_path)
-
-    if not matching_paths:
-        return None
-    if not prefer_source_less:
-        return matching_paths[0]
-
-    for note_path in matching_paths:
-        try:
-            front_matter = parse_front_matter(note_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not front_matter.get("source_path"):
-            return note_path
-    return matching_paths[0]
-
-
-_LabValueKey = tuple[str, str] | float
-
-
-def _lab_fact_value_key(value: Any, value_text: Any) -> _LabValueKey:
-    """Return a hashable identity for a reading's result.
-
-    Numeric readings key on the rounded float so a note's rendered value and
-    the persisted column compare equal despite formatting. Non-numeric
-    readings fall back to a bounded, case-folded prefix of ``value_text``.
-
-    A hand-edited note can render a non-numeric string in the ``value``
-    column, so the numeric branch degrades to the text branch rather than
-    raising: this is a read-only diagnostic and one malformed row must not
-    abort the whole scan.
-    """
-    if value is not None:
-        try:
-            return round(float(value), 6)
-        except (TypeError, ValueError):
-            return ("text", str(value).strip().casefold()[:24])
-    return ("text", str(value_text or "").strip().casefold()[:24])
-
-
-def _current_lab_fact_sources(
-    conn: sqlite3.Connection, person_id: str
-) -> tuple[
-    dict[tuple[str, str], set[str]],
-    set[str],
-    dict[tuple[str, _LabValueKey], set[tuple[str, str]]],
-]:
-    """Return exact (name, date) coverage, all current source_paths, and a
-    value-anchored (name, value) index used for adjacent-date coverage.
-
-    Keyed by ``normalize_test_name`` output, not the raw persisted
-    ``test_name`` column: ``load_labs_from_note`` normalizes every row it
-    reads from a note's rendered table (e.g. ``"RDW"`` + unit ``"%"`` ->
-    ``"RDW-CV"``), but the DB's own ``test_name`` column is not always
-    normalized to the same alias. Comparing a normalized note test_name
-    against a raw DB test_name would report a perfectly current, matching
-    fact as uncovered.
-
-    The third index exists because the same draw can carry different calendar
-    dates across sources: a provider PDF states a local collection date while
-    a C-CDA export timestamps the same reading in UTC, so one lands just past
-    midnight on the next day. Matching on the date string alone reported those
-    facts as uncovered even though the identical value is canonical under the
-    other source. See ``_covering_source_paths`` for how the two are combined.
-    """
-    current_fact_sources: dict[tuple[str, str], set[str]] = {}
-    current_source_paths: set[str] = set()
-    by_value: dict[tuple[str, _LabValueKey], set[tuple[str, str]]] = {}
-    for test_name, loinc_code, unit, observed_at, source_path, value, value_text in conn.execute(
-        "SELECT test_name, loinc_code, unit, observed_at, source_path, value, value_text "
-        "FROM lab_results WHERE person_id = ? AND source_path IS NOT NULL",
-        (person_id,),
-    ):
-        path = str(source_path)
-        current_source_paths.add(path)
-        date_str = str(observed_at or "")[:10]
-        normalized_name = normalize_test_name(
-            str(test_name or ""), str(loinc_code or ""), str(unit or "")
-        )
-        current_fact_sources.setdefault((normalized_name, date_str), set()).add(path)
-        value_key = _lab_fact_value_key(value, value_text)
-        by_value.setdefault((normalized_name, value_key), set()).add((date_str, path))
-    return current_fact_sources, current_source_paths, by_value
-
-
-def _dates_within_one_day(left: str, right: str) -> bool:
-    try:
-        delta = date.fromisoformat(left[:10]) - date.fromisoformat(right[:10])
-    except ValueError:
-        return False
-    return abs(delta.days) <= 1
-
-
-def _covering_source_paths(
-    test_name: str,
-    value_key: _LabValueKey,
-    date_str: str,
-    current_fact_sources: dict[tuple[str, str], set[str]],
-    by_value: dict[tuple[str, _LabValueKey], set[tuple[str, str]]],
-) -> set[str]:
-    """Return the current source_paths covering one rendered fact.
-
-    Exact same-date coverage wins. Otherwise a reading is covered only when
-    the *identical* value for the same analyte is canonical within one day.
-    Anchoring on the value is what makes the date tolerance safe: two genuine
-    draws a day apart keep distinct values and stay uncovered, while the same
-    draw recorded under two source timezones converges.
-    """
-    exact = current_fact_sources.get((test_name, date_str))
-    if exact:
-        return set(exact)
-    return {
-        path
-        for candidate_date, path in by_value.get((test_name, value_key), ())
-        if _dates_within_one_day(candidate_date, date_str)
-    }
-
-
-def _lab_panel_note_paths(person_labs_dir: Path) -> list[Path]:
-    return sorted(p for p in person_labs_dir.glob("*-panel.md") if not p.name.startswith("_"))
-
-
-def _lab_panel_note_by_source_path(note_paths: list[Path]) -> dict[str, Path]:
-    note_by_source_path: dict[str, Path] = {}
-    for note_path in note_paths:
-        try:
-            front_matter = parse_front_matter(note_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if front_matter.get("record_type") != "lab_panel":
-            continue
-        source_path = str(front_matter.get("source_path") or "")
-        if source_path:
-            note_by_source_path[source_path] = note_path
-    return note_by_source_path
-
-
-@dataclass(frozen=True)
-class LabPanelNoteCoverage:
-    """Read-only diagnostic: how much of a stale-source lab_panel
-    note's content is covered by current DB rows, and where.
-
-    Categories (see ``category``):
-    - ``single_replacement``: every fact covered, all under one current note
-      -- the only category ``find_superseded_lab_panel_notes``/
-      ``reconcile_superseded_lab_panel_notes`` auto-labels.
-    - ``multiple_replacements``: every fact covered, but scattered across
-      more than one current note -- no single unambiguous pointer exists.
-    - ``covered_no_note``: every fact covered by current DB rows, but at
-      least one covering source_path maps to no known current note (e.g. a
-      C-CDA document whose lab facts never got their own lab_panel note
-      written because of a merge_lab_panel_rows completeness tie). This
-      includes the *mixed* case where some covering sources do have notes: a
-      note only qualifies for ``single_replacement``/``multiple_replacements``
-      when *every* covering source maps to a note. Silently ignoring an unmapped source and
-      pointing only at the mapped remainder would mislabel a large note whose
-      bulk traces to an unlinkable source as fully explained by an unrelated
-      small note that covers only a few of its facts.
-    - ``partial``: some facts covered, some not -- likely a merged note that
-      absorbed several documents over past reprocessing.
-    - ``no_replacement``: none of its facts have current coverage --
-      a quarantine/deletion case, not a converged-duplicate case.
-
-    This never writes anything; it exists to make a reconciliation backlog
-    tractable for human triage instead of opening each note cold.
-    """
-
-    note_path: Path
-    person_id: str
-    source_path: str
-    date_str: str
-    total_facts: int
-    covered_facts: int
-    covering_notes: tuple[Path, ...]
-    uncovered_test_names: tuple[str, ...]
-
-    @property
-    def category(self) -> str:
-        if self.covered_facts == 0:
-            return "no_replacement"
-        if self.covered_facts < self.total_facts:
-            return "partial"
-        if len(self.covering_notes) == 0:
-            return "covered_no_note"
-        if len(self.covering_notes) == 1:
-            return "single_replacement"
-        return "multiple_replacements"
-
-
-def assess_lab_panel_note_coverage(
-    conn: sqlite3.Connection,
-    vault_root: Path,
-    person_id: str,
-) -> list[LabPanelNoteCoverage]:
-    """Diagnose every stale-source lab_panel note for one person.
-
-    A note is a candidate when its source has zero current DB rows and it
-    isn't already labeled ``superseded_by`` (already resolved, so excluded
-    from both this diagnostic and auto-reconciliation). Read-only: this is
-    the sole fact-coverage computation: `find_superseded_lab_panel_notes`
-    filters its output to the ``single_replacement`` category rather than
-    recomputing coverage itself.
-    """
-    person_labs_dir = vault_root / "Records" / person_id / "Labs"
-    if not person_labs_dir.is_dir():
-        return []
-
-    current_fact_sources, current_source_paths, by_value = _current_lab_fact_sources(
-        conn, person_id
-    )
-    note_paths = _lab_panel_note_paths(person_labs_dir)
-    note_by_source_path = _lab_panel_note_by_source_path(note_paths)
-
-    coverage: list[LabPanelNoteCoverage] = []
-    for note_path in note_paths:
-        try:
-            content = note_path.read_text(encoding="utf-8")
-            front_matter = parse_front_matter(content)
-        except (OSError, ValueError):
-            continue
-        if front_matter.get("record_type") != "lab_panel":
-            continue
-        if front_matter.get("superseded_by"):
-            continue  # already resolved
-        source_path = str(front_matter.get("source_path") or "")
-        observed_at = str(front_matter.get("observed_at") or "")
-        date_str = observed_at[:10]
-        if not source_path or not date_str or source_path in current_source_paths:
-            continue  # still current itself; nothing to diagnose
-        try:
-            rows = load_labs_from_note(note_path)
-        except (LabSyncError, OSError):
-            continue
-        facts_by_name: dict[str, set[_LabValueKey]] = {}
-        for row in rows:
-            name = str(row.get("test_name") or "")
-            if not name:
-                continue
-            facts_by_name.setdefault(name, set()).add(
-                _lab_fact_value_key(row.get("value"), row.get("value_text"))
-            )
-        test_names = sorted(facts_by_name)
-        if not test_names:
-            continue
-
-        covering_source_paths: set[str] = set()
-        uncovered: list[str] = []
-        for test_name in test_names:
-            sources: set[str] = set()
-            for value_key in facts_by_name[test_name]:
-                sources |= _covering_source_paths(
-                    test_name, value_key, date_str, current_fact_sources, by_value
-                )
-            if sources:
-                covering_source_paths |= sources
-            else:
-                uncovered.append(test_name)
-
-        # Every covering source must resolve to a note, or the covering set is
-        # incomplete: silently dropping unmapped sources previously let a note
-        # whose bulk of facts trace to an unlinkable source (e.g. covered_no_note's
-        # own DOC0001.XML case) look like it was fully explained by whichever
-        # small subset of facts happened to also have a linkable note.
-        all_covering_sources_mapped = covering_source_paths <= set(note_by_source_path)
-        covering_notes = (
-            tuple(
-                sorted(
-                    {
-                        note_by_source_path[src]
-                        for src in covering_source_paths
-                        if note_by_source_path[src] != note_path
-                    }
-                )
-            )
-            if all_covering_sources_mapped
-            else ()
-        )
-        coverage.append(
-            LabPanelNoteCoverage(
-                note_path=note_path,
-                person_id=person_id,
-                source_path=source_path,
-                date_str=date_str,
-                total_facts=len(test_names),
-                covered_facts=len(test_names) - len(uncovered),
-                covering_notes=covering_notes,
-                uncovered_test_names=tuple(uncovered),
-            )
-        )
-    return coverage
-
-
-@dataclass(frozen=True)
-class SupersededLabPanelNote:
-    """A lab_panel note whose source's facts are now covered by another,
-    current note for the same person and date (REQ-006 no-orphan-islands)."""
-
-    note_path: Path
-    replacement_path: Path
-    person_id: str
-    source_path: str
-
-
-def find_superseded_lab_panel_notes(
-    conn: sqlite3.Connection,
-    vault_root: Path,
-    person_id: str,
-) -> list[SupersededLabPanelNote]:
-    """Find lab_panel notes every one of whose facts is now covered by
-    current DB rows under a single other, current note (REQ-006
-    no-orphan-islands).
-
-    A note qualifies only when *every* fact (test_name) it contains has a
-    current DB row for the same person and date, and all of those current
-    rows trace back to exactly one other note. Partial coverage -- some
-    facts current, some not, or facts scattered across more than one current
-    note -- is left alone for human judgement rather than auto-labeled: a
-    single ``superseded_by`` pointer would misrepresent a note that is only
-    partly redundant (e.g. a merged panel note that absorbed several
-    documents over past reprocessing runs, only some of which have since
-    moved elsewhere). A note whose source has no current rows and none of
-    its facts are covered elsewhere is also left alone: that is a
-    quarantine/deletion case, not a converged-duplicate case. Already-marked
-    notes (existing ``superseded_by`` front matter) are skipped by
-    ``assess_lab_panel_note_coverage``.
-    """
-    return [
-        SupersededLabPanelNote(
-            note_path=entry.note_path,
-            replacement_path=entry.covering_notes[0],
-            person_id=entry.person_id,
-            source_path=entry.source_path,
-        )
-        for entry in assess_lab_panel_note_coverage(conn, vault_root, person_id)
-        if entry.category == "single_replacement"
-    ]
-
-
-def mark_lab_panel_note_superseded(
-    note_path: Path,
-    replacement_path: Path,
-) -> bool:
-    """Add ``superseded_by`` front matter pointing at *replacement_path*.
-
-    Never deletes the note (CORE.md invariant: no destructive merges) --
-    only labels it and lets the vault index render the pointer, so the
-    reconciliation is reversible and audited. Idempotent: returns ``False``
-    without writing if the note already carries the same value.
-    """
-    content = note_path.read_text(encoding="utf-8")
-    front_matter = parse_front_matter(content)
-    replacement_stem = replacement_path.stem
-    if front_matter.get("superseded_by") == replacement_stem:
-        return False
-    end_marker_index = content.find("\n---\n", 4)
-    body = content[end_marker_index + 5 :]
-    front_matter["superseded_by"] = replacement_stem
-    yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
-    note_path.write_text(f"---\n{yaml_block}\n---\n{body}", encoding="utf-8")
-    return True
-
-
-def reconcile_superseded_lab_panel_notes(
-    conn: sqlite3.Connection,
-    vault_root: Path,
-    person_id: str,
-) -> list[SupersededLabPanelNote]:
-    """Detect and label superseded lab_panel notes for one person (REQ-006).
-
-    Combines ``find_superseded_lab_panel_notes`` and
-    ``mark_lab_panel_note_superseded``, auditing each note actually changed.
-    Idempotent: already-marked notes are skipped by the finder, so a repeat
-    call returns an empty list. Caller is responsible for regenerating the
-    person's Labs index afterward so the superseded annotation renders.
-    """
-    superseded = find_superseded_lab_panel_notes(conn, vault_root, person_id)
-    applied: list[SupersededLabPanelNote] = []
-    for entry in superseded:
-        if not mark_lab_panel_note_superseded(entry.note_path, entry.replacement_path):
-            continue
-        applied.append(entry)
-        log_audit_event(
-            conn,
-            event_type=AUDIT_LAB_PANEL_NOTE_MARKED_SUPERSEDED,
-            subject_type="lab_result",
-            subject_id=str(entry.note_path.relative_to(vault_root)),
-            source_path=entry.source_path,
-            status=STATE_PROCESSED,
-            message=(
-                f"{entry.note_path.relative_to(vault_root)} superseded by "
-                f"{entry.replacement_path.relative_to(vault_root)}: source has no "
-                "current DB rows, facts covered by the replacement note"
-            ),
-        )
-    return applied
-
-
-def merge_lab_panel_rows(
-    existing_rows: list[dict[str, Any]],
-    new_rows: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """Return *existing_rows* + *new_rows* with duplicates coalesced.
-
-    Dedup key: (test_name, observed_at, value, value_text). When the same test appears
-    with a different value both rows are kept so the conflict is visible for
-    human review (ADR-006: no silent conflict discard). When an exact duplicate
-    arrives with more complete metadata (for example a retained-source reprocess
-    adds a missing ``loinc_code``), the more complete row replaces the older one
-    in-place so note order is preserved while data quality improves. On an exact
-    completeness tie, an incoming ``source_provided`` row replaces an existing
-    row lacking that origin (note-loaded existing rows never carry
-    ``loinc_code_origin`` at all, since notes don't render it) -- otherwise a
-    newer, more authoritative source's LOINC code could silently lose to an
-    older, unlabeled one reporting the identical value.
-
-    A second pass collapses precision-degraded duplicates: the same
-    (test_name, value) reported once with a full timestamp and once with a
-    date-only ``observed_at`` for the same calendar date (e.g. a CCDA
-    encounter summary and a cumulative summary both reporting the same
-    result, one with time-of-day and units and one without). These represent
-    the same fact at different precision, not a conflict, so only the more
-    complete row is kept. See ADR-006.
-    """
-    result: list[dict[str, Any]] = []
-    seen_indices: dict[tuple[str, str, float | None, str], int] = {}
-
-    for row in [*existing_rows, *new_rows]:
-        key = (
-            str(row.get("test_name") or ""),
-            str(row.get("observed_at") or ""),
-            row.get("value"),
-            _value_text_identity(row.get("value"), row.get("value_text")),
-        )
-        existing_index = seen_indices.get(key)
-        if existing_index is None:
-            seen_indices[key] = len(result)
-            result.append(row)
-            continue
-        current = result[existing_index]
-        new_score = _lab_completeness_score(row)
-        current_score = _lab_completeness_score(current)
-        if new_score > current_score or (
-            new_score == current_score
-            and row.get("loinc_code_origin") == LOINC_CODE_ORIGIN_SOURCE_PROVIDED
-            and current.get("loinc_code_origin") != LOINC_CODE_ORIGIN_SOURCE_PROVIDED
-        ):
-            result[existing_index] = row
-
-    return _drop_precision_degraded_duplicates(result)
-
-
-def _drop_precision_degraded_duplicates(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Drop date-only rows that duplicate a same-day, same-value, full-timestamp row.
-
-    Groups rows by (test_name, calendar date, value, value_text). Within a group that
-    contains both a date-only ``observed_at`` (e.g. ``"2022-08-24"``) and a
-    full-timestamp ``observed_at`` for the same date (e.g.
-    ``"2022-08-24T04:33:00"``), the date-only rows are dropped: they record
-    the same fact with less precision and (typically) no unit/loinc_code.
-    Groups with only date-only rows, or only full-timestamp rows, are left
-    untouched since those are genuinely distinct entries.
-    """
-    groups: dict[tuple[str, str, float | None, str], list[int]] = {}
-    for index, row in enumerate(rows):
-        observed_at = str(row.get("observed_at") or "")
-        key = (
-            str(row.get("test_name") or ""),
-            observed_at[:10],
-            row.get("value"),
-            _value_text_identity(row.get("value"), row.get("value_text")),
-        )
-        groups.setdefault(key, []).append(index)
-
-    drop: set[int] = set()
-    for indices in groups.values():
-        date_only = [i for i in indices if len(str(rows[i].get("observed_at") or "")) == 10]
-        timestamped = [i for i in indices if len(str(rows[i].get("observed_at") or "")) > 10]
-        if date_only and timestamped:
-            drop.update(date_only)
-
-    return [row for index, row in enumerate(rows) if index not in drop]
 
 
 def log_ingestion_event(
@@ -4750,293 +3844,3 @@ def load_labs_from_csv(path: Path, default_person_id: str | None = None) -> list
         labs.append(payload)
 
     return labs
-
-
-def _fill_loinc_in_table_line(line: str, loinc_index: dict[str, str]) -> tuple[str, bool]:
-    """Return (updated_line, changed) with loinc_code cell filled if it was blank.
-
-    Expects a pipe-separated markdown table row with at least 7 data cells.
-    The test_name is in cell index 0, loinc_code in cell index 1.
-    Existing non-blank codes are never overwritten.
-    """
-    parts = line.split("|")
-    # layout: ['', ' test_name ', ' loinc_code ', ..., ' observed_at ', '']
-    if len(parts) < 9:
-        return line, False
-    test_name = parts[1].strip()
-    if not test_name:
-        return line, False
-    if parts[2].strip():  # already has a code
-        return line, False
-    code = lookup_loinc_code(test_name, loinc_index)
-    if not code:
-        return line, False
-    parts[2] = f" {code} "
-    return "|".join(parts), True
-
-
-def repair_lab_units(vault_root: Path) -> int:
-    """Re-normalize every lab panel note under *vault_root* in place.
-
-    Applies the reviewed ``fill_unit`` lane to empty-unit cells and drops
-    non-result rows (ADR-035) via ``renormalize_lab_panel_note``.
-    Returns the number of notes changed. Idempotent.
-    """
-    records_root = vault_root / "Records"
-    if not records_root.is_dir():
-        return 0
-
-    notes_updated = 0
-    for note_path in sorted(records_root.glob("*/Labs/*.md")):
-        if note_path.name.startswith("_"):
-            continue
-        try:
-            front_matter = parse_front_matter(note_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if front_matter.get("record_type") != "lab_panel":
-            continue
-        if renormalize_lab_panel_note(note_path):
-            notes_updated += 1
-    return notes_updated
-
-
-def repair_lab_loinc_codes(
-    vault_root: Path,
-    loinc_index: dict[str, str],
-) -> tuple[int, int]:
-    """Fill blank loinc_code cells in all lab panel notes under vault_root.
-
-    Reads every non-index ``*.md`` note under ``Records/*/Labs/``, finds rows in
-    the Results table where the ``loinc_code`` cell is empty, looks up the code
-    by ``test_name`` from *loinc_index*, and writes the note back only when at
-    least one cell changed.  Existing non-blank codes are never overwritten.
-
-    Returns ``(notes_updated, cells_filled)``.
-    """
-    if not loinc_index:
-        return 0, 0
-
-    records_root = vault_root / "Records"
-    if not records_root.is_dir():
-        return 0, 0
-
-    notes_updated = 0
-    cells_filled = 0
-
-    for note_path in sorted(records_root.glob("*/Labs/*.md")):
-        if note_path.name.startswith("_"):
-            continue
-
-        try:
-            content = note_path.read_text(encoding="utf-8")
-        except OSError:
-            continue
-
-        try:
-            front_matter = parse_front_matter(content)
-        except ValueError:
-            continue
-
-        if front_matter.get("record_type") != "lab_panel":
-            continue
-
-        lines = content.splitlines(keepends=True)
-        in_table = False
-        past_alignment = False
-        updated_lines: list[str] = []
-        note_changed = False
-
-        for line in lines:
-            line_content = line.rstrip("\r\n")
-            line_ending = line[len(line_content) :]
-            stripped = line_content.strip()
-
-            if not in_table and stripped.startswith("| test_name ") and stripped.endswith("|"):
-                in_table = True
-                past_alignment = False
-                updated_lines.append(line)
-                continue
-
-            if in_table and not past_alignment:
-                if stripped.startswith("| ---"):
-                    past_alignment = True
-                updated_lines.append(line)
-                continue
-
-            if in_table and past_alignment:
-                if not stripped.startswith("|"):
-                    in_table = False
-                    updated_lines.append(line)
-                    continue
-                new_content, changed = _fill_loinc_in_table_line(line_content, loinc_index)
-                if changed:
-                    updated_lines.append(new_content + line_ending)
-                    cells_filled += 1
-                    note_changed = True
-                else:
-                    updated_lines.append(line)
-                continue
-
-            updated_lines.append(line)
-
-        if note_changed:
-            note_path.write_text("".join(updated_lines), encoding="utf-8")
-            notes_updated += 1
-
-    return notes_updated, cells_filled
-
-
-def repair_reviewed_inferred_loinc_codes_in_notes(
-    vault_root: Path,
-) -> tuple[int, int]:
-    """Rewrite lab panel note cells still carrying a reviewed-wrong inferred code.
-
-    ``repair_inferred_lab_loinc_codes_in_notes`` only reaches note rows that
-    match a repaired DB row by retained-source identity or clinical identity.
-    That leaves two gaps: a note whose own source lost
-    cross-source deduplication (its fact is canonical under another source, on
-    an adjacent calendar day), and a stale projection whose DB row already
-    carries the correct source-provided code. Both kept rendering the wrong
-    inferred code.
-
-    This is a note-only sweep driven by the same
-    ``_REVIEWED_INFERRED_LOINC_REPAIRS`` table as the DB lane, so the two can
-    never disagree. It rewrites only a cell whose test name, unit, and current
-    code all match a reviewed entry -- a source-provided code is never a key in
-    that table, so authoritative codes cannot be touched. Returns
-    ``(notes_updated, cells_updated)``.
-    """
-    notes_updated = 0
-    cells_updated = 0
-    for note_path in sorted(vault_root.rglob("*.md")):
-        try:
-            lines = note_path.read_text(encoding="utf-8").splitlines(keepends=True)
-        except OSError:
-            continue
-        note_changed = False
-        for index, line in enumerate(lines):
-            if not line.startswith("|"):
-                continue
-            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-            if len(cells) < 4:
-                continue
-            key = (
-                _compact_test_name_key(cells[0]),
-                normalize_unit(cells[3]).casefold(),
-                cells[1],
-            )
-            if key not in _REVIEWED_INFERRED_LOINC_REPAIRS:
-                continue
-            new_code = _REVIEWED_INFERRED_LOINC_REPAIRS[key]
-            lines[index] = line.replace(f"| {cells[1]} |", f"| {new_code} |", 1)
-            cells_updated += 1
-            note_changed = True
-        if note_changed:
-            note_path.write_text("".join(lines), encoding="utf-8")
-            notes_updated += 1
-    return notes_updated, cells_updated
-
-
-def repair_inferred_lab_loinc_codes_in_notes(
-    conn: sqlite3.Connection,
-    vault_root: Path,
-    repairs: list[InferredLoincRepair],
-) -> tuple[int, int]:
-    """Apply reviewed inferred-code repairs to matching vault panel rows.
-
-    Prefer the full retained-source identity. Equivalent duplicate vault rows may
-    use a sibling archive member or overlapping PDF path after DB deduplication;
-    those rows are updated by clinical identity only when no current
-    source-provided DB row shares that identity.
-    """
-    if not repairs:
-        return 0, 0
-    repair_by_key = {
-        (
-            repair.person_id,
-            repair.source_path,
-            repair.test_name,
-            repair.observed_at,
-            repair.unit.casefold(),
-            repair.old_code,
-        ): repair.new_code
-        for repair in repairs
-    }
-    repair_by_identity = {
-        (
-            repair.person_id,
-            repair.test_name,
-            repair.observed_at,
-            repair.unit.casefold(),
-            repair.old_code,
-        ): repair.new_code
-        for repair in repairs
-    }
-    source_provided_identities = {
-        (
-            str(person_id),
-            str(test_name),
-            str(observed_at),
-            normalize_unit(str(unit or "")).casefold(),
-            str(loinc_code or ""),
-        )
-        for person_id, test_name, observed_at, unit, loinc_code in conn.execute(
-            """
-            SELECT person_id, test_name, observed_at, unit, loinc_code
-            FROM lab_results
-            WHERE loinc_code_origin = ?
-            """,
-            (LOINC_CODE_ORIGIN_SOURCE_PROVIDED,),
-        )
-    }
-    records_root = vault_root / "Records"
-    if not records_root.is_dir():
-        return 0, 0
-
-    notes_updated = 0
-    cells_updated = 0
-    for note_path in sorted(records_root.glob("*/Labs/*.md")):
-        if note_path.name.startswith("_"):
-            continue
-        try:
-            content = note_path.read_text(encoding="utf-8")
-            front_matter = parse_front_matter(content)
-        except (OSError, ValueError):
-            continue
-        if front_matter.get("record_type") != "lab_panel":
-            continue
-        person_id = str(front_matter.get("person_id") or "")
-        source_path = str(front_matter.get("source_path") or "")
-
-        note_changed = False
-        updated_lines: list[str] = []
-        for line in content.splitlines(keepends=True):
-            line_content = line.rstrip("\r\n")
-            line_ending = line[len(line_content) :]
-            parts = line_content.split("|")
-            if len(parts) < 9:
-                updated_lines.append(line)
-                continue
-            test_name = parts[1].strip()
-            old_code = parts[2].strip()
-            observed_at = parts[7].strip()
-            unit = normalize_unit(parts[4].strip()).casefold()
-            # None means "no reviewed repair"; "" means "clear the wrong code".
-            new_code = repair_by_key.get(
-                (person_id, source_path, test_name, observed_at, unit, old_code)
-            )
-            identity = (person_id, test_name, observed_at, unit, old_code)
-            if new_code is None and identity not in source_provided_identities:
-                new_code = repair_by_identity.get(identity)
-            if new_code is None:
-                updated_lines.append(line)
-                continue
-            parts[2] = f" {new_code} "
-            updated_lines.append("|".join(parts) + line_ending)
-            note_changed = True
-            cells_updated += 1
-        if note_changed:
-            note_path.write_text("".join(updated_lines), encoding="utf-8")
-            notes_updated += 1
-    return notes_updated, cells_updated

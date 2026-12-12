@@ -98,10 +98,8 @@ def test_identity_rebuild_is_isolated_fk_clean_and_idempotent(tmp_path: Path) ->
     assert "Source-vault context." in (target_vault / "Persons" / "dummy_alice.md").read_text(
         encoding="utf-8"
     )
-    assert (target_vault / "Records" / "dummy_alice" / "Labs" / "_index.md").exists()
-    assert "_No lab notes yet._" in (
-        target_vault / "Records" / "dummy_alice" / "Labs" / "_index.md"
-    ).read_text(encoding="utf-8")
+    assert (target_vault / "Records" / "dummy_alice" / "History" / "_index.md").exists()
+    assert not (target_vault / "Records" / "dummy_alice" / "Labs").exists()
     with sqlite3.connect(target_db) as conn:
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         links = conn.execute(
@@ -135,7 +133,7 @@ def test_existing_identity_validation_allows_medical_resume(tmp_path: Path) -> N
         target_db=target_db,
         template_root=TEMPLATE_ROOT,
     )
-    medical_note = target_vault / "Records" / "dummy_alice" / "Labs" / "panel.md"
+    medical_note = target_vault / "Records" / "dummy_alice" / "History" / "visit.md"
     medical_note.write_text("synthetic medical artifact", encoding="utf-8")
     with sqlite3.connect(target_db) as conn:
         conn.execute(
@@ -208,7 +206,7 @@ def test_resume_preflight_failure_preserves_existing_medical_target(tmp_path: Pa
         target_db=target_db,
         template_root=TEMPLATE_ROOT,
     )
-    medical_note = target_vault / "Records" / "dummy_alice" / "Labs" / "panel.md"
+    medical_note = target_vault / "Records" / "dummy_alice" / "History" / "visit.md"
     medical_note.write_text("synthetic medical artifact", encoding="utf-8")
     with sqlite3.connect(target_db) as conn:
         conn.execute(
@@ -513,7 +511,7 @@ def test_identity_rebuild_rejects_dirty_same_person_target_vault(tmp_path: Path)
         target_db=target_db,
         template_root=TEMPLATE_ROOT,
     )
-    stale_note = target_vault / "Records" / "dummy_alice" / "Labs" / "stale.md"
+    stale_note = target_vault / "Records" / "dummy_alice" / "History" / "stale.md"
     stale_note.write_text("stale medical content", encoding="utf-8")
 
     with pytest.raises(RebuildError, match="non-identity artifacts"):

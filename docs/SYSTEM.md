@@ -64,9 +64,10 @@ Authority: `user_correction / user_update > retained source > vault note > famed
 |---|---|---|
 | Retained sources | `data/processed/<person_id>/<Category>/` | Untracked. Archive members referenced as `archive.zip#member.xml`. |
 | Vault | `famed-vault/` | Human-readable record (ADR-009, ADR-010). |
-| Index | `data/famed.db` | Derived for source-derived records; rebuildable from higher layers. The only store of user-authored facts. |
+| Index | `data/famed.db` | The only store of lab and medication records (`lab_results`, `medications`; ADR-038, ADR-045) and of user-authored facts; other source-derived tables are rebuildable from higher layers. |
 | History and vitals tables | `history_records`, `history_facts`, `vitals` in `famed.db` | Rebuilt per person from that person's History and Vitals notes by every note write before any report refresh, and at the start of a household report refresh (`record_tables.py`); every History reader except the medical history summary reads these tables, and question context comes from them (`query.py`, `scripts/query_context.py`); user-authored history facts are not mirrored (next row); notes stay authoritative until ADR-045 moves readers and writers to the DB. |
-| User-authored facts | `famed.db` only: `user_update`/`user_correction` rows in `lab_results` and `medications`, plus `user_history_updates` and `history_refutations` (`user_facts.py`) | No note or retained copy (ADR-045). Each user write backs up the DB to `data/backups/` (five newest kept) and refreshes `data/exports/<person_id>-user-facts.md`; `scripts/setup.py` refreshes every export. |
+| User-authored facts | `famed.db` only: `user_update`/`user_correction` rows in `lab_results` and `medications`, plus `user_history_updates`, `history_refutations` and `lab_source_remarks` (`user_facts.py`) | No note or retained copy (ADR-045). Each user write backs up the DB to `data/backups/` (five newest kept) and refreshes `data/exports/<person_id>-user-facts.md`; `scripts/setup.py` refreshes every export. |
+| Medication review placeholders | `Records/<person_id>/History/` | Setup relocates legacy placeholders from `Medications/` and regenerates the History index (ADR-045). |
 | Reference cache | `data/reference/`, `famed-reference.db` | RxNorm, LOINC, CPIC, ClinVar, GenCC, targeted gnomAD (ADR-011). |
 | Findings ledger | `ledger/findings.jsonl` | Append-only (ADR-027). |
 | Audit | `audit_events` view over `audit_event_rows` and `audit_texts` (each repeated text stored once; the view's triggers are the write path) | Append-only; never treated as current state (ADR-043). |
@@ -81,9 +82,7 @@ carry `user_update:<person_id>/<date>/<category>` instead (ADR-005).
 famed-vault/
   Persons/<person_id>.md
   Records/<person_id>/
-    Labs/           source-evidence lab notes + index
-    Medications/    source-evidence medication notes + index
-    History/        history review notes + index
+    History/        history review notes, review placeholders + index
     Genes/          DNA source notes
     Immunizations/  canonical immunization notes + index
     Insights/
@@ -92,9 +91,9 @@ famed-vault/
 
 - Person data is partitioned; cross-person reads only through declared
   features (family-history context, ADR-028).
-- Lab and medication source notes are evidence projections owned by one source;
-  the Lab index, `lab-results.md`, and `current-medications.md` are the canonical
-  current views (ADR-038).
+- Lab and medication records have no notes: `lab-results.md` and
+  `current-medications.md` are their views (ADR-038). Hand-written lab source
+  remarks render in `lab-results.md`.
 - Generated sections regenerate in place; user-authored sections survive.
 
 ## Report Graph

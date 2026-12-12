@@ -871,14 +871,17 @@ def test_execute_routes_processes_lab_route_through_orchestrator_lifecycle(
     executions = execute_routes(routes, root=tmp_path, inbox_root=inbox_root, execute=True)
 
     processed_path = data_dir / "processed" / "dummy_alice" / "Labs" / "2023-04-20-panel.csv"
-    note_path = (
-        tmp_path / "famed-vault" / "Records" / "dummy_alice" / "Labs" / "2023-04-20-panel-panel.md"
-    )
+    labs_note_dir = tmp_path / "famed-vault" / "Records" / "dummy_alice" / "Labs"
     assert executions[0].action == "executed"
     assert executions[0].exit_code == 0
     assert processed_path.exists()
     assert not source_path.exists()
-    assert note_path.exists()
+    assert not labs_note_dir.exists()
+    with sqlite3.connect(data_dir / "famed.db") as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM lab_results WHERE source_path = ?",
+            (processed_path.relative_to(tmp_path).as_posix(),),
+        ).fetchone() == (1,)
     reports_dir = tmp_path / "famed-vault" / "Records" / "dummy_alice" / "Reports"
     for filename in (
         "lab-results.md",
@@ -994,14 +997,17 @@ def test_execute_routes_resolved_shared_lab_uses_orchestrator_lifecycle(
     executions = execute_routes(routes, root=tmp_path, inbox_root=inbox_root, execute=True)
 
     processed_path = data_dir / "processed" / "dummy_alice" / "Labs" / "2023-04-20-panel.csv"
-    note_path = (
-        tmp_path / "famed-vault" / "Records" / "dummy_alice" / "Labs" / "2023-04-20-panel-panel.md"
-    )
+    labs_note_dir = tmp_path / "famed-vault" / "Records" / "dummy_alice" / "Labs"
     assert executions[0].final_state == "processed"
     assert "orchestrator retained source" in executions[0].message
     assert processed_path.exists()
     assert not source_path.exists()
-    assert note_path.exists()
+    assert not labs_note_dir.exists()
+    with sqlite3.connect(data_dir / "famed.db") as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM lab_results WHERE source_path = ?",
+            (processed_path.relative_to(tmp_path).as_posix(),),
+        ).fetchone() == (1,)
 
 
 def test_execute_routes_quarantines_invalid_lab_source(tmp_path: Path) -> None:
@@ -1257,16 +1263,8 @@ def test_execute_routes_fans_out_mixed_ccda_into_labs_medications_vitals_and_imm
         / "History"
         / "2023-02-03-mixed-summary-history-review.md"
     ).exists()
-    assert (
-        vault_root
-        / "Records"
-        / "dummy_alice"
-        / "Medications"
-        / "2023-02-03-mixed-summary-medications.md"
-    ).exists()
-    assert (
-        vault_root / "Records" / "dummy_alice" / "Labs" / "2023-02-03-mixed-summary-panel.md"
-    ).exists()
+    assert not (vault_root / "Records" / "dummy_alice" / "Medications").exists()
+    assert not (vault_root / "Records" / "dummy_alice" / "Labs").exists()
     vital_note = (
         vault_root
         / "Records"
@@ -1405,12 +1403,8 @@ def test_execute_routes_processes_person_root_health_summary_archive(
         vault_root / "Records" / "dummy_alice" / "History" / "2023-02-03-doc0001-history-review.md"
     )
     assert history_note.exists()
-    assert (
-        vault_root / "Records" / "dummy_alice" / "Medications" / "2023-02-03-doc0001-medications.md"
-    ).exists()
-    assert (
-        vault_root / "Records" / "dummy_alice" / "Labs" / "2023-02-03-doc0001-panel.md"
-    ).exists()
+    assert not (vault_root / "Records" / "dummy_alice" / "Medications").exists()
+    assert not (vault_root / "Records" / "dummy_alice" / "Labs").exists()
     immunization_note = (
         vault_root
         / "Records"
@@ -1681,8 +1675,8 @@ def test_execute_routes_falls_back_to_placeholder_when_supplement_unparseable(
         vault_root
         / "Records"
         / "dummy_alice"
-        / "Medications"
-        / "undated-Dummy Alice Supplements-placeholder.md"
+        / "History"
+        / "undated-Dummy Alice Supplements-medications-placeholder.md"
     )
     assert executions[0].final_state == "processed"
     assert processed_path.exists()
@@ -1727,8 +1721,8 @@ def test_execute_routes_creates_multi_category_placeholders_for_one_source(
         / "famed-vault"
         / "Records"
         / "dummy_alice"
-        / "Medications"
-        / "undated-visit-summary-placeholder.md"
+        / "History"
+        / "undated-visit-summary-medications-placeholder.md"
     )
     assert executions[0].final_state == "processed"
     assert processed_path.exists()
@@ -1743,7 +1737,7 @@ def test_execute_routes_creates_multi_category_placeholders_for_one_source(
     assert "[[undated-visit-summary-placeholder]]" in (history_note.parent / "_index.md").read_text(
         encoding="utf-8"
     )
-    assert "[[undated-visit-summary-placeholder]]" in (
+    assert "[[undated-visit-summary-medications-placeholder]]" in (
         medication_note.parent / "_index.md"
     ).read_text(encoding="utf-8")
     ledger_row = ledger_path.read_text(encoding="utf-8").splitlines()[1].split("\t")
@@ -1773,7 +1767,9 @@ def test_execute_routes_creates_multi_category_placeholders_for_one_source(
         "processed",
     )
     assert "Records/dummy_alice/History/undated-visit-summary-placeholder.md" in log_row[2]
-    assert "Records/dummy_alice/Medications/undated-visit-summary-placeholder.md" in log_row[2]
+    assert (
+        "Records/dummy_alice/History/undated-visit-summary-medications-placeholder.md" in log_row[2]
+    )
     assert audit_row == (
         "placeholder_import_accepted",
         "multi_category_placeholder",
@@ -1984,7 +1980,7 @@ def test_execute_routes_processes_person_scoped_medication_csv(tmp_path: Path) -
     )
     assert executions[0].final_state == "processed"
     assert executions[0].exit_code == 0
-    assert "medication CSV note" in executions[0].message
+    assert "medication CSV rows" in executions[0].message
     assert processed_path.exists()
     assert report_path.exists()
     assert not source_path.exists()
@@ -2228,8 +2224,8 @@ def test_execute_routes_creates_placeholder_for_prescription_text_without_fact_e
         / "famed-vault"
         / "Records"
         / "dummy_alice"
-        / "Medications"
-        / "undated-current-meds-placeholder.md"
+        / "History"
+        / "undated-current-meds-medications-placeholder.md"
     )
     assert executions[0].final_state == "processed"
     assert "placeholder note" in executions[0].message

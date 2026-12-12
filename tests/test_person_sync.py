@@ -826,7 +826,7 @@ def test_render_person_note_includes_records_hub_links() -> None:
     content = render_person_note(_make_person())
 
     assert "## Records" in content
-    for subdir in ("Labs", "History", "Medications", "Genes", "Insights", "Reports"):
+    for subdir in ("History", "Genes", "Insights", "Reports"):
         assert f"[[Records/dummy_alice/{subdir}/_index|{subdir}]]" in content
 
 
@@ -885,7 +885,8 @@ def test_write_person_note_idempotent_updates_records_links_on_re_import(
     write_person_note_idempotent(note_path, _make_person())
 
     content = note_path.read_text(encoding="utf-8")
-    assert "[[Records/dummy_alice/Labs/_index|Labs]]" in content
+    assert "[[Records/dummy_alice/History/_index|History]]" in content
+    assert "Labs/_index" not in content
 
 
 def test_validate_note_front_matter_passes_valid_note(tmp_path: Path) -> None:
@@ -1270,12 +1271,12 @@ def test_validate_vault_notes_scans_generated_notes_and_skips_templates(
     """Vault-wide validation should cover generated notes without requiring future schemas."""
     vault_root = tmp_path / "famed-vault"
     persons_dir = vault_root / "Persons"
-    labs_dir = vault_root / "Records" / "dummy_alice" / "Labs"
+    history_dir = vault_root / "Records" / "dummy_alice" / "History"
     reports_dir = vault_root / "Records" / "dummy_alice" / "Reports"
-    template_dir = vault_root / "Records" / "_person_id" / "Labs"
+    template_dir = vault_root / "Records" / "_person_id" / "History"
 
     persons_dir.mkdir(parents=True)
-    labs_dir.mkdir(parents=True)
+    history_dir.mkdir(parents=True)
     reports_dir.mkdir(parents=True)
     template_dir.mkdir(parents=True)
 
@@ -1283,22 +1284,21 @@ def test_validate_vault_notes_scans_generated_notes_and_skips_templates(
     (persons_dir / "dummy_alice.md").write_text(
         render_person_note(_make_person()), encoding="utf-8"
     )
-    (labs_dir / "2023-04-20-panel.md").write_text(
+    (history_dir / "2023-04-20-visit.md").write_text(
         "---\n"
         "person_id: dummy_alice\n"
-        "record_type: lab_panel\n"
-        "observed_at: 2023-04-20\n"
-        "source_type: csv\n"
-        "source_path: data/processed/dummy_alice/Labs/2023-04-20-panel.csv\n"
+        "record_type: history\n"
+        "event_date: 2023-04-20\n"
+        "source_path: data/processed/dummy_alice/History/2023-04-20-visit.pdf\n"
         "---\n\n"
-        "# Lab Panel\n",
+        "# Visit\n",
         encoding="utf-8",
     )
-    (labs_dir / "_index.md").write_text(
-        "---\nperson_id: dummy_alice\nrecord_type: labs_index\n---\n\n"
-        "# Labs\n\n"
+    (history_dir / "_index.md").write_text(
+        "---\nperson_id: dummy_alice\nrecord_type: history_index\n---\n\n"
+        "# History\n\n"
         "[[dummy_alice|Person]]\n\n"
-        "- [[2023-04-20-panel]]\n",
+        "- [[2023-04-20-visit]]\n",
         encoding="utf-8",
     )
     (reports_dir / "_index.md").write_text(

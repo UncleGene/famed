@@ -27,7 +27,7 @@ def test_vault_templates_use_space_indented_yaml() -> None:
     repo_root = Path(__file__).resolve().parents[1]
     template_paths = [
         repo_root / "vault-template" / "Persons" / "_template.md",
-        repo_root / "vault-template" / "Records" / "_person_id" / "Labs" / "_template.md",
+        repo_root / "vault-template" / "Records" / "_person_id" / "History" / "_template.md",
     ]
 
     for template_path in template_paths:
@@ -41,8 +41,8 @@ def test_person_index_has_expected_columns() -> None:
     content = (repo_root / "vault-template" / "Persons" / "_index.md").read_text(encoding="utf-8")
 
     assert 'file.link AS "Person"' in content
-    assert 'link(person_id) AS "Person"' in content
-    assert 'GROUP BY person_id + "|" + test_name AS key' in content
+    assert 'record_type = "lab_result"' not in content  # lab notes are retired
+    assert "lab-results.md" in content
 
 
 def test_person_template_carries_current_identity_fields() -> None:
@@ -64,31 +64,6 @@ def _db_with_person(person_id: str = "dummy_alice") -> sqlite3.Connection:
     upsert_person(conn, _make_person(person_id))
     conn.commit()
     return conn
-
-
-def _write_lab_panel_note(
-    labs_dir: Path,
-    name: str,
-    extra_front_matter: str = "",
-    source_type: str = "csv",
-) -> None:
-    source_metadata = f"{extra_front_matter}\n" if extra_front_matter else ""
-    (labs_dir / name).write_text(
-        "---\n"
-        "person_id: dummy_alice\n"
-        "record_type: lab_panel\n"
-        "observed_at: 2023-04-20\n"
-        f"source_type: {source_type}\n"
-        f"{source_metadata}"
-        "---\n\n"
-        "# Lab Panel\n\n"
-        "## Results\n\n"
-        "| test_name | loinc_code | value | unit | reference_range_low | "
-        "reference_range_high | observed_at |\n"
-        "| --- | --- | --- | --- | --- | --- | --- |\n"
-        "| Hemoglobin A1c | 4548-4 | 5.8 | % | 4.0 | 5.6 | 2023-04-20 |\n",
-        encoding="utf-8",
-    )
 
 
 def test_no_divergence_on_first_sync(tmp_path: Path) -> None:
@@ -230,129 +205,6 @@ def test_sync_vault_closes_reciprocal_person_relationships(
     ]
 
 
-def test_sync_vault_uses_lab_note_processed_source_path(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    vault_root = tmp_path / "famed-vault"
-    persons_dir = vault_root / "Persons"
-    labs_dir = vault_root / "Records" / "dummy_alice" / "Labs"
-    persons_dir.mkdir(parents=True)
-    labs_dir.mkdir(parents=True)
-
-    db_path = data_dir / "famed.db"
-    with sqlite3.connect(db_path) as conn:
-        conn.executescript(SCHEMA_SQL)
-        conn.execute(
-            """
-            INSERT INTO lab_results (
-                id,
-                person_id,
-                test_name,
-                value,
-                unit,
-                observed_at,
-                source_type,
-                source_path
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                "legacy-note-path-row",
-                "dummy_alice",
-                "Hemoglobin A1c",
-                5.7,
-                "%",
-                "2023-04-20",
-                "csv",
-                "Records/dummy_alice/Labs/2023-04-20-quest-report-panel.md",
-            ),
-        )
-        conn.commit()
-
-    (persons_dir / "dummy_alice.md").write_text(
-        render_person_note(_make_person()), encoding="utf-8"
-    )
-    _write_lab_panel_note(
-        labs_dir,
-        "2023-04-20-quest-report-panel.md",
-        "source_path: data/processed/dummy_alice/Labs/2023-04-20-quest-report.csv",
-    )
-
-    monkeypatch.setattr(sync_vault, "repo_root", lambda: tmp_path)
-    monkeypatch.setattr(sys, "argv", ["sync_vault"])
-
-    assert sync_vault.main() == 0
-
-    with sqlite3.connect(db_path) as conn:
-        rows = conn.execute("SELECT source_path FROM lab_results").fetchall()
-        audit_row = conn.execute(
-            """
-            SELECT event_type, subject_type, subject_id, source_path, status, message
-            FROM audit_events
-            """
-        ).fetchone()
-
-    assert rows == [("data/processed/dummy_alice/Labs/2023-04-20-quest-report.csv",)]
-    assert audit_row == (
-        "lab_source_path_migrated",
-        "lab_panel",
-        "dummy_alice",
-        "data/processed/dummy_alice/Labs/2023-04-20-quest-report.csv",
-        "processed",
-        "source key migrated from Records/dummy_alice/Labs/2023-04-20-quest-report-panel.md",
-    )
-    reports_dir = vault_root / "Records" / "dummy_alice" / "Reports"
-    flagged = (reports_dir / "flagged-for-discussion.md").read_text(encoding="utf-8")
-    assert "Hemoglobin A1c" in flagged
-    assert "2023-04-20" in flagged
-
-    monkeypatch.setattr(sys, "argv", ["sync_vault"])
-    assert sync_vault.main() == 0
-
-    with sqlite3.connect(db_path) as conn:
-        audit_rows = conn.execute(
-            "SELECT event_type FROM audit_events WHERE event_type = ?",
-            ("lab_source_path_migrated",),
-        ).fetchall()
-
-    assert audit_rows == [("lab_source_path_migrated",)]
-
-
-def test_sync_vault_falls_back_to_lab_note_path_for_legacy_notes(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    vault_root = tmp_path / "famed-vault"
-    persons_dir = vault_root / "Persons"
-    labs_dir = vault_root / "Records" / "dummy_alice" / "Labs"
-    persons_dir.mkdir(parents=True)
-    labs_dir.mkdir(parents=True)
-
-    db_path = data_dir / "famed.db"
-    with sqlite3.connect(db_path) as conn:
-        conn.executescript(SCHEMA_SQL)
-
-    (persons_dir / "dummy_alice.md").write_text(
-        render_person_note(_make_person()), encoding="utf-8"
-    )
-    _write_lab_panel_note(labs_dir, "2023-04-20-manual-panel.md", source_type="manual")
-
-    monkeypatch.setattr(sync_vault, "repo_root", lambda: tmp_path)
-    monkeypatch.setattr(sys, "argv", ["sync_vault"])
-
-    assert sync_vault.main() == 0
-
-    with sqlite3.connect(db_path) as conn:
-        row = conn.execute("SELECT source_path FROM lab_results").fetchone()
-
-    assert row == ("Records/dummy_alice/Labs/2023-04-20-manual-panel.md",)
-
-
 def test_sync_vault_validate_only_reports_vault_note_violations(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -387,9 +239,9 @@ def test_repair_navigation_backfills_person_links_and_category_indexes(
 ) -> None:
     vault_root = tmp_path / "famed-vault"
     persons_dir = vault_root / "Persons"
-    labs_dir = vault_root / "Records" / "dummy_alice" / "Labs"
+    history_dir = vault_root / "Records" / "dummy_alice" / "History"
     persons_dir.mkdir(parents=True)
-    labs_dir.mkdir(parents=True)
+    history_dir.mkdir(parents=True)
 
     (persons_dir / "dummy_alice.md").write_text(
         "---\n"
@@ -404,30 +256,30 @@ def test_repair_navigation_backfills_person_links_and_category_indexes(
         "- Existing note.\n",
         encoding="utf-8",
     )
-    (labs_dir / "2023-04-20-panel.md").write_text(
+    (history_dir / "2023-04-20-visit.md").write_text(
         "---\n"
         "person_id: dummy_alice\n"
-        "record_type: lab_panel\n"
-        "observed_at: 2023-04-20\n"
-        "source_type: manual\n"
+        "record_type: history\n"
+        "event_date: 2023-04-20\n"
         "---\n\n"
-        "# Lab Panel\n",
+        "# Visit\n",
         encoding="utf-8",
     )
 
     repaired_persons, regenerated_indexes = repair_navigation(vault_root)
 
     assert repaired_persons == 1
-    assert regenerated_indexes == 8
+    assert regenerated_indexes == 6
     person_content = (persons_dir / "dummy_alice.md").read_text(encoding="utf-8")
     assert "record_type: person" in person_content
-    assert "[[Records/dummy_alice/Labs/_index|Labs]]" in person_content
+    assert "[[Records/dummy_alice/History/_index|History]]" in person_content
+    assert "Labs/_index" not in person_content
     assert "[[Records/dummy_alice/Vitals/_index|Vitals]]" in person_content
     assert "Existing note." in person_content
 
-    labs_index = labs_dir / "_index.md"
-    assert labs_index.exists()
-    assert "[[2023-04-20-panel]]" in labs_index.read_text(encoding="utf-8")
+    history_index = history_dir / "_index.md"
+    assert history_index.exists()
+    assert "[[2023-04-20-visit]]" in history_index.read_text(encoding="utf-8")
     assert validate_vault_notes(vault_root) == []
 
 
@@ -436,87 +288,38 @@ def test_repair_navigation_regenerates_category_indexes_idempotently(
 ) -> None:
     vault_root = tmp_path / "famed-vault"
     persons_dir = vault_root / "Persons"
-    labs_dir = vault_root / "Records" / "dummy_alice" / "Labs"
+    history_dir = vault_root / "Records" / "dummy_alice" / "History"
     persons_dir.mkdir(parents=True)
-    labs_dir.mkdir(parents=True)
+    history_dir.mkdir(parents=True)
 
     (persons_dir / "dummy_alice.md").write_text(
         render_person_note(_make_person()), encoding="utf-8"
     )
-    _write_lab_panel_note(labs_dir, "2023-04-20-panel.md", source_type="manual")
-    labs_index = labs_dir / "_index.md"
-    labs_index.write_text(
-        "---\nperson_id: dummy_alice\nrecord_type: labs_index\n---\n\n"
-        "# Labs\n\n"
-        "- [[stale-panel]]\n"
-        "- [[2023-04-20-panel]]\n"
-        "- [[2023-04-20-panel]]\n",
+    (history_dir / "2023-04-20-visit.md").write_text(
+        "---\nperson_id: dummy_alice\nrecord_type: history\nevent_date: 2023-04-20\n---\n\n"
+        "# Visit\n",
+        encoding="utf-8",
+    )
+    history_index = history_dir / "_index.md"
+    history_index.write_text(
+        "---\nperson_id: dummy_alice\nrecord_type: history_index\n---\n\n"
+        "# History\n\n"
+        "- [[stale-visit]]\n"
+        "- [[2023-04-20-visit]]\n"
+        "- [[2023-04-20-visit]]\n",
         encoding="utf-8",
     )
 
     first_result = repair_navigation(vault_root)
-    first_index_content = labs_index.read_text(encoding="utf-8")
+    first_index_content = history_index.read_text(encoding="utf-8")
 
     second_result = repair_navigation(vault_root)
-    second_index_content = labs_index.read_text(encoding="utf-8")
+    second_index_content = history_index.read_text(encoding="utf-8")
 
-    assert first_result == second_result == (1, 8)
+    assert first_result == second_result == (1, 6)
     assert second_index_content == first_index_content
-    assert "stale-panel" not in second_index_content
-    assert second_index_content.count("[[2023-04-20-panel]]") == 1
-    assert validate_vault_notes(vault_root) == []
-
-
-def test_validate_vault_notes_accepts_superseded_medication_evidence(
-    tmp_path: Path,
-) -> None:
-    vault_root = tmp_path / "famed-vault"
-    persons_dir = vault_root / "Persons"
-    medications_dir = vault_root / "Records" / "dummy_alice" / "Medications"
-    reports_dir = vault_root / "Records" / "dummy_alice" / "Reports"
-    persons_dir.mkdir(parents=True)
-    medications_dir.mkdir(parents=True)
-    reports_dir.mkdir(parents=True)
-    (persons_dir / "dummy_alice.md").write_text(
-        render_person_note(_make_person()), encoding="utf-8"
-    )
-    (medications_dir / "_index.md").write_text(
-        "---\nperson_id: dummy_alice\nrecord_type: medications_index\n---\n\n"
-        "# Medications\n\n"
-        "- [[2023-01-01-medications]] - superseded by "
-        "[[Records/dummy_alice/Reports/current-medications]]\n",
-        encoding="utf-8",
-    )
-    (reports_dir / "_index.md").write_text(
-        "---\nperson_id: dummy_alice\nrecord_type: reports_index\n---\n\n"
-        "# Reports\n\n"
-        "- [[current-medications]]\n",
-        encoding="utf-8",
-    )
-    (reports_dir / "current-medications.md").write_text(
-        "---\n"
-        "person_id: dummy_alice\n"
-        "record_type: report\n"
-        "report_type: current_medications\n"
-        "generated_at: '2023-01-02'\n"
-        "---\n\n"
-        "# Current Medications\n",
-        encoding="utf-8",
-    )
-    (medications_dir / "2023-01-01-medications.md").write_text(
-        "---\n"
-        "person_id: dummy_alice\n"
-        "record_type: medication\n"
-        "category: medications\n"
-        "date: '2023-01-01'\n"
-        "projection_role: superseded_evidence\n"
-        "superseded_by: Records/dummy_alice/Reports/current-medications\n"
-        "---\n\n"
-        "# Medication List\n\n"
-        "[[_index|<- Medications]]\n",
-        encoding="utf-8",
-    )
-
+    assert "stale-visit" not in second_index_content
+    assert second_index_content.count("[[2023-04-20-visit]]") == 1
     assert validate_vault_notes(vault_root) == []
 
 

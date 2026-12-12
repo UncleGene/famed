@@ -14,8 +14,7 @@ import pytest
 
 from famed.clinical_interpreter import FACT_EXTRACTION_SCHEMA_VERSION
 from famed.fhir_export import build_fhir_bundle, validate_fhir_bundle
-from famed.lab_sync import load_labs_from_note, source_file_checksum
-from famed.person_sync import parse_front_matter
+from famed.lab_sync import source_file_checksum
 from famed.reprocess_sources import (
     ReprocessError,
     ReprocessRegistration,
@@ -1453,22 +1452,11 @@ def test_retained_semantic_v5_routes_exact_resolution_through_archive_replay(
         assert "dataAbsentReason" not in observations[0]
         assert validate_fhir_bundle(bundle) == []
 
-        lab_notes = [
-            path
-            for path in (vault_root / "Records" / "dummy_person" / "Labs").glob("*.md")
-            if path.name != "_index.md"
-        ]
-        assert len(lab_notes) == 1
-        note_content = lab_notes[0].read_text(encoding="utf-8")
-        front_matter = parse_front_matter(note_content)
-        assert front_matter["source_path"] == canonical_source
-        note_rows = load_labs_from_note(lab_notes[0])
-        assert note_rows[0]["value"] is None
-        assert note_rows[0]["value_text"] == rows[0][1]
-        assert note_rows[0]["loinc_code"] == "630-4"
-        assert "[[_index|← Labs]]" in note_content
-        index_content = (lab_notes[0].parent / "_index.md").read_text(encoding="utf-8")
-        assert f"[[{lab_notes[0].stem}]] — source evidence" in index_content
+        assert conn.execute(
+            "SELECT value, value_text, loinc_code FROM lab_results WHERE source_path = ?",
+            (canonical_source,),
+        ).fetchall() == [(None, rows[0][1], "630-4")]
+        assert not (vault_root / "Records" / "dummy_person" / "Labs").exists()
     else:
         bundle, observation_count, *_ = build_fhir_bundle(
             conn,
@@ -1522,7 +1510,7 @@ def test_retained_semantic_v5_routes_exact_resolution_through_archive_replay(
     assert unresolved_events == 1
 
 
-def test_retained_semantic_v5_cross_member_facts_converge_with_source_evidence(
+def test_retained_semantic_v5_cross_member_facts_converge_with_dedup_provenance(
     tmp_path: Path,
 ) -> None:
     processed_root = tmp_path / "isolated-processed"
@@ -1604,12 +1592,7 @@ def test_retained_semantic_v5_cross_member_facts_converge_with_source_evidence(
     )
     assert dedup_payload["loinc_code"] == "630-4"
 
-    evidence_sources = {
-        str(parse_front_matter(path.read_text(encoding="utf-8"))["source_path"])
-        for path in (vault_root / "Records" / "dummy_person" / "Labs").glob("*.md")
-        if path.name != "_index.md"
-    }
-    assert evidence_sources == {first_source, second_source}
+    assert not (vault_root / "Records" / "dummy_person" / "Labs").exists()
 
 
 @pytest.mark.parametrize("decision_flag", ["--retained-decisions", "--history-decisions"])

@@ -38,7 +38,7 @@ Guardrails every importer and report must honor.
 | Medication import | Export date taken as list currency | Judge a list by its drugs' start dates, never by archive or import date (ADR-041) |
 | Legacy migration | A user-fact note deleted before its facts are proven in the DB | Check every note and copy against `famed.db` in one transaction; delete files only after commit |
 | History summary | Same-day screening aliases shown twice | Collapse narrow same-event aliases at render time; keep accepted facts |
-| Lab import | An individual-panel note superseded by a later comprehensive export | `superseded_by` only under full single-note coverage (ADR-038) |
+| Lab import | One retained source key shared by several imports, so the last import replaces the others' rows | Each archive member is its own `source_path`; record unmatched rows during note retirement, including different analytes with the same numeric value |
 | Test isolation | A test writes fixtures into the live processed tree | Writers resolve storage from an injected root; tests run from an unrelated CWD |
 | Cross-source matching | The same draw dated differently across sources (local date vs UTC timestamp) | Match on analyte plus value with a one-day tolerance anchored on the value |
 | Review surfaces | "Nothing found" read as "checked, nothing found" | Report only absence that was established; verify suppression rules against real data (ADR-042) |
@@ -80,10 +80,20 @@ implementation.
    before and a readable export after each write (`user_facts.py`). Question
    context, the health advisory, FHIR conditions, allergies, coronary-calcium
    findings and pending review read the DB; the doctor-visit packet reads only
-   reports. Remaining slice: retire record notes and vault-sync code (the
-   medical history summary and the writers still use notes); trim the ADRs
-   ADR-045 lists, `SYSTEM.md`, `CORE.md`, `README.md` and the `AGENTS.md`
+   reports. Lab and medication notes are retired; their rows live only in the
+   DB. Remaining slice: retire History, Vitals and Immunizations notes and their
+   vault-sync code (the medical history summary and the writers still use
+   notes); trim the ADRs ADR-045 lists, `SYSTEM.md`, `CORE.md`, `README.md` and the `AGENTS.md`
    invariants.
+   - **Restore lab facts lost to a shared archive key.** Lab rows from one
+     retained health-summary archive whose member panels shared the archive
+     path as their source (about 40: carotid ultrasound, ECG, RDW) are not in
+     `famed.db`. They are listed in the `record_note_retired` audit events and
+     in the retired notes' backup under `data/backups/`. Plain reprocessing
+     does not restore them (an isolated rebuild yields 2 of 40); they need
+     attended extraction from the archive members, bound to each member path.
+     Before restoring other discrepancies flagged by the stricter retirement
+     check, verify them against the retained sources and the note backup.
 2. **Storage reduction.** Retire processed files whose facts other retained
    files already cover; let a newer health-history export from the same network
    replace the older one; replace re-downloadable DNA sources with a textual

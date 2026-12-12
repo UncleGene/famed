@@ -20,35 +20,8 @@ WHERE rel
 SORT display_name ASC
 ```
 
-## Latest Labs By Person
+## Lab Results
 
-```dataview
-TABLE WITHOUT ID
-    link(person_id) AS "Person",
-    split(key, "|")[1] AS "Test",
-    rows[0].value AS "Value",
-    rows[0].unit AS "Unit",
-    rows[0].observed_at AS "Observed",
-    rows[0].loinc_code AS "LOINC"
-FROM "Records"
-WHERE record_type = "lab_result" AND person_id AND test_name
-SORT observed_at DESC
-GROUP BY person_id + "|" + test_name AS key
-```
-
-## Out-of-Range Lab Flags
-
-```dataview
-TABLE WITHOUT ID
-    link(person_id) AS "Person",
-    test_name AS "Test",
-    value AS "Value",
-    unit AS "Unit",
-    reference_range_low AS "Low",
-    reference_range_high AS "High",
-    observed_at AS "Observed"
-FROM "Records"
-WHERE record_type = "lab_result" AND person_id AND test_name AND value != null
-WHERE (reference_range_low != null AND value < reference_range_low) OR (reference_range_high != null AND value > reference_range_high)
-SORT observed_at DESC
-```
+Each person's lab results are in their reports: `lab-results.md` (all results,
+newest first) and `flagged-for-discussion.md` (what to raise with a clinician),
+linked from `Records/<person_id>/Reports/_index`.

@@ -53,7 +53,6 @@ from famed.person_sync import (
     ensure_person_record_scaffold,
     load_person_display_name,
     load_person_from_note,
-    parse_front_matter,
 )
 from famed.reprocess_sources import ReprocessResult, retained_source_reference
 from famed.source_paths import (
@@ -560,33 +559,6 @@ def render_history_document_review_note(
 
 def _markdown_table_cell(value: Any) -> str:
     return "" if value is None else str(value).replace("|", "\\|").replace("\n", " ")
-
-
-def _split_markdown_table_row(line: str) -> list[str]:
-    stripped = line.strip()
-    if not stripped.startswith("|") or not stripped.endswith("|"):
-        return []
-    return [cell.strip().replace("\\|", "|") for cell in stripped.strip("|").split("|")]
-
-
-def _iter_markdown_table_dicts(text: str, required_columns: set[str]) -> Iterator[dict[str, str]]:
-    headers: list[str] | None = None
-    for line in text.splitlines():
-        cells = _split_markdown_table_row(line)
-        if not cells:
-            headers = None
-            continue
-        if all(set(cell) <= {"-", ":", " "} and "-" in cell for cell in cells):
-            continue
-        normalized = [cell.strip().casefold().replace(" ", "_") for cell in cells]
-        if required_columns.issubset(set(normalized)):
-            headers = normalized
-            continue
-        if headers is None:
-            continue
-        row = dict(zip(headers, cells, strict=False))
-        if any(row.values()):
-            yield row
 
 
 _CATEGORY_DISPLAY = {
@@ -2419,43 +2391,23 @@ def _numeric_prefix(value: str | None) -> float | None:
         return None
 
 
-def _load_markdown_table_rows(
-    vault_root: Path,
-    person_id: str,
-    category: str,
-) -> list[dict[str, str]]:
-    directory = vault_root / "Records" / person_id / category
-    if not directory.is_dir():
-        return []
+def _support_rows(conn: sqlite3.Connection, query: str, person_id: str) -> list[dict[str, str]]:
+    from famed.record_tables import ensure_record_tables
 
-    required_columns = {
-        "Labs": {"test_name", "value"},
-        "Medications": {"medication_name", "status"},
-        "Vitals": {"vital_name", "value"},
-    }[category]
-    rows: list[dict[str, str]] = []
-    for note_path in sorted(directory.glob("*.md")):
-        if note_path.name == "_index.md":
-            continue
-        try:
-            text = note_path.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        if category == "Vitals":
-            try:
-                front_matter = parse_front_matter(text)
-            except PersonSyncError:
-                front_matter = {}
-            if str(front_matter.get("verification_status") or "").casefold() == "needs_review":
-                continue
-        for row in _iter_markdown_table_dicts(text, required_columns):
-            row["source_note"] = note_path.name
-            rows.append(row)
-    return rows
+    ensure_record_tables(conn)
+    cursor = conn.execute(query, (person_id,))
+    columns = [column[0] for column in cursor.description]
+    return [
+        {
+            column: "" if value is None else str(value)
+            for column, value in zip(columns, row, strict=True)
+        }
+        for row in cursor
+    ]
 
 
 def _history_support_context(
-    vault_root: Path,
+    conn: sqlite3.Connection,
     person_id: str,
     entries: list[dict[str, Any]],
 ) -> HistorySupportContext:
@@ -2475,9 +2427,25 @@ def _history_support_context(
             ).casefold()
             for fact in facts
         ),
-        labs=_load_markdown_table_rows(vault_root, person_id, "Labs"),
-        medications=_load_markdown_table_rows(vault_root, person_id, "Medications"),
-        vitals=_load_markdown_table_rows(vault_root, person_id, "Vitals"),
+        labs=_support_rows(
+            conn,
+            "SELECT test_name, COALESCE(value, value_text) AS value, observed_at "
+            "FROM lab_results WHERE person_id = ? ORDER BY observed_at, test_name",
+            person_id,
+        ),
+        medications=_support_rows(
+            conn,
+            "SELECT medication_name, status FROM medications WHERE person_id = ? "
+            "ORDER BY medication_name",
+            person_id,
+        ),
+        vitals=_support_rows(
+            conn,
+            "SELECT vital_name, value, unit, observed_at FROM vitals WHERE person_id = ? "
+            "AND LOWER(COALESCE(verification_status, '')) != 'needs_review' "
+            "ORDER BY note_path, ordinal",
+            person_id,
+        ),
     )
 
 
@@ -2506,7 +2474,7 @@ def _blood_pressure_readings(context: HistorySupportContext) -> list[tuple[str, 
         value = _numeric_prefix(row.get("value"))
         if value is None:
             continue
-        date = row.get("observed_at") or row.get("source_note") or "undated"
+        date = row.get("observed_at") or "undated"
         if "systolic" in label:
             pending_systolic[date] = value
         elif "diastolic" in label and date in pending_systolic:
@@ -2536,7 +2504,7 @@ def _lab_values(
             continue
         value = _numeric_prefix(row.get("value"))
         if value is not None:
-            values.append((row.get("observed_at") or row.get("source_note") or "undated", value))
+            values.append((row.get("observed_at") or "undated", value))
     return values
 
 
@@ -2667,11 +2635,11 @@ def _support_review_for_description(
 
 
 def _build_diagnosis_support_reviews(
-    vault_root: Path,
+    conn: sqlite3.Connection,
     person_id: str,
     entries: list[dict[str, Any]],
 ) -> dict[str, DiagnosisSupportReview]:
-    context = _history_support_context(vault_root, person_id, entries)
+    context = _history_support_context(conn, person_id, entries)
     reviews: dict[str, DiagnosisSupportReview] = {}
     for fact in context.facts:
         description = _history_fact_description_text(fact)
@@ -3990,8 +3958,6 @@ def reprocess_retained_history_source(
         medication_document_date,
         persist_medication_rows,
         replace_medications_for_source_path,
-        retire_empty_medication_source_notes,
-        validate_empty_medication_source_note_retirement,
         write_current_medications_report,
         write_medication_conflicts_report,
     )
@@ -4057,12 +4023,6 @@ def reprocess_retained_history_source(
     checksum = source_file_checksum(source_path)
     if suffix == ".xml":
         medication_rows = extract_ccda_medication_rows(source_path, person_id)
-        if not medication_rows:
-            validate_empty_medication_source_note_retirement(
-                vault_root=vault_root,
-                person_id=person_id,
-                source_paths=(processed_source_path,),
-            )
 
     report_rel = f"Records/{person_id}/Reports/medical-history-summary.md"
     mark_dependent_output_stale(
@@ -4095,7 +4055,6 @@ def reprocess_retained_history_source(
                 conn=conn,
                 vault_root=vault_root,
                 person_id=person_id,
-                source_file=source_path,
                 processed_source_path=processed_source_path,
                 checksum=checksum,
                 source_type="xml",
@@ -4105,30 +4064,19 @@ def reprocess_retained_history_source(
             )
         if medication_rows:
             fill_rxnorm_cuis(medication_rows, load_rxnorm_index(storage_roots.reference))
+            medication_document_date(medication_rows, document.document_date, source_path.name)
             persist_medication_rows(
                 conn=conn,
                 vault_root=vault_root,
                 person_id=person_id,
-                source_file=source_path,
                 processed_source_path=processed_source_path,
                 checksum=checksum,
                 source_type="xml",
                 rows=medication_rows,
-                document_date=medication_document_date(
-                    medication_rows,
-                    document.document_date,
-                    source_path.name,
-                ),
                 retained_source=True,
                 refresh_reports=refresh_reports,
             )
         else:
-            retire_empty_medication_source_notes(
-                conn=conn,
-                vault_root=vault_root,
-                person_id=person_id,
-                source_paths=(processed_source_path,),
-            )
             replace_medications_for_source_path(conn, processed_source_path, [])
         vital_rows = extract_ccda_vital_rows(source_path, person_id)
         if vital_rows:
@@ -4252,8 +4200,6 @@ def reprocess_retained_history_archive(
         persist_medication_rows,
         remove_imported_medications_for_source_prefix,
         replace_medications_for_source_path,
-        retire_empty_medication_source_notes,
-        validate_empty_medication_source_note_retirement,
         write_current_medications_report,
         write_medication_conflicts_report,
     )
@@ -4332,7 +4278,6 @@ def reprocess_retained_history_archive(
     archive_resolutions: dict[str, tuple[LabObservationResolution, ...]] = {}
     with tempfile.TemporaryDirectory(prefix="famed-history-archive-preflight-") as temp_dir:
         temp_root = Path(temp_dir)
-        preflight_empty_source_paths: set[str] = set()
         for member_index, (member_name, xml_bytes) in enumerate(members):
             temp_path = temp_root / f"{member_index}-{Path(member_name).name}"
             temp_path.write_bytes(xml_bytes)
@@ -4351,24 +4296,6 @@ def reprocess_retained_history_archive(
                     else ()
                 ),
             )
-            if extract_ccda_medication_rows(temp_path, person_id):
-                continue
-            preflight_empty_source_paths.add(
-                archive_member_source_path(archive_source_path, member_name)
-            )
-            preflight_empty_source_paths.update(
-                _legacy_history_source_paths_for_member(
-                    root=root,
-                    processed_root=processed_root,
-                    person_id=person_id,
-                    member_name=member_name,
-                )
-            )
-        validate_empty_medication_source_note_retirement(
-            vault_root=vault_root,
-            person_id=person_id,
-            source_paths=tuple(sorted(preflight_empty_source_paths)),
-        )
     remove_imported_medications_for_source_prefix(conn, f"{archive_source_path}#")
     for legacy_source_path in all_legacy_source_paths:
         replace_medications_for_source_path(conn, legacy_source_path, [])
@@ -4426,13 +4353,11 @@ def reprocess_retained_history_archive(
                     conn=conn,
                     vault_root=vault_root,
                     person_id=person_id,
-                    source_file=temp_path,
                     processed_source_path=processed_source_path,
                     checksum=archive_checksum,
                     source_type="zip_xml",
                     rows=lab_rows,
                     retained_source=True,
-                    source_file_name=source_file_name,
                     refresh_reports=False,
                 )
 
@@ -4442,32 +4367,20 @@ def reprocess_retained_history_archive(
                     replace_medications_for_source_path(conn, legacy_source_path, [])
                 replace_medications_for_source_path(conn, processed_source_path, [])
                 fill_rxnorm_cuis(medication_rows, rxnorm_index)
+                medication_document_date(medication_rows, document.document_date, member_name)
                 persist_medication_rows(
                     conn=conn,
                     vault_root=vault_root,
                     person_id=person_id,
-                    source_file=temp_path,
                     processed_source_path=processed_source_path,
                     checksum=archive_checksum,
                     source_type="zip_xml",
                     rows=medication_rows,
-                    document_date=medication_document_date(
-                        medication_rows,
-                        document.document_date,
-                        member_name,
-                    ),
                     retained_source=True,
-                    source_file_name=source_file_name,
                     refresh_reports=False,
                 )
             else:
                 empty_source_paths = (*sorted(legacy_source_paths), processed_source_path)
-                retire_empty_medication_source_notes(
-                    conn=conn,
-                    vault_root=vault_root,
-                    person_id=person_id,
-                    source_paths=empty_source_paths,
-                )
                 for empty_source_path in empty_source_paths:
                     replace_medications_for_source_path(conn, empty_source_path, [])
 
@@ -4618,7 +4531,7 @@ def write_medical_history_summary_report(
     display_name = load_person_display_name(vault_root, person_id)
     heading = f"Medical History — {display_name}" if display_name else "Medical History"
 
-    support_reviews = _build_diagnosis_support_reviews(vault_root, person_id, sorted_entries)
+    support_reviews = _build_diagnosis_support_reviews(conn, person_id, sorted_entries)
     body = _render_medical_history_report_body(sorted_entries, support_reviews)
     content = f"---\n{yaml_block}\n---\n\n# {heading}\n\n[[_index|← Reports]]\n{body}\n"
 

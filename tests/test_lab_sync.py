@@ -14,7 +14,6 @@ from famed import import_labs
 from famed.import_labs import (
     clean_pdf_range_bar_artifacts,
     collect_loinc_misses,
-    deterministic_panel_note_path,
     fill_loinc_codes,
     infer_person_id_from_inbox_path,
     infer_person_id_from_pdf_filename,
@@ -33,7 +32,6 @@ from famed.lab_sync import (
     _CBC_DIFFERENTIAL_MISMATCH_LOINC_CODES,
     CANONICAL_UNIT_BY_LOINC,
     LAB_CONFLICTS_TABLE_HEADER,
-    LAB_PANEL_TABLE_HEADER,
     LOINC_CODE_ORIGIN_INFERRED,
     LOINC_CODE_ORIGIN_SOURCE_PROVIDED,
     LabSyncError,
@@ -50,42 +48,28 @@ from famed.lab_sync import (
     _sparkline_axis,
     _two_most_recent_panel_dates,
     apply_reviewed_source_provided_loinc_overrides,
-    assess_lab_panel_note_coverage,
     backfill_lab_units_in_db,
     backfill_reviewed_inferred_loinc_codes,
     build_lab_conflicts_from_db,
     build_lab_discussion_prompts,
     build_lab_observations_for_advisory,
     build_lab_trends_from_db,
-    build_latest_lab_results_from_notes,
     classify_loinc_code_origin,
     collapse_archive_restated_lab_rows,
+    fill_blank_loinc_codes_in_db,
     fill_unit,
-    find_overlapping_panel_note,
-    find_superseded_lab_panel_notes,
     interpretation_for_reading,
     is_non_result_lab_row,
     lab_payload_from_mapping,
     lab_payloads_from_mapping,
     load_labs_from_csv,
-    load_labs_from_note,
     load_reviewed_source_loinc_overrides,
     log_ingestion_event,
-    mark_lab_panel_note_superseded,
-    merge_lab_panel_rows,
     normalize_test_name,
     normalize_unit,
     purge_non_result_lab_rows_in_db,
-    reconcile_superseded_lab_panel_notes,
     render_flagged_for_discussion_report,
     render_lab_conflicts_report,
-    render_lab_note,
-    render_lab_panel_note,
-    renormalize_lab_panel_note,
-    repair_inferred_lab_loinc_codes_in_notes,
-    repair_lab_loinc_codes,
-    repair_lab_units,
-    repair_reviewed_inferred_loinc_codes_in_notes,
     replace_lab_results_for_source_path,
     reviewed_unit_equivalence,
     source_file_checksum,
@@ -95,144 +79,10 @@ from famed.lab_sync import (
     write_category_index_note,
     write_flagged_for_discussion_report,
     write_lab_conflicts_report,
-    write_lab_panel_note,
-    write_labs_index_note,
 )
-from famed.person_sync import parse_front_matter
 from famed.record_tables import sync_person_record_tables
 from famed.setup import SCHEMA_SQL, initialize_database
 from famed.storage_contract import AUDIT_EVENTS_SCHEMA_SQL
-
-
-def test_load_labs_from_note_parses_single_test_front_matter(tmp_path: Path) -> None:
-    note_path = tmp_path / "2023-04-20-hemoglobin-a1c.md"
-    note_path.write_text(
-        """---
-person_id: dummy_alice
-record_type: lab_result
-observed_at: 2023-04-20
-loinc_code: 4548-4
-test_name: Hemoglobin A1c
-value: 5.8
-unit: "%"
-reference_range_low: 4.0
-reference_range_high: 5.6
-source_type: manual
----
-
-# Hemoglobin A1c
-""",
-        encoding="utf-8",
-    )
-
-    payloads = load_labs_from_note(note_path)
-
-    assert len(payloads) == 1
-    payload = payloads[0]
-
-    assert payload["person_id"] == "dummy_alice"
-    assert payload["test_name"] == "Hemoglobin A1c"
-    assert payload["value"] == 5.8
-    assert payload["reference_range_high"] == 5.6
-
-
-def test_load_labs_from_note_parses_multiple_tests(tmp_path: Path) -> None:
-    note_path = tmp_path / "2023-04-20-lab-panel.md"
-    note_path.write_text(
-        """---
-person_id: dummy_alice
-record_type: lab_panel
-observed_at: 2023-04-20
-source_type: manual
-tests:
-  - test_name: Hemoglobin A1c
-    loinc_code: 4548-4
-    value: 5.8
-    unit: "%"
-    reference_range_low: 4.0
-    reference_range_high: 5.6
-  - test_name: Fasting Glucose
-    loinc_code: 1558-6
-    value: 102
-    unit: mg/dL
-    reference_range_low: 70
-    reference_range_high: 99
-    observed_at: 2023-04-21
----
-
-# Lab Panel
-""",
-        encoding="utf-8",
-    )
-
-    payloads = load_labs_from_note(note_path)
-
-    assert len(payloads) == 2
-    assert payloads[0]["test_name"] == "Hemoglobin A1c"
-    assert payloads[0]["observed_at"] == "2023-04-20"
-    assert payloads[1]["test_name"] == "Fasting Glucose"
-    assert payloads[1]["observed_at"] == "2023-04-21"
-
-
-def test_load_labs_from_note_parses_markdown_table_rows(tmp_path: Path) -> None:
-    note_path = tmp_path / "2023-04-20-lab-panel-table.md"
-    note_path.write_text(
-        """---
-person_id: dummy_alice
-record_type: lab_panel
-observed_at: 2023-04-20
-source_type: pdf:quest
----
-
-# Lab Panel
-
-## Results
-
-| test_name | loinc_code | value | unit | reference_range_low | reference_range_high | observed_at |
-| --- | --- | --- | --- | --- | --- | --- |
-| Hemoglobin A1c | 4548-4 | 5.8 | % | 4.0 | 5.6 | 2023-04-20 |
-| Fasting Glucose | 1558-6 | 102 | mg/dL | 70 | 99 | 2023-04-21 |
-""",
-        encoding="utf-8",
-    )
-
-    payloads = load_labs_from_note(note_path)
-
-    assert len(payloads) == 2
-    assert payloads[0]["source_type"] == "pdf:quest"
-    assert payloads[0]["test_name"] == "Hemoglobin A1c"
-    assert payloads[1]["test_name"] == "Fasting Glucose"
-    assert payloads[1]["observed_at"] == "2023-04-21"
-
-
-def test_load_labs_from_note_preserves_panel_source_path(tmp_path: Path) -> None:
-    note_path = tmp_path / "2023-04-20-lab-panel-table.md"
-    note_path.write_text(
-        """---
-person_id: dummy_alice
-record_type: lab_panel
-observed_at: 2023-04-20
-source_type: pdf:quest
-source_path: data/processed/dummy_alice/Labs/2023-04-20-quest-report.pdf
----
-
-# Lab Panel
-
-## Results
-
-| test_name | loinc_code | value | unit | reference_range_low | reference_range_high | observed_at |
-| --- | --- | --- | --- | --- | --- | --- |
-| Hemoglobin A1c | 4548-4 | 5.8 | % | 4.0 | 5.6 | 2023-04-20 |
-| Fasting Glucose | 1558-6 | 102 | mg/dL | 70 | 99 | 2023-04-21 |
-""",
-        encoding="utf-8",
-    )
-
-    payloads = load_labs_from_note(note_path)
-
-    assert {payload["source_path"] for payload in payloads} == {
-        "data/processed/dummy_alice/Labs/2023-04-20-quest-report.pdf"
-    }
 
 
 def test_lab_payload_requires_test_name() -> None:
@@ -809,55 +659,6 @@ def test_purge_non_result_lab_rows_in_db_drops_only_uncoded_metadata() -> None:
     assert purge_non_result_lab_rows_in_db(conn) == 0  # idempotent
 
 
-def test_repair_lab_units_fills_and_drops_in_panel_notes(tmp_path: Path) -> None:
-    labs_dir = tmp_path / "Records" / "dummy_alice" / "Labs"
-    labs_dir.mkdir(parents=True)
-    note_path = labs_dir / "2023-04-20-panel.md"
-    rows = [
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_alice",
-                "loinc_code": "2951-2",
-                "test_name": "Sodium",
-                "observed_at": "2023-04-20",
-                "value": "140",
-                "unit": "",
-            },
-            "seed-sodium",
-        ),
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_alice",
-                "loinc_code": "",
-                "test_name": "Urine Dipstick Lot Number",
-                "observed_at": "2023-04-20",
-                "value_text": "ABC123",
-                "unit": "",
-            },
-            "seed-lot",
-        ),
-    ]
-    # Seed a note that still carries an empty unit and a non-result row by
-    # bypassing the fill lane via direct render of pre-fill rows.
-    seed_rows = [dict(rows[0]), dict(rows[1])]
-    seed_rows[0]["unit"] = ""
-    write_lab_panel_note(note_path, seed_rows, source_path="seed#src")
-
-    changed = repair_lab_units(tmp_path)
-    assert changed == 1
-
-    repaired = load_labs_from_note(note_path)
-    by_name = {r["test_name"]: r for r in repaired}
-    assert "Urine Dipstick Lot Number" not in by_name
-    assert by_name["Sodium"]["unit"] == "mmol/L"
-
-    # Idempotent: a second pass changes nothing.
-    assert repair_lab_units(tmp_path) == 0
-
-
-# LOINC code provenance (ADR-034)
-
-
 def test_classify_loinc_code_origin_rules() -> None:
     # Blank code → no origin.
     assert classify_loinc_code_origin("", "source_import") == ""
@@ -967,27 +768,6 @@ def test_loinc_code_origin_migration_backfills_legacy_rows(tmp_path: Path) -> No
     conn.close()
 
 
-def test_renormalize_lab_panel_note_is_noop_for_clean_note(tmp_path: Path) -> None:
-    labs_dir = tmp_path / "Records" / "dummy_alice" / "Labs"
-    labs_dir.mkdir(parents=True)
-    note_path = labs_dir / "2023-04-20-panel.md"
-    rows = [
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_alice",
-                "loinc_code": "2951-2",
-                "test_name": "Sodium",
-                "observed_at": "2023-04-20",
-                "value": "140",
-                "unit": "mmol/L",
-            },
-            "clean-sodium",
-        )
-    ]
-    write_lab_panel_note(note_path, rows, source_path="clean#src")
-    assert renormalize_lab_panel_note(note_path) is False
-
-
 def test_lab_payload_normalizes_scientific_count_units_to_canonical() -> None:
     wbc_payload = lab_payload_from_mapping(
         {
@@ -1082,116 +862,6 @@ def test_load_labs_from_csv(tmp_path: Path) -> None:
     assert rows[0]["person_id"] == "dummy_alice"
     assert rows[0]["source_type"] == "csv"
     assert rows[0]["value"] == 5.8
-
-
-def test_render_lab_note_contains_expected_fields() -> None:
-    payload = lab_payload_from_mapping(
-        {
-            "person_id": "dummy_alice",
-            "test_name": "Hemoglobin A1c",
-            "observed_at": "2023-04-20",
-            "value": "5.8",
-            "unit": "%",
-            "source_type": "manual",
-        },
-        "test",
-    )
-
-    content = render_lab_note(payload)
-    front_matter = yaml.safe_load(content.split("---\n", 2)[1])
-
-    assert front_matter["person_id"] == "dummy_alice"
-    assert front_matter["test_name"] == "Hemoglobin A1c"
-    assert front_matter["value"] == 5.8
-
-
-def test_render_lab_panel_note_contains_tests_list() -> None:
-    labs = [
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_alice",
-                "test_name": "Hemoglobin A1c",
-                "observed_at": "2023-04-20",
-                "value": "5.8",
-                "unit": "%",
-                "source_type": "manual",
-            },
-            "test-1",
-        ),
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_alice",
-                "test_name": "Fasting Glucose",
-                "observed_at": "2023-04-20",
-                "value": "102",
-                "unit": "mg/dL",
-                "source_type": "manual",
-            },
-            "test-2",
-        ),
-    ]
-
-    content = render_lab_panel_note(labs)
-    front_matter = yaml.safe_load(content.split("---\n", 2)[1])
-
-    assert front_matter["person_id"] == "dummy_alice"
-    assert front_matter["record_type"] == "lab_panel"
-    assert "tests" not in front_matter
-    assert LAB_PANEL_TABLE_HEADER in content
-    assert "| Hemoglobin A1c |" in content
-    assert "# Lab Panel — 2023-04-20" in content
-    assert "[[_index|← Labs]]" in content
-
-
-def test_render_lab_panel_note_includes_source_file_name_when_provided() -> None:
-    labs = [
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_alice",
-                "test_name": "Hemoglobin A1c",
-                "observed_at": "2023-04-20",
-                "value": "5.8",
-                "unit": "%",
-                "source_type": "manual",
-            },
-            "test-1",
-        )
-    ]
-
-    content = render_lab_panel_note(labs, source_file_name="lab-report.pdf")
-    front_matter = yaml.safe_load(content.split("---\n", 2)[1])
-
-    assert front_matter["source_file_name"] == "lab-report.pdf"
-    assert "- Source file: lab-report.pdf" in content
-
-
-def test_render_lab_panel_note_includes_processed_source_path_when_provided() -> None:
-    labs = [
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_alice",
-                "test_name": "Hemoglobin A1c",
-                "observed_at": "2023-04-20",
-                "value": "5.8",
-                "unit": "%",
-                "source_type": "manual",
-            },
-            "test-1",
-        )
-    ]
-
-    source_path = "data/processed/dummy_alice/Labs/2023-04-20-lab-report.pdf"
-    content = render_lab_panel_note(
-        labs,
-        source_file_name="lab-report.pdf",
-        source_path=source_path,
-    )
-    front_matter = yaml.safe_load(content.split("---\n", 2)[1])
-
-    assert front_matter["source_file_name"] == "lab-report.pdf"
-    assert front_matter["source_path"] == source_path
-    # source_path is in front matter for tools; it does not appear as a user-visible bullet
-    assert f"- Source path: {source_path}" not in content
 
 
 def test_replace_lab_results_for_source_path_handles_multiple_rows() -> None:
@@ -2717,24 +2387,6 @@ def test_infer_person_id_from_processed_lab_path() -> None:
     assert infer_person_id_from_processed_lab_path(path, processed_root) == "dummy_alice"
 
 
-def test_deterministic_panel_note_path_is_stable() -> None:
-    labs_dir = Path("/tmp/repo/famed-vault/Records/dummy_alice/Labs")
-
-    first = deterministic_panel_note_path(labs_dir, "2023-04-20", "quest-sample")
-    second = deterministic_panel_note_path(labs_dir, "2023-04-20", "quest-sample")
-
-    assert first == second
-    assert first.name == "2023-04-20-quest-sample-panel.md"
-
-
-def test_deterministic_panel_note_path_does_not_duplicate_panel_suffix() -> None:
-    labs_dir = Path("/tmp/repo/famed-vault/Records/dummy_alice/Labs")
-
-    path = deterministic_panel_note_path(labs_dir, "2023-04-20", "Comprehensive Metabolic Panel")
-
-    assert path.name == "2023-04-20-comprehensive-metabolic-panel.md"
-
-
 def test_processed_lab_source_path_preserves_original_filename_stem() -> None:
     processed_root = Path("/tmp/repo/data/processed")
     source_file = Path("/tmp/repo/data/inbox/dummy_alice/labs/Example Report.PDF")
@@ -2884,147 +2536,6 @@ def test_load_labs_from_csv_uses_default_person_id(tmp_path: Path) -> None:
     assert rows[0]["person_id"] == "dummy_alice"
 
 
-def test_build_latest_lab_results_orders_by_latest_panel_table_order(tmp_path: Path) -> None:
-    labs_dir = tmp_path / "Records" / "dummy_alice" / "Labs"
-    labs_dir.mkdir(parents=True)
-
-    older_rows = [
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_alice",
-                "test_name": "Hemoglobin A1c",
-                "observed_at": "2023-01-10",
-                "value": "5.8",
-                "unit": "%",
-                "source_type": "csv",
-            },
-            "older-a1c",
-        ),
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_alice",
-                "test_name": "Glucose",
-                "observed_at": "2023-01-10",
-                "value": "101",
-                "unit": "mg/dL",
-                "source_type": "csv",
-            },
-            "older-glucose",
-        ),
-    ]
-    newer_rows = [
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_alice",
-                "test_name": "Glucose",
-                "observed_at": "2023-03-10",
-                "value": "95",
-                "unit": "mg/dL",
-                "source_type": "csv",
-            },
-            "newer-glucose",
-        ),
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_alice",
-                "test_name": "Hemoglobin A1c",
-                "observed_at": "2023-03-10",
-                "value": "5.6",
-                "unit": "%",
-                "source_type": "csv",
-            },
-            "newer-a1c",
-        ),
-    ]
-
-    older_path = labs_dir / "2023-01-10-panel.md"
-    newer_path = labs_dir / "2023-03-10-panel.md"
-    older_path.write_text(render_lab_panel_note(older_rows), encoding="utf-8")
-    newer_path.write_text(render_lab_panel_note(newer_rows), encoding="utf-8")
-
-    latest_rows = build_latest_lab_results_from_notes([older_path, newer_path])
-
-    # Newer panel's table lists Glucose before Hemoglobin A1c, so the latest
-    # values are ordered to match that panel, not the order tests were ever
-    # first seen historically (which would have put Hemoglobin A1c first).
-    assert [row["test_name"] for row in latest_rows] == ["Glucose", "Hemoglobin A1c"]
-    assert latest_rows[0]["value"] == 95.0
-    assert latest_rows[0]["observed_at"] == "2023-03-10"
-    assert latest_rows[1]["value"] == 5.6
-    assert latest_rows[1]["observed_at"] == "2023-03-10"
-
-
-def test_build_latest_lab_results_combines_same_day_multi_panel_in_panel_order(
-    tmp_path: Path,
-) -> None:
-    labs_dir = tmp_path / "Records" / "dummy_alice" / "Labs"
-    labs_dir.mkdir(parents=True)
-
-    morning_panel = [
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_alice",
-                "test_name": "WBC",
-                "observed_at": "2023-04-01T08:00:00",
-                "value": "6.2",
-                "unit": "K/uL",
-                "source_type": "csv",
-            },
-            "morning-wbc",
-        ),
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_alice",
-                "test_name": "RBC",
-                "observed_at": "2023-04-01T08:00:00",
-                "value": "4.8",
-                "unit": "M/uL",
-                "source_type": "csv",
-            },
-            "morning-rbc",
-        ),
-    ]
-    afternoon_panel = [
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_alice",
-                "test_name": "TSH",
-                "observed_at": "2023-04-01T14:00:00",
-                "value": "2.1",
-                "unit": "uIU/mL",
-                "source_type": "csv",
-            },
-            "afternoon-tsh",
-        ),
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_alice",
-                "test_name": "T4",
-                "observed_at": "2023-04-01T14:00:00",
-                "value": "1.2",
-                "unit": "ng/dL",
-                "source_type": "csv",
-            },
-            "afternoon-t4",
-        ),
-    ]
-    morning_path = labs_dir / "2023-04-01-cbc-panel.md"
-    afternoon_path = labs_dir / "2023-04-01-thyroid-panel.md"
-    morning_path.write_text(render_lab_panel_note(morning_panel), encoding="utf-8")
-    afternoon_path.write_text(render_lab_panel_note(afternoon_panel), encoding="utf-8")
-
-    latest_rows = build_latest_lab_results_from_notes([morning_path, afternoon_path])
-
-    # Both panels share a calendar date but different draw times; each panel's
-    # internal table order is preserved, with the earlier-drawn panel first.
-    assert [row["test_name"] for row in latest_rows] == [
-        "White blood cell count",
-        "RBC",
-        "TSH",
-        "T4",
-    ]
-
-
 def test_write_lab_conflicts_report_writes_report_and_updates_index(tmp_path: Path) -> None:
     conn = sqlite3.connect(":memory:")
     conn.executescript(SCHEMA_SQL)
@@ -3081,117 +2592,6 @@ def _make_panel_labs(person_id: str = "dummy_alice") -> list[dict[str, Any]]:
     ]
 
 
-def test_write_lab_panel_note_creates_note_when_absent(tmp_path: Path) -> None:
-    note_path = tmp_path / "2023-04-01-panel.md"
-    write_lab_panel_note(note_path, _make_panel_labs())
-    assert note_path.exists()
-    content = note_path.read_text(encoding="utf-8")
-    assert "Hemoglobin A1c" in content
-    assert "## Notes" in content
-
-
-def test_write_lab_panel_note_preserves_user_notes_on_rewrite(tmp_path: Path) -> None:
-    note_path = tmp_path / "2023-04-01-panel.md"
-    # First write
-    write_lab_panel_note(note_path, _make_panel_labs())
-
-    # User adds a note
-    original = note_path.read_text(encoding="utf-8")
-    edited = original.replace("- Edit table values directly", "- MY CUSTOM NOTE")
-    note_path.write_text(edited, encoding="utf-8")
-
-    # Re-import with updated value
-    updated_labs = [
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_alice",
-                "test_name": "Hemoglobin A1c",
-                "observed_at": "2023-04-01",
-                "value": "5.9",
-                "unit": "%",
-                "source_type": "csv",
-            },
-            "test",
-        )
-    ]
-    write_lab_panel_note(note_path, updated_labs)
-
-    result = note_path.read_text(encoding="utf-8")
-    # Updated value is present in the Results table
-    assert "5.9" in result
-    # User note is preserved
-    assert "MY CUSTOM NOTE" in result
-
-
-def test_write_lab_panel_note_overwrites_when_no_notes_section(tmp_path: Path) -> None:
-    note_path = tmp_path / "2023-04-01-panel.md"
-    # Write a bare note with no ## Notes section
-    note_path.write_text(
-        "---\nperson_id: dummy_alice\n---\n\n# Lab Panel\n\n## Results\n\n", encoding="utf-8"
-    )
-
-    write_lab_panel_note(note_path, _make_panel_labs())
-
-    content = note_path.read_text(encoding="utf-8")
-    assert "Hemoglobin A1c" in content
-
-
-# ---------------------------------------------------------------------------
-# write_labs_index_note
-# ---------------------------------------------------------------------------
-
-
-def test_write_labs_index_note_creates_index_with_links(tmp_path: Path) -> None:
-    labs_dir = tmp_path / "Labs"
-    labs_dir.mkdir()
-    (labs_dir / "2023-01-10-panel-a.md").write_text(
-        "---\nprojection_role: source_evidence\n---\n\n# A", encoding="utf-8"
-    )
-    (labs_dir / "2023-03-05-panel-b.md").write_text("# B", encoding="utf-8")
-    (labs_dir / "_template.md").write_text("# template", encoding="utf-8")
-
-    index_path = write_labs_index_note(labs_dir, "dummy_alice", display_name="Dummy Alice")
-
-    content = index_path.read_text(encoding="utf-8")
-    assert index_path.name == "_index.md"
-    assert "[[2023-01-10-panel-a]]" in content
-    assert "[[2023-01-10-panel-a]] — source evidence" in content
-    assert "[[2023-03-05-panel-b]]" in content
-    # Template file must not appear
-    assert "_template" not in content
-    # Links back to person hub using display name
-    assert "[[dummy_alice|← Dummy Alice]]" in content
-    assert "# Labs — Dummy Alice" in content
-    # No lab-results report yet: the notice says so instead of a dangling link.
-    assert "No current lab results are recorded." in content
-    (tmp_path / "Reports").mkdir()
-    (tmp_path / "Reports" / "lab-results.md").write_text("# Lab Results\n", encoding="utf-8")
-    content = write_labs_index_note(labs_dir, "dummy_alice").read_text(encoding="utf-8")
-    assert "[[Records/dummy_alice/Reports/lab-results|Lab Results]]" in content
-
-
-def test_write_labs_index_note_regenerates_on_second_call(tmp_path: Path) -> None:
-    labs_dir = tmp_path / "Labs"
-    labs_dir.mkdir()
-    (labs_dir / "2023-01-10-panel-a.md").write_text("# A", encoding="utf-8")
-
-    write_labs_index_note(labs_dir, "dummy_alice")
-    # Add a second note, regenerate
-    (labs_dir / "2023-04-20-panel-b.md").write_text("# B", encoding="utf-8")
-    index_path = write_labs_index_note(labs_dir, "dummy_alice")
-
-    content = index_path.read_text(encoding="utf-8")
-    assert "[[2023-04-20-panel-b]]" in content
-
-
-def test_write_labs_index_note_empty_labs_dir(tmp_path: Path) -> None:
-    labs_dir = tmp_path / "Labs"
-    labs_dir.mkdir()
-    index_path = write_labs_index_note(labs_dir, "dummy_alice")
-    content = index_path.read_text(encoding="utf-8")
-    assert "_No lab notes yet._" in content
-
-
 def test_write_category_index_note_supports_non_lab_categories(tmp_path: Path) -> None:
     history_dir = tmp_path / "History"
     history_dir.mkdir()
@@ -3243,96 +2643,6 @@ def test_write_category_index_note_does_not_link_template_person_placeholder(
 # ---------------------------------------------------------------------------
 
 
-def _write_panel_note(
-    labs_dir: Path,
-    filename: str,
-    test_names: list[str],
-    date: str = "2023-04-20",
-) -> Path:
-    note_path = labs_dir / filename
-    # Use unit-free test names to avoid unit-mismatch validation errors in the helper.
-    rows = [
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_alice",
-                "test_name": t,
-                "observed_at": date,
-                "value": "1.0",
-                "unit": "",
-                "source_type": "csv",
-            },
-            "test",
-        )
-        for t in test_names
-    ]
-    write_lab_panel_note(note_path, rows)
-    return note_path
-
-
-def test_find_overlapping_panel_note_returns_existing_note(tmp_path: Path) -> None:
-    labs_dir = tmp_path / "Labs"
-    labs_dir.mkdir()
-    _write_panel_note(labs_dir, "2023-04-20-quest-panel.md", ["Hemoglobin A1c", "Glucose"])
-
-    result = find_overlapping_panel_note(labs_dir, "2023-04-20", frozenset(["Hemoglobin A1c"]))
-
-    assert result == labs_dir / "2023-04-20-quest-panel.md"
-
-
-def test_find_overlapping_panel_note_returns_none_when_absent(tmp_path: Path) -> None:
-    labs_dir = tmp_path / "Labs"
-    labs_dir.mkdir()
-
-    result = find_overlapping_panel_note(labs_dir, "2023-04-20", frozenset(["Hemoglobin A1c"]))
-
-    assert result is None
-
-
-def test_find_overlapping_panel_note_returns_none_for_empty_test_names(tmp_path: Path) -> None:
-    labs_dir = tmp_path / "Labs"
-    labs_dir.mkdir()
-    _write_panel_note(labs_dir, "2023-04-20-quest-panel.md", ["Hemoglobin A1c"])
-
-    result = find_overlapping_panel_note(labs_dir, "2023-04-20", frozenset())
-
-    assert result is None
-
-
-def test_find_overlapping_panel_note_requires_test_name_overlap(tmp_path: Path) -> None:
-    labs_dir = tmp_path / "Labs"
-    labs_dir.mkdir()
-    _write_panel_note(labs_dir, "2023-04-20-cbc-panel.md", ["Hemoglobin", "Platelet count"])
-
-    result = find_overlapping_panel_note(labs_dir, "2023-04-20", frozenset(["Glucose", "Sodium"]))
-
-    assert result is None
-
-
-def test_find_overlapping_panel_note_ignores_index_notes(tmp_path: Path) -> None:
-    labs_dir = tmp_path / "Labs"
-    labs_dir.mkdir()
-    (labs_dir / "_index.md").write_text("# index", encoding="utf-8")
-
-    result = find_overlapping_panel_note(labs_dir, "2023-04-20", frozenset(["Hemoglobin A1c"]))
-
-    assert result is None
-
-
-def test_find_overlapping_panel_note_skips_wrong_date(tmp_path: Path) -> None:
-    labs_dir = tmp_path / "Labs"
-    labs_dir.mkdir()
-    _write_panel_note(labs_dir, "2023-03-01-quest-panel.md", ["Hemoglobin A1c"])
-
-    result = find_overlapping_panel_note(labs_dir, "2023-04-20", frozenset(["Hemoglobin A1c"]))
-
-    assert result is None
-
-
-# ---------------------------------------------------------------------------
-# merge_lab_panel_rows
-# ---------------------------------------------------------------------------
-
-
 def _make_row(test_name: str, value: float, date: str = "2023-04-20") -> dict[str, Any]:
     return lab_payload_from_mapping(
         {
@@ -3345,748 +2655,6 @@ def _make_row(test_name: str, value: float, date: str = "2023-04-20") -> dict[st
         },
         "test",
     )
-
-
-def test_merge_lab_panel_rows_combines_non_overlapping_rows() -> None:
-    existing = [_make_row("Hemoglobin A1c", 5.5)]
-    new = [_make_row("Glucose", 96.0)]
-
-    result = merge_lab_panel_rows(existing, new)
-
-    assert len(result) == 2
-    names = [r["test_name"] for r in result]
-    assert "Hemoglobin A1c" in names
-    assert "Glucose" in names
-
-
-def test_merge_lab_panel_rows_deduplicates_exact_duplicates() -> None:
-    row = _make_row("Hemoglobin A1c", 5.5)
-    result = merge_lab_panel_rows([row], [row])
-
-    assert len(result) == 1
-
-
-def test_merge_lab_panel_rows_prefers_more_complete_duplicate() -> None:
-    existing = [
-        {
-            **_make_row("Triglycerides", 123.0),
-            "loinc_code": "",
-        }
-    ]
-    new = [
-        {
-            **_make_row("Triglycerides", 123.0),
-            "loinc_code": "108346-8",
-        }
-    ]
-
-    result = merge_lab_panel_rows(existing, new)
-
-    assert len(result) == 1
-    assert result[0]["loinc_code"] == "108346-8"
-
-
-def test_merge_lab_panel_rows_prefers_source_provided_on_completeness_tie() -> None:
-    """Regression: found while triaging the orphan lab-note
-    backlog. A note-loaded existing row and an incoming source_provided row
-    can tie on completeness (both have loinc_code/unit, same value) despite
-    reporting different LOINC codes for the same fact -- e.g. an old PDF's
-    inferred code vs a later C-CDA's own authoritative code. On a tie, the
-    source_provided row must win; note-loaded existing rows never carry
-    loinc_code_origin at all, so this only ever prefers a newly-arriving,
-    explicitly authoritative row over an old row of unknown provenance.
-    """
-    existing = [
-        {
-            **_make_row("Sodium", 142.0),
-            "loinc_code": "111263-0",
-            "unit": "mmol/L",
-        }
-    ]
-    new = [
-        {
-            **_make_row("Sodium", 142.0),
-            "loinc_code": "2951-2",
-            "unit": "mmol/L",
-            "loinc_code_origin": "source_provided",
-        }
-    ]
-
-    result = merge_lab_panel_rows(existing, new)
-
-    assert len(result) == 1
-    assert result[0]["loinc_code"] == "2951-2"
-
-
-def test_merge_lab_panel_rows_tie_break_does_not_override_completeness() -> None:
-    """The source_provided tie-break only applies to exact completeness ties
-    -- it must not let a less-complete source_provided row beat a more
-    complete existing row."""
-    existing = [
-        {
-            **_make_row("Sodium", 142.0),
-            "loinc_code": "111263-0",
-            "unit": "mmol/L",
-            "reference_range_low": 134.0,
-            "reference_range_high": 144.0,
-        }
-    ]
-    new = [
-        {
-            **_make_row("Sodium", 142.0),
-            "loinc_code": "2951-2",
-            "unit": "mmol/L",
-            "loinc_code_origin": "source_provided",
-        }
-    ]
-
-    result = merge_lab_panel_rows(existing, new)
-
-    assert len(result) == 1
-    assert result[0]["loinc_code"] == "111263-0"
-
-
-def test_merge_lab_panel_rows_preserves_conflicting_values() -> None:
-    row_a = _make_row("Hemoglobin A1c", 5.5)
-    row_b = _make_row("Hemoglobin A1c", 5.9)
-
-    result = merge_lab_panel_rows([row_a], [row_b])
-
-    assert len(result) == 2
-    values = {r["value"] for r in result}
-    assert values == {5.5, 5.9}
-
-
-def test_merge_lab_panel_rows_preserves_existing_order() -> None:
-    existing = [_make_row("Hemoglobin A1c", 5.5), _make_row("Glucose", 96.0)]
-    new = [_make_row("TSH", 2.1), _make_row("Glucose", 96.0)]
-
-    result = merge_lab_panel_rows(existing, new)
-
-    assert len(result) == 3
-    assert result[0]["test_name"] == "Hemoglobin A1c"
-    assert result[1]["test_name"] == "Glucose"
-    assert result[2]["test_name"] == "TSH"
-
-
-def test_merge_lab_panel_rows_drops_date_only_duplicate_of_timestamped_row() -> None:
-    date_only = _make_row("AST", 20.0, date="2019-08-24")
-    timestamped = {
-        **_make_row("AST", 20.0, date="2019-08-24T04:33:00"),
-        "unit": "U/L",
-        "loinc_code": "1920-8",
-    }
-
-    result = merge_lab_panel_rows([date_only], [timestamped])
-
-    assert len(result) == 1
-    assert result[0]["observed_at"] == "2019-08-24T04:33:00"
-    assert result[0]["unit"] == "U/L"
-
-
-def test_merge_lab_panel_rows_keeps_distinct_full_timestamp_rows_same_day() -> None:
-    morning = _make_row("Glucose", 95.0, date="2023-04-20T08:00:00")
-    afternoon = _make_row("Glucose", 95.0, date="2023-04-20T16:00:00")
-
-    result = merge_lab_panel_rows([morning], [afternoon])
-
-    assert len(result) == 2
-
-
-def test_persist_lab_rows_replaces_source_less_overlap_on_retained_reprocess(
-    tmp_path: Path,
-) -> None:
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-
-    vault_root = tmp_path / "vault"
-    labs_dir = vault_root / "Records" / "dummy_alice" / "Labs"
-    labs_dir.mkdir(parents=True)
-    archive_note_path = labs_dir / "2021-10-09-archive-panel.md"
-    write_lab_panel_note(
-        archive_note_path,
-        [
-            lab_payload_from_mapping(
-                {
-                    "person_id": "dummy_alice",
-                    "test_name": "C-Reactive Protein, Cardiac - LC",
-                    "loinc_code": "30522-7",
-                    "value": "7.09",
-                    "unit": "mg/L",
-                    "reference_range_low": "0.0",
-                    "reference_range_high": "3.0",
-                    "observed_at": "2021-10-10",
-                    "source_type": "source_import",
-                },
-                "archive",
-            )
-        ],
-        source_file_name="HealthSummary.zip#DOC0011.XML",
-        source_path=(
-            "data/processed/dummy_alice/HealthSummary/"
-            "HealthSummary.zip#IHE_XDM/Dummy Alice/DOC0011.XML"
-        ),
-    )
-    note_path = labs_dir / "2021-10-09-mychart-test-details-12-panel.md"
-    note_path.write_text(
-        """---
-person_id: dummy_alice
-record_type: lab_panel
-observed_at: '2021-10-09'
-source_type: pdf:mychart
-source_file_name: MyChart - Test Details 12.pdf
----
-
-# Lab Panel — 2021-10-09
-
-## Results
-
-| test_name | loinc_code | value | unit | reference_range_low | reference_range_high | observed_at |
-| --- | --- | --- | --- | --- | --- | --- |
-| C-Reactive Protein, Cardiac - LC | 105126-7 | Low <1.00 | mg/L | 0.0 | 3.0 | 2021-10-09 |
-""",
-        encoding="utf-8",
-    )
-    replace_lab_results_for_source_path(
-        conn,
-        "Records/dummy_alice/Labs/2021-10-09-mychart-test-details-12-panel.md",
-        load_labs_from_note(note_path),
-    )
-
-    source_file = tmp_path / "2021-10-09-HIGH SENSITIVITY CRP.pdf"
-    source_file.write_text("stub", encoding="utf-8")
-    rows = [
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_alice",
-                "test_name": "C-Reactive Protein, Cardiac - LC",
-                "loinc_code": "30522-7",
-                "value": "7.09",
-                "value_text": "7.09",
-                "unit": "mg/L",
-                "reference_range_low": "0.0",
-                "reference_range_high": "3.0",
-                "observed_at": "2021-10-09",
-                "source_type": "pdf:mychart",
-            },
-            "test",
-        )
-    ]
-
-    import_labs.persist_lab_rows(
-        conn=conn,
-        vault_root=vault_root,
-        person_id="dummy_alice",
-        source_file=source_file,
-        processed_source_path="data/processed/dummy_alice/Labs/2021-10-09-HIGH SENSITIVITY CRP.pdf",
-        checksum="abc123",
-        source_type="pdf:mychart",
-        rows=rows,
-        retained_source=True,
-        source_file_name="HIGH SENSITIVITY CRP.pdf",
-        refresh_reports=False,
-    )
-
-    content = note_path.read_text(encoding="utf-8")
-    assert "Low <1.00" not in content
-    assert (
-        "source_path: data/processed/dummy_alice/Labs/2021-10-09-HIGH SENSITIVITY CRP.pdf"
-        in content
-    )
-    assert (
-        "| C-Reactive Protein, Cardiac | 30522-7 | 7.09 | mg/L | 0.0 | 3.0 | 2021-10-09 |"
-        in content
-    )
-    archive_content = archive_note_path.read_text(encoding="utf-8")
-    assert (
-        "| C-Reactive Protein, Cardiac | 30522-7 | 7.09 | mg/L | 0.0 | 3.0 | 2021-10-10 |"
-        in archive_content
-    )
-    migrated_rows = conn.execute(
-        "SELECT COUNT(*) FROM lab_results WHERE source_path = ?",
-        ("Records/dummy_alice/Labs/2021-10-09-mychart-test-details-12-panel.md",),
-    ).fetchone()
-    assert migrated_rows == (0,)
-
-
-def test_persist_lab_rows_does_not_claim_source_less_note_with_foreign_rows(
-    tmp_path: Path,
-) -> None:
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-
-    vault_root = tmp_path / "vault"
-    labs_dir = vault_root / "Records" / "dummy_alice" / "Labs"
-    labs_dir.mkdir(parents=True)
-    note_path = labs_dir / "2021-10-09-mychart-test-details-12-panel.md"
-    note_path.write_text(
-        """---
-person_id: dummy_alice
-record_type: lab_panel
-observed_at: '2021-10-09'
-source_type: pdf:mychart
-source_file_name: MyChart - Test Details 12.pdf
----
-
-# Lab Panel — 2021-10-09
-
-## Results
-
-| test_name | loinc_code | value | unit | reference_range_low | reference_range_high | observed_at |
-| --- | --- | --- | --- | --- | --- | --- |
-| C-Reactive Protein, Cardiac - LC | 105126-7 | Low <1.00 | mg/L | 0.0 | 3.0 | 2021-10-09 |
-| Hemoglobin A1c | 4548-4 | 5.4 | % | 4.0 | 5.6 | 2021-10-09 |
-""",
-        encoding="utf-8",
-    )
-    replace_lab_results_for_source_path(
-        conn,
-        "Records/dummy_alice/Labs/2021-10-09-mychart-test-details-12-panel.md",
-        load_labs_from_note(note_path),
-    )
-
-    source_file = tmp_path / "2021-10-09-HIGH SENSITIVITY CRP.pdf"
-    source_file.write_text("stub", encoding="utf-8")
-    rows = [
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_alice",
-                "test_name": "C-Reactive Protein, Cardiac - LC",
-                "loinc_code": "30522-7",
-                "value": "7.09",
-                "value_text": "7.09",
-                "unit": "mg/L",
-                "reference_range_low": "0.0",
-                "reference_range_high": "3.0",
-                "observed_at": "2021-10-09",
-                "source_type": "pdf:mychart",
-            },
-            "test",
-        )
-    ]
-
-    import_labs.persist_lab_rows(
-        conn=conn,
-        vault_root=vault_root,
-        person_id="dummy_alice",
-        source_file=source_file,
-        processed_source_path="data/processed/dummy_alice/Labs/2021-10-09-HIGH SENSITIVITY CRP.pdf",
-        checksum="abc123",
-        source_type="pdf:mychart",
-        rows=rows,
-        retained_source=True,
-        source_file_name="HIGH SENSITIVITY CRP.pdf",
-        refresh_reports=False,
-    )
-
-    # The source-less note keeps its unrelated row and stays source-less:
-    # the new source didn't produce that row, so it must not be reattributed.
-    content = note_path.read_text(encoding="utf-8")
-    assert "source_path:" not in content
-    assert "Hemoglobin A1c" in content
-    assert "Low <1.00" in content
-
-    # The retained-source row lands in its own, separately-attributed note.
-    new_note_path = labs_dir / "2021-10-09-high-sensitivity-crp-panel.md"
-    assert new_note_path.exists()
-    new_content = new_note_path.read_text(encoding="utf-8")
-    assert (
-        "source_path: data/processed/dummy_alice/Labs/2021-10-09-HIGH SENSITIVITY CRP.pdf"
-        in new_content
-    )
-    assert (
-        "| C-Reactive Protein, Cardiac | 30522-7 | 7.09 | mg/L | 0.0 | 3.0 | 2021-10-09 |"
-        in new_content
-    )
-
-    # The old note's lab_results rows were not deleted or re-attributed.
-    old_rows = conn.execute(
-        "SELECT COUNT(*) FROM lab_results WHERE source_path = ?",
-        ("Records/dummy_alice/Labs/2021-10-09-mychart-test-details-12-panel.md",),
-    ).fetchone()
-    assert old_rows == (2,)
-
-
-@pytest.mark.parametrize("reverse_order", [False, True])
-def test_persist_lab_rows_keeps_overlapping_retained_sources_in_separate_evidence_notes(
-    tmp_path: Path,
-    reverse_order: bool,
-) -> None:
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-    vault_root = tmp_path / "vault"
-    rows_by_source = (
-        (
-            tmp_path / "2023-04-20-source-a.pdf",
-            "data/processed/dummy_alice/Labs/2023-04-20-source-a.pdf",
-            "Source A.pdf",
-            "5.4",
-        ),
-        (
-            tmp_path / "2023-04-20-source-b.pdf",
-            "data/processed/dummy_alice/Labs/2023-04-20-source-b.pdf",
-            "Source B.pdf",
-            "5.4",
-        ),
-    )
-
-    ordered_sources = tuple(reversed(rows_by_source)) if reverse_order else rows_by_source
-    for source_file, source_path, source_name, value in ordered_sources:
-        source_file.write_text("synthetic", encoding="utf-8")
-        rows = [
-            lab_payload_from_mapping(
-                {
-                    "person_id": "dummy_alice",
-                    "test_name": "Synthetic Analyte",
-                    "loinc_code": "1234-5",
-                    "value": value,
-                    "unit": "%",
-                    "reference_range_low": "4.0",
-                    "reference_range_high": "5.6",
-                    "observed_at": "2023-04-20",
-                    "source_type": "pdf:synthetic",
-                },
-                source_name,
-            )
-        ]
-        import_labs.persist_lab_rows(
-            conn=conn,
-            vault_root=vault_root,
-            person_id="dummy_alice",
-            source_file=source_file,
-            processed_source_path=source_path,
-            checksum=f"checksum-{source_file.stem}",
-            source_type="pdf:synthetic",
-            rows=rows,
-            retained_source=True,
-            source_file_name=source_name,
-            refresh_reports=False,
-        )
-
-    labs_dir = vault_root / "Records" / "dummy_alice" / "Labs"
-    source_notes = sorted(path for path in labs_dir.glob("*-panel.md"))
-    assert [path.name for path in source_notes] == [
-        "2023-04-20-source-a-panel.md",
-        "2023-04-20-source-b-panel.md",
-    ]
-    for note_path, (_, source_path, _, _) in zip(source_notes, rows_by_source, strict=True):
-        front_matter = parse_front_matter(note_path.read_text(encoding="utf-8"))
-        assert front_matter["source_path"] == source_path
-        assert front_matter["projection_role"] == "source_evidence"
-        assert len(load_labs_from_note(note_path)) == 1
-
-
-def test_persist_lab_rows_splits_multi_date_batch_into_per_date_notes(tmp_path: Path) -> None:
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-
-    vault_root = tmp_path / "vault"
-    labs_dir = vault_root / "Records" / "dummy_bob" / "Labs"
-
-    source_file = tmp_path / "comprehensive-report.xml"
-    source_file.write_text("stub", encoding="utf-8")
-    processed_source_path = "data/processed/dummy_bob/HealthSummary/archive.zip#DOC0001.XML"
-    rows = [
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_bob",
-                "test_name": "Glucose",
-                "value": "95",
-                "value_text": "95",
-                "unit": "mg/dL",
-                "observed_at": "2020-01-01",
-                "source_type": "xml",
-            },
-            "test",
-        ),
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_bob",
-                "test_name": "Sodium",
-                "value": "140",
-                "value_text": "140",
-                "unit": "mmol/L",
-                "observed_at": "2020-06-15",
-                "source_type": "xml",
-            },
-            "test",
-        ),
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_bob",
-                "test_name": "Hemoglobin A1c",
-                "value": "5.6",
-                "value_text": "5.6",
-                "unit": "%",
-                "observed_at": "2021-02-20",
-                "source_type": "xml",
-            },
-            "test",
-        ),
-    ]
-
-    note_paths = import_labs.persist_lab_rows(
-        conn=conn,
-        vault_root=vault_root,
-        person_id="dummy_bob",
-        source_file=source_file,
-        processed_source_path=processed_source_path,
-        checksum="abc123",
-        source_type="xml",
-        rows=rows,
-        retained_source=True,
-        source_file_name="archive.zip#DOC0001.XML",
-        refresh_reports=False,
-    )
-
-    assert {p.name for p in note_paths} == {
-        "2020-01-01-comprehensive-report-panel.md",
-        "2020-06-15-comprehensive-report-panel.md",
-        "2021-02-20-comprehensive-report-panel.md",
-    }
-
-    for note_name, expected_date, expected_test in [
-        ("2020-01-01-comprehensive-report-panel.md", "2020-01-01", "Glucose"),
-        ("2020-06-15-comprehensive-report-panel.md", "2020-06-15", "Sodium"),
-        ("2021-02-20-comprehensive-report-panel.md", "2021-02-20", "Hemoglobin A1c"),
-    ]:
-        note_path = labs_dir / note_name
-        note_rows = load_labs_from_note(note_path)
-        assert [r["observed_at"] for r in note_rows] == [expected_date]
-        assert note_rows[0]["test_name"] == expected_test
-        front_matter = yaml.safe_load(note_path.read_text(encoding="utf-8").split("---")[1])
-        assert front_matter["source_path"] == processed_source_path
-
-    db_rows = conn.execute(
-        "SELECT COUNT(*) FROM lab_results WHERE source_path = ?",
-        (processed_source_path,),
-    ).fetchone()
-    assert db_rows == (3,)
-
-
-def test_persist_lab_rows_self_heals_existing_multi_date_catch_all_note(
-    tmp_path: Path,
-) -> None:
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-
-    vault_root = tmp_path / "vault"
-    labs_dir = vault_root / "Records" / "dummy_bob" / "Labs"
-    labs_dir.mkdir(parents=True)
-
-    processed_source_path = "data/processed/dummy_bob/HealthSummary/archive.zip#DOC0001.XML"
-    catch_all_note_path = labs_dir / "2020-01-01-comprehensive-report-panel.md"
-    write_lab_panel_note(
-        catch_all_note_path,
-        [
-            lab_payload_from_mapping(
-                {
-                    "person_id": "dummy_bob",
-                    "test_name": "Glucose",
-                    "value": "95",
-                    "value_text": "95",
-                    "unit": "mg/dL",
-                    "observed_at": "2020-01-01",
-                    "source_type": "xml",
-                },
-                "test",
-            ),
-            lab_payload_from_mapping(
-                {
-                    "person_id": "dummy_bob",
-                    "test_name": "Sodium",
-                    "value": "140",
-                    "value_text": "140",
-                    "unit": "mmol/L",
-                    "observed_at": "2020-06-15",
-                    "source_type": "xml",
-                },
-                "test",
-            ),
-        ],
-        source_file_name="archive.zip#DOC0001.XML",
-        source_path=processed_source_path,
-    )
-    replace_lab_results_for_source_path(
-        conn, processed_source_path, load_labs_from_note(catch_all_note_path)
-    )
-
-    # Reprocessing the same retained source with the fixed grouping should
-    # leave the 2020-01-01 note containing only its own date's row and move
-    # the 2020-06-15 row into its own per-date note.
-    source_file = tmp_path / "comprehensive-report.xml"
-    source_file.write_text("stub", encoding="utf-8")
-    rows = [
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_bob",
-                "test_name": "Glucose",
-                "value": "95",
-                "value_text": "95",
-                "unit": "mg/dL",
-                "observed_at": "2020-01-01",
-                "source_type": "xml",
-            },
-            "test",
-        ),
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_bob",
-                "test_name": "Sodium",
-                "value": "140",
-                "value_text": "140",
-                "unit": "mmol/L",
-                "observed_at": "2020-06-15",
-                "source_type": "xml",
-            },
-            "test",
-        ),
-    ]
-
-    note_paths = import_labs.persist_lab_rows(
-        conn=conn,
-        vault_root=vault_root,
-        person_id="dummy_bob",
-        source_file=source_file,
-        processed_source_path=processed_source_path,
-        checksum="abc123",
-        source_type="xml",
-        rows=rows,
-        retained_source=True,
-        source_file_name="archive.zip#DOC0001.XML",
-        refresh_reports=False,
-    )
-
-    assert len(note_paths) == 2
-
-    catch_all_rows = load_labs_from_note(catch_all_note_path)
-    assert [r["observed_at"] for r in catch_all_rows] == ["2020-01-01"]
-    assert catch_all_rows[0]["test_name"] == "Glucose"
-
-    split_note_path = labs_dir / "2020-06-15-comprehensive-report-panel.md"
-    assert split_note_path.exists()
-    split_rows = load_labs_from_note(split_note_path)
-    assert [r["observed_at"] for r in split_rows] == ["2020-06-15"]
-    assert split_rows[0]["test_name"] == "Sodium"
-
-
-def test_persist_lab_rows_migrates_source_less_multi_date_note_per_date_group(
-    tmp_path: Path,
-) -> None:
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-
-    vault_root = tmp_path / "vault"
-    labs_dir = vault_root / "Records" / "dummy_bob" / "Labs"
-    labs_dir.mkdir(parents=True)
-
-    old_note_path = labs_dir / "2020-01-01-archive-panel.md"
-    write_lab_panel_note(
-        old_note_path,
-        [
-            lab_payload_from_mapping(
-                {
-                    "person_id": "dummy_bob",
-                    "test_name": "Glucose",
-                    "value": "95",
-                    "value_text": "95",
-                    "unit": "mg/dL",
-                    "observed_at": "2020-01-01",
-                    "source_type": "xml",
-                },
-                "test",
-            ),
-            lab_payload_from_mapping(
-                {
-                    "person_id": "dummy_bob",
-                    "test_name": "Sodium",
-                    "value": "140",
-                    "value_text": "140",
-                    "unit": "mmol/L",
-                    "observed_at": "2020-06-15",
-                    "source_type": "xml",
-                },
-                "test",
-            ),
-        ],
-        source_file_name="archive.zip#DOC0001.XML",
-        # No source_path: this note is source-less, as legacy catch-all notes are.
-    )
-    old_note_source_path = str(old_note_path.relative_to(vault_root))
-    replace_lab_results_for_source_path(
-        conn, old_note_source_path, load_labs_from_note(old_note_path)
-    )
-
-    source_file = tmp_path / "archive-export.xml"
-    source_file.write_text("stub", encoding="utf-8")
-    processed_source_path = "data/processed/dummy_bob/HealthSummary/archive.zip#DOC0001.XML"
-    rows = [
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_bob",
-                "test_name": "Glucose",
-                "value": "95",
-                "value_text": "95",
-                "unit": "mg/dL",
-                "observed_at": "2020-01-01",
-                "source_type": "xml",
-            },
-            "test",
-        ),
-        lab_payload_from_mapping(
-            {
-                "person_id": "dummy_bob",
-                "test_name": "Sodium",
-                "value": "140",
-                "value_text": "140",
-                "unit": "mmol/L",
-                "observed_at": "2020-06-15",
-                "source_type": "xml",
-            },
-            "test",
-        ),
-    ]
-
-    note_paths = import_labs.persist_lab_rows(
-        conn=conn,
-        vault_root=vault_root,
-        person_id="dummy_bob",
-        source_file=source_file,
-        processed_source_path=processed_source_path,
-        checksum="abc123",
-        source_type="xml",
-        rows=rows,
-        retained_source=True,
-        source_file_name="archive.zip#DOC0001.XML",
-        refresh_reports=False,
-    )
-
-    assert len(note_paths) == 2
-
-    old_note_rows = load_labs_from_note(old_note_path)
-    assert [r["observed_at"] for r in old_note_rows] == ["2020-01-01"]
-    old_front_matter = yaml.safe_load(old_note_path.read_text(encoding="utf-8").split("---")[1])
-    assert old_front_matter["source_path"] == processed_source_path
-
-    new_note_path = labs_dir / "2020-06-15-archive-export-panel.md"
-    assert new_note_path.exists()
-    new_note_rows = load_labs_from_note(new_note_path)
-    assert [r["observed_at"] for r in new_note_rows] == ["2020-06-15"]
-    new_front_matter = yaml.safe_load(new_note_path.read_text(encoding="utf-8").split("---")[1])
-    assert new_front_matter["source_path"] == processed_source_path
-
-    # The old source-less note's rows were re-attributed to processed_source_path,
-    # not left orphaned under its own note path.
-    old_path_rows = conn.execute(
-        "SELECT COUNT(*) FROM lab_results WHERE source_path = ?",
-        (old_note_source_path,),
-    ).fetchone()
-    assert old_path_rows == (0,)
-    new_path_rows = conn.execute(
-        "SELECT COUNT(*) FROM lab_results WHERE source_path = ?",
-        (processed_source_path,),
-    ).fetchone()
-    assert new_path_rows == (2,)
 
 
 def test_source_provided_code_beats_inferred_direct_restatement() -> None:
@@ -4267,7 +2835,6 @@ def test_reprocess_retained_pdf_reports_zero_when_facts_already_recorded(
         conn=conn,
         vault_root=vault_root,
         person_id="dummy_alice",
-        source_file=tmp_path / "bundle.zip",
         processed_source_path="data/processed/dummy_alice/HealthSummary/bundle.zip#DOC0001.XML",
         checksum="archive-checksum",
         source_type="zip_xml",
@@ -4335,193 +2902,6 @@ def test_reprocess_retained_pdf_reports_zero_when_facts_already_recorded(
     assert rows[0][0] == "data/processed/dummy_alice/HealthSummary/bundle.zip#DOC0001.XML"
 
 
-def test_retained_source_reprocess_replaces_source_specific_note_rows(tmp_path: Path) -> None:
-    vault_root = tmp_path / "vault"
-    source_file = (
-        tmp_path / "data" / "processed" / "dummy_alice" / "Labs" / "2023-06-24-A1C PANEL.pdf"
-    )
-    source_file.parent.mkdir(parents=True)
-    source_file.write_text("stub", encoding="utf-8")
-    processed_source_path = "data/processed/dummy_alice/Labs/2023-06-24-A1C PANEL.pdf"
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-
-    stale_row = lab_payload_from_mapping(
-        {
-            "person_id": "dummy_alice",
-            "test_name": "Hemoglobin A1c",
-            "observed_at": "2023-06-24",
-            "value": "120",
-            "unit": "%",
-            "source_type": "pdf:mychart",
-        },
-        "stale",
-    )
-    corrected_row = lab_payload_from_mapping(
-        {
-            "person_id": "dummy_alice",
-            "test_name": "Hemoglobin A1c",
-            "observed_at": "2023-06-24",
-            "value": "5.8",
-            "unit": "%",
-            "source_type": "pdf:mychart",
-        },
-        "corrected",
-    )
-
-    import_labs.persist_lab_rows(
-        conn=conn,
-        vault_root=vault_root,
-        person_id="dummy_alice",
-        source_file=source_file,
-        processed_source_path=processed_source_path,
-        checksum="old",
-        source_type="pdf",
-        rows=[stale_row],
-        retained_source=True,
-        refresh_reports=False,
-    )
-    overlapping_note = (
-        vault_root / "Records" / "dummy_alice" / "Labs" / "2023-06-24-aardvark-panel.md"
-    )
-    write_lab_panel_note(
-        overlapping_note,
-        [stale_row],
-        source_file_name="Other.pdf",
-        source_path=processed_source_path,
-    )
-    import_labs.persist_lab_rows(
-        conn=conn,
-        vault_root=vault_root,
-        person_id="dummy_alice",
-        source_file=source_file,
-        processed_source_path=processed_source_path,
-        checksum="new",
-        source_type="pdf",
-        rows=[corrected_row],
-        retained_source=True,
-        refresh_reports=False,
-    )
-
-    note_path = vault_root / "Records" / "dummy_alice" / "Labs" / "2023-06-24-a1c-panel.md"
-    note_rows = load_labs_from_note(note_path)
-    assert [(row["test_name"], row["value"]) for row in note_rows] == [("Hemoglobin A1c", 5.8)]
-    assert load_labs_from_note(overlapping_note)[0]["value"] == 120.0
-
-
-def test_retained_source_reprocess_keeps_other_source_in_its_own_evidence_note(
-    tmp_path: Path,
-) -> None:
-    # ADR-038: even an initial (non-reprocess) import writes a source-scoped
-    # evidence note. Reprocessing another source cannot absorb or discard it.
-    vault_root = tmp_path / "vault"
-    source_file = (
-        tmp_path / "data" / "processed" / "dummy_alice" / "Labs" / "2023-06-24-A1C PANEL.pdf"
-    )
-    source_file.parent.mkdir(parents=True)
-    source_file.write_text("stub", encoding="utf-8")
-    processed_source_path = "data/processed/dummy_alice/Labs/2023-06-24-A1C PANEL.pdf"
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-
-    stale_row = lab_payload_from_mapping(
-        {
-            "person_id": "dummy_alice",
-            "test_name": "Hemoglobin A1c",
-            "observed_at": "2023-06-24",
-            "value": "120",
-            "unit": "%",
-            "source_type": "pdf:mychart",
-        },
-        "stale",
-    )
-    import_labs.persist_lab_rows(
-        conn=conn,
-        vault_root=vault_root,
-        person_id="dummy_alice",
-        source_file=source_file,
-        processed_source_path=processed_source_path,
-        checksum="old",
-        source_type="pdf",
-        rows=[stale_row],
-        retained_source=True,
-        refresh_reports=False,
-    )
-
-    # A later non-retained import overlaps on "Hemoglobin A1c" and also
-    # contributes an unrelated "TSH" row. Both remain under their own source.
-    overlap_row = lab_payload_from_mapping(
-        {
-            "person_id": "dummy_alice",
-            "test_name": "Hemoglobin A1c",
-            "observed_at": "2023-06-24",
-            "value": "120",
-            "unit": "%",
-            "source_type": "csv",
-        },
-        "merged",
-    )
-    other_test_row = lab_payload_from_mapping(
-        {
-            "person_id": "dummy_alice",
-            "test_name": "TSH",
-            "observed_at": "2023-06-24",
-            "value": "2.1",
-            "unit": "uIU/mL",
-            "source_type": "csv",
-        },
-        "merged",
-    )
-    other_source_file = tmp_path / "data" / "processed" / "dummy_alice" / "Labs" / "bundle.csv"
-    other_source_file.parent.mkdir(parents=True, exist_ok=True)
-    other_source_file.write_text("stub", encoding="utf-8")
-    import_labs.persist_lab_rows(
-        conn=conn,
-        vault_root=vault_root,
-        person_id="dummy_alice",
-        source_file=other_source_file,
-        processed_source_path="data/processed/dummy_alice/Labs/bundle.csv",
-        checksum="other",
-        source_type="csv",
-        rows=[overlap_row, other_test_row],
-        refresh_reports=False,
-    )
-
-    corrected_row = lab_payload_from_mapping(
-        {
-            "person_id": "dummy_alice",
-            "test_name": "Hemoglobin A1c",
-            "observed_at": "2023-06-24",
-            "value": "5.8",
-            "unit": "%",
-            "source_type": "pdf:mychart",
-        },
-        "corrected",
-    )
-    import_labs.persist_lab_rows(
-        conn=conn,
-        vault_root=vault_root,
-        person_id="dummy_alice",
-        source_file=source_file,
-        processed_source_path=processed_source_path,
-        checksum="new",
-        source_type="pdf",
-        rows=[corrected_row],
-        retained_source=True,
-        refresh_reports=False,
-    )
-
-    note_path = vault_root / "Records" / "dummy_alice" / "Labs" / "2023-06-24-a1c-panel.md"
-    note_rows = load_labs_from_note(note_path)
-    by_test = {row["test_name"]: row["value"] for row in note_rows}
-    assert by_test == {"Hemoglobin A1c": 5.8}
-    other_note = vault_root / "Records" / "dummy_alice" / "Labs" / "2023-06-24-bundle-panel.md"
-    assert {row["test_name"]: row["value"] for row in load_labs_from_note(other_note)} == {
-        "Hemoglobin A1c": 120.0,
-        "TSH": 2.1,
-    }
-
-
 def test_persist_lab_rows_surfaces_dedup_stats_when_facts_already_recorded(
     tmp_path: Path,
 ) -> None:
@@ -4560,7 +2940,6 @@ def test_persist_lab_rows_surfaces_dedup_stats_when_facts_already_recorded(
         conn=conn,
         vault_root=vault_root,
         person_id="dummy_alice",
-        source_file=tmp_path / "bundle.zip",
         processed_source_path=archive_source,
         checksum="archive-checksum",
         source_type="zip_xml",
@@ -4592,7 +2971,6 @@ def test_persist_lab_rows_surfaces_dedup_stats_when_facts_already_recorded(
         conn=conn,
         vault_root=vault_root,
         person_id="dummy_alice",
-        source_file=pdf_source_file,
         processed_source_path=pdf_source_path,
         checksum="pdf-checksum",
         source_type="pdf",
@@ -4610,16 +2988,6 @@ def test_persist_lab_rows_surfaces_dedup_stats_when_facts_already_recorded(
         "AND test_name = 'Hematocrit'"
     ).fetchall()
     assert [row[0] for row in db_rows] == [archive_source]
-
-    # Same test_name + date makes this an overlapping panel note, so the PDF's
-    # rows merge into the archive's existing note rather than starting a new
-    # one -- the merged note still renders the value even though it has zero
-    # backing lab_results rows under the PDF's own source_path. That gap is
-    # made discoverable via dedup_stats and the ingestion_log/audit_events
-    # message rather than silent.
-    note_path = vault_root / "Records" / "dummy_alice" / "Labs" / "2023-06-24-bundle-panel.md"
-    note_rows = load_labs_from_note(note_path)
-    assert [(row["test_name"], row["value"]) for row in note_rows] == [("Hematocrit", 40.0)]
 
     ingestion_message = conn.execute(
         "SELECT message FROM ingestion_log WHERE source_path = ? ORDER BY imported_at DESC LIMIT 1",
@@ -4708,22 +3076,11 @@ def test_import_labs_moves_accepted_csv_to_processed_storage(
     assert import_labs.main() == 0
 
     processed_path = data_dir / "processed" / "dummy_alice" / "Labs" / "2023-04-20-quest-report.csv"
-    note_path = (
-        tmp_path
-        / "famed-vault"
-        / "Records"
-        / "dummy_alice"
-        / "Labs"
-        / "2023-04-20-quest-report-panel.md"
-    )
+    labs_note_dir = tmp_path / "famed-vault" / "Records" / "dummy_alice" / "Labs"
     assert not csv_path.exists()
     assert processed_path.exists()
 
-    note_content = note_path.read_text(encoding="utf-8")
-    assert (
-        "source_path: data/processed/dummy_alice/Labs/2023-04-20-quest-report.csv" in note_content
-    )
-    assert "- Source path:" not in note_content
+    assert not labs_note_dir.exists()
 
     with sqlite3.connect(db_path) as conn:
         log_row = conn.execute("SELECT source_path, status FROM ingestion_log").fetchone()
@@ -4820,11 +3177,11 @@ def test_import_labs_refreshes_lab_conflict_report_for_conflicting_sources(
     assert "| 2023-04-20 | Hemoglobin A1c | 6.1 | % |" in report_content
 
 
-def test_import_labs_keeps_overlapping_panels_as_source_evidence_notes(
+def test_import_labs_keeps_overlapping_panels_as_separate_sources(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
-    """Overlapping source panels stay separate while the current view deduplicates."""
+    """Overlapping source panels keep their own provenance; the report deduplicates."""
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     db_path = data_dir / "famed.db"
@@ -4854,28 +3211,27 @@ def test_import_labs_keeps_overlapping_panels_as_source_evidence_notes(
     monkeypatch.setattr(sys, "argv", ["import_labs"])
     assert import_labs.main() == 0
 
-    labs_dir = tmp_path / "famed-vault" / "Records" / "dummy_alice" / "Labs"
-    panel_notes = sorted(labs_dir.glob("2023-04-20-*-panel.md"))
-    assert [path.name for path in panel_notes] == [
-        "2023-04-20-panel-a-panel.md",
-        "2023-04-20-panel-b-panel.md",
-    ]
-    for note_path in panel_notes:
-        front_matter = parse_front_matter(note_path.read_text(encoding="utf-8"))
-        assert front_matter["projection_role"] == "source_evidence"
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute(
+            "SELECT test_name, source_path FROM lab_results ORDER BY test_name"
+        ).fetchall() == [
+            ("Glucose", "data/processed/dummy_alice/Labs/2023-04-20-panel-b.csv"),
+            ("Hemoglobin A1c", "data/processed/dummy_alice/Labs/2023-04-20-panel-a.csv"),
+        ]
+    assert not (tmp_path / "famed-vault" / "Records" / "dummy_alice" / "Labs").exists()
     latest_report = (
         tmp_path / "famed-vault" / "Records" / "dummy_alice" / "Reports" / "lab-results.md"
     ).read_text(encoding="utf-8")
     assert latest_report.count("| Hemoglobin A1c | 5.8 % |") == 1
     assert "| Glucose | 96.0 mg/dL |" in latest_report
-    assert "[[Records/dummy_alice/Labs/_index|Lab Source Evidence]]" in latest_report
+    assert "Labs/_index" not in latest_report
 
 
-def test_import_labs_creates_separate_notes_for_non_overlapping_panels(
+def test_import_labs_keeps_non_overlapping_panels_as_separate_sources(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
-    """Two CSVs with disjoint tests on the same date produce two separate notes."""
+    """Two CSVs with disjoint tests on the same date keep separate source rows."""
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     db_path = data_dir / "famed.db"
@@ -4903,9 +3259,13 @@ def test_import_labs_creates_separate_notes_for_non_overlapping_panels(
     monkeypatch.setattr(sys, "argv", ["import_labs"])
     assert import_labs.main() == 0
 
-    labs_dir = tmp_path / "famed-vault" / "Records" / "dummy_alice" / "Labs"
-    panel_notes = [p for p in labs_dir.glob("2023-04-20-*-panel.md")]
-    assert len(panel_notes) == 2, f"expected 2 panel notes, got {[p.name for p in panel_notes]}"
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute(
+            "SELECT test_name, source_path FROM lab_results ORDER BY test_name"
+        ).fetchall() == [
+            ("Glucose", "data/processed/dummy_alice/Labs/2023-04-20-cmp.csv"),
+            ("Hemoglobin", "data/processed/dummy_alice/Labs/2023-04-20-cbc.csv"),
+        ]
 
 
 def test_import_labs_reprocesses_retained_csv_without_moving_source(
@@ -4932,14 +3292,7 @@ def test_import_labs_reprocesses_retained_csv_without_moving_source(
     assert import_labs.main() == 0
 
     processed_path = data_dir / "processed" / "dummy_alice" / "Labs" / "2023-04-20-quest-report.csv"
-    note_path = (
-        tmp_path
-        / "famed-vault"
-        / "Records"
-        / "dummy_alice"
-        / "Labs"
-        / "2023-04-20-quest-report-panel.md"
-    )
+    labs_note_dir = tmp_path / "famed-vault" / "Records" / "dummy_alice" / "Labs"
     processed_path.write_text(
         "test_name,observed_at,value,unit,reference_range_low,reference_range_high\n"
         "Hemoglobin A1c,2023-04-20,6.1,%,4.0,5.6\n",
@@ -4956,11 +3309,7 @@ def test_import_labs_reprocesses_retained_csv_without_moving_source(
     assert processed_path.exists()
     assert not csv_path.exists()
 
-    note_content = note_path.read_text(encoding="utf-8")
-    assert (
-        "source_path: data/processed/dummy_alice/Labs/2023-04-20-quest-report.csv" in note_content
-    )
-    assert "| Hemoglobin A1c |  | 6.1 | % | 4.0 | 5.6 | 2023-04-20 |" in note_content
+    assert not labs_note_dir.exists()
 
     with sqlite3.connect(db_path) as conn:
         lab_rows = conn.execute("SELECT value, source_path FROM lab_results").fetchall()
@@ -4980,12 +3329,12 @@ def test_import_labs_reprocesses_retained_csv_without_moving_source(
         (
             "data/processed/dummy_alice/Labs/2023-04-20-quest-report.csv",
             "processed",
-            "note: Records/dummy_alice/Labs/2023-04-20-quest-report-panel.md",
+            "lab rows: 1 for 2023-04-20",
         ),
         (
             "data/processed/dummy_alice/Labs/2023-04-20-quest-report.csv",
             "processed",
-            "reprocessed note: Records/dummy_alice/Labs/2023-04-20-quest-report-panel.md",
+            "reprocessed lab rows: 1 for 2023-04-20",
         ),
     ]
     assert audit_rows == [
@@ -4993,7 +3342,7 @@ def test_import_labs_reprocesses_retained_csv_without_moving_source(
             "lab_import_accepted",
             "data/processed/dummy_alice/Labs/2023-04-20-quest-report.csv",
             "processed",
-            "note: Records/dummy_alice/Labs/2023-04-20-quest-report-panel.md",
+            "lab rows: 1 for 2023-04-20",
         ),
         (
             "dependent_output_marked_stale",
@@ -5024,7 +3373,7 @@ def test_import_labs_reprocesses_retained_csv_without_moving_source(
             "lab_source_reprocessed",
             "data/processed/dummy_alice/Labs/2023-04-20-quest-report.csv",
             "processed",
-            "reprocessed note: Records/dummy_alice/Labs/2023-04-20-quest-report-panel.md",
+            "reprocessed lab rows: 1 for 2023-04-20",
         ),
     ]
 
@@ -5093,17 +3442,10 @@ def test_import_labs_quarantines_invalid_csv_without_canonical_writes(
     assert import_labs.main() == 1
 
     quarantine_path = data_dir / "quarantine" / "dummy_alice" / "Labs" / "undated-quest-report.csv"
-    note_path = (
-        tmp_path
-        / "famed-vault"
-        / "Records"
-        / "dummy_alice"
-        / "Labs"
-        / "2023-04-20-quest-report-panel.md"
-    )
+    labs_note_dir = tmp_path / "famed-vault" / "Records" / "dummy_alice" / "Labs"
     assert not csv_path.exists()
     assert quarantine_path.exists()
-    assert not note_path.exists()
+    assert not labs_note_dir.exists()
 
     with sqlite3.connect(db_path) as conn:
         log_row = conn.execute("SELECT source_path, status, message FROM ingestion_log").fetchone()
@@ -5213,22 +3555,11 @@ def test_import_labs_moves_accepted_pdf_to_processed_storage(
     assert import_labs.main() == 0
 
     processed_path = data_dir / "processed" / "dummy_alice" / "Labs" / "2023-04-20-quest-report.pdf"
-    note_path = (
-        tmp_path
-        / "famed-vault"
-        / "Records"
-        / "dummy_alice"
-        / "Labs"
-        / "2023-04-20-quest-report-panel.md"
-    )
+    labs_note_dir = tmp_path / "famed-vault" / "Records" / "dummy_alice" / "Labs"
     assert not pdf_path.exists()
     assert processed_path.exists()
 
-    note_content = note_path.read_text(encoding="utf-8")
-    assert (
-        "source_path: data/processed/dummy_alice/Labs/2023-04-20-quest-report.pdf" in note_content
-    )
-    assert "- Source path:" not in note_content
+    assert not labs_note_dir.exists()
 
     with sqlite3.connect(db_path) as conn:
         log_row = conn.execute("SELECT source_path, status FROM ingestion_log").fetchone()
@@ -5238,118 +3569,47 @@ def test_import_labs_moves_accepted_pdf_to_processed_storage(
     assert lab_row == ("data/processed/dummy_alice/Labs/2023-04-20-quest-report.pdf",)
 
 
-def _make_panel_note(
-    tmp_path: Path,
-    person_id: str,
-    observed_at: str,
-    rows: list[tuple[str, str, str, str]],
-    *,
-    source_path: str = "source.pdf",
-    filename: str = "panel.md",
-) -> Path:
-    """Write a minimal lab panel note and return its path.
-
-    *rows* is a list of ``(test_name, loinc_code, value, unit)`` tuples.
-    """
-    labs_dir = tmp_path / "Records" / person_id / "Labs"
-    labs_dir.mkdir(parents=True, exist_ok=True)
-    note_path = labs_dir / filename
-
-    table_lines = [
-        LAB_PANEL_TABLE_HEADER,
-        "| --- | --- | --- | --- | --- | --- | --- |",
-    ]
-    for test_name, loinc_code, value, unit in rows:
-        table_lines.append(
-            f"| {test_name} | {loinc_code} | {value} | {unit} |  |  | {observed_at} |"
+def _loinc_fill_conn(rows: list[tuple[str, str | None]]) -> sqlite3.Connection:
+    """A schema DB holding one lab row per ``(test_name, loinc_code)``."""
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(SCHEMA_SQL)
+    for index, (test_name, loinc_code) in enumerate(rows):
+        conn.execute(
+            "INSERT INTO lab_results (id, person_id, loinc_code, test_name, value, unit, "
+            "observed_at, source_type, source_path) VALUES (?, 'dummy_alice', ?, ?, 1.0, "
+            "'mg/dL', '2099-01-15', 'pdf', 'source.pdf')",
+            (f"row-{index}", loinc_code, test_name),
         )
-
-    note_path.write_text(
-        f"---\nperson_id: {person_id}\nrecord_type: lab_panel\nobserved_at: {observed_at}\n"
-        f"source_type: pdf\nsource_path: {source_path}\n---\n\n"
-        f"# Lab Panel — {observed_at[:10]}\n\n"
-        "[[_index|← Labs]]\n\n## Results\n\n" + "\n".join(table_lines) + "\n\n## Notes\n\n"
-        "- Edit table values directly if corrections are needed before syncing.\n",
-        encoding="utf-8",
-    )
-    return note_path
+    return conn
 
 
-def test_repair_lab_loinc_codes_fills_blank_cells(tmp_path: Path) -> None:
-    loinc_index = {"glucose": "2345-7", "hemoglobin a1c": "4548-4"}
+def test_fill_blank_loinc_codes_in_db_fills_blank_codes_as_inferred() -> None:
+    conn = _loinc_fill_conn([("Glucose", None), ("Hemoglobin A1c", "")])
 
-    note_path = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2021-01-15",
-        [
-            ("Glucose", "", "95.0", "mg/dL"),
-            ("Hemoglobin A1c", "", "5.8", "%"),
-        ],
-    )
+    filled = fill_blank_loinc_codes_in_db(conn, {"glucose": "2345-7", "hemoglobin a1c": "4548-4"})
 
-    notes_updated, cells_filled = repair_lab_loinc_codes(tmp_path, loinc_index)
-
-    assert notes_updated == 1
-    assert cells_filled == 2
-
-    content = note_path.read_text(encoding="utf-8")
-    assert "| Glucose | 2345-7 |" in content
-    assert "| Hemoglobin A1c | 4548-4 |" in content
+    assert filled == 2
+    assert conn.execute(
+        "SELECT test_name, loinc_code, loinc_code_origin FROM lab_results ORDER BY id"
+    ).fetchall() == [
+        ("Glucose", "2345-7", LOINC_CODE_ORIGIN_INFERRED),
+        ("Hemoglobin A1c", "4548-4", LOINC_CODE_ORIGIN_INFERRED),
+    ]
+    assert fill_blank_loinc_codes_in_db(conn, {"glucose": "2345-7"}) == 0
 
 
-def test_repair_lab_loinc_codes_does_not_overwrite_existing_code(tmp_path: Path) -> None:
-    loinc_index = {"glucose": "2345-7"}
+def test_fill_blank_loinc_codes_in_db_keeps_existing_and_unmapped_rows() -> None:
+    conn = _loinc_fill_conn([("Glucose", "EXISTING-CODE"), ("Unknown Test XYZ", None)])
 
-    note_path = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2021-01-15",
-        [("Glucose", "EXISTING-CODE", "95.0", "mg/dL")],
-    )
-
-    notes_updated, cells_filled = repair_lab_loinc_codes(tmp_path, loinc_index)
-
-    assert notes_updated == 0
-    assert cells_filled == 0
-
-    content = note_path.read_text(encoding="utf-8")
-    assert "EXISTING-CODE" in content
+    assert fill_blank_loinc_codes_in_db(conn, {"glucose": "2345-7"}) == 0
+    assert fill_blank_loinc_codes_in_db(conn, {}) == 0
+    assert conn.execute("SELECT loinc_code FROM lab_results ORDER BY id").fetchall() == [
+        ("EXISTING-CODE",),
+        (None,),
+    ]
 
 
-def test_repair_lab_loinc_codes_skips_unmapped_tests(tmp_path: Path) -> None:
-    loinc_index = {"glucose": "2345-7"}
-
-    _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2021-01-15",
-        [("Unknown Test XYZ", "", "1.0", "unit")],
-    )
-
-    notes_updated, cells_filled = repair_lab_loinc_codes(tmp_path, loinc_index)
-
-    assert notes_updated == 0
-    assert cells_filled == 0
-
-
-def test_repair_lab_loinc_codes_returns_zero_for_empty_index(tmp_path: Path) -> None:
-    _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2021-01-15",
-        [("Glucose", "", "95.0", "mg/dL")],
-    )
-
-    notes_updated, cells_filled = repair_lab_loinc_codes(tmp_path, {})
-
-    assert notes_updated == 0
-    assert cells_filled == 0
-
-
-def test_backfill_reviewed_inferred_loinc_codes_repairs_db_notes_and_audit(
-    tmp_path: Path,
-) -> None:
+def test_backfill_reviewed_inferred_loinc_codes_repairs_db_and_audit() -> None:
     conn = sqlite3.connect(":memory:")
     conn.executescript(SCHEMA_SQL)
     rows = [
@@ -5423,46 +3683,7 @@ def test_backfill_reviewed_inferred_loinc_codes_repairs_db_notes_and_audit(
         """,
         rows,
     )
-    inferred_note = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [
-            ("% Immature Granulocytes", "53115-2", "0.2", "%"),
-            ("RDW", "21000-5", "12.2", "%"),
-            ("% Free PSA", "10886-0", "20.4", "%"),
-        ],
-        source_path="source-a.pdf",
-    )
-    source_note = _make_panel_note(
-        tmp_path,
-        "dummy_bob",
-        "2022-01-15",
-        [
-            ("% Immature Granulocytes", "53115-2", "0.3", "%"),
-            ("RDW-SD", "30385-9", "44.0", "fL"),
-        ],
-        source_path="source-b.pdf",
-    )
-    duplicate_inferred_note = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [("RDW", "21000-5", "12.2", "%")],
-        source_path="overlapping-source.pdf",
-        filename="duplicate.md",
-    )
-    source_same_identity_note = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [("% Immature Granulocytes", "53115-2", "0.2", "%")],
-        source_path="source-c.pdf",
-        filename="source-conflict.md",
-    )
-
     repairs = backfill_reviewed_inferred_loinc_codes(conn)
-    notes_updated, cells_updated = repair_inferred_lab_loinc_codes_in_notes(conn, tmp_path, repairs)
 
     assert len(repairs) == 3
     assert dict(conn.execute("SELECT id, loinc_code FROM lab_results")) == {
@@ -5480,22 +3701,7 @@ def test_backfill_reviewed_inferred_loinc_codes_repairs_db_notes_and_audit(
         ).fetchone()[0]
         == 3
     )
-    assert notes_updated == 2
-    assert cells_updated == 4
-    inferred_text = inferred_note.read_text(encoding="utf-8")
-    assert "| % Immature Granulocytes | 71695-1 |" in inferred_text
-    assert "| RDW | 788-0 |" in inferred_text
-    assert "| % Free PSA | 12841-3 |" in inferred_text
-    source_text = source_note.read_text(encoding="utf-8")
-    assert "| % Immature Granulocytes | 53115-2 |" in source_text
-    assert "| RDW-SD | 30385-9 |" in source_text
-    assert "| RDW | 788-0 |" in duplicate_inferred_note.read_text(encoding="utf-8")
-    assert "| % Immature Granulocytes | 53115-2 |" in (
-        source_same_identity_note.read_text(encoding="utf-8")
-    )
-
     assert backfill_reviewed_inferred_loinc_codes(conn) == []
-    assert repair_inferred_lab_loinc_codes_in_notes(conn, tmp_path, repairs) == (0, 0)
 
 
 _RDW_SD_OVERRIDES = [
@@ -5624,576 +3830,6 @@ def _insert_current_row(conn: sqlite3.Connection, person_id: str, source_path: s
     )
 
 
-def test_find_superseded_lab_panel_notes_detects_note_with_replacement(
-    tmp_path: Path,
-) -> None:
-    """A note whose source has no current rows, superseded by a note that
-    shares a test name and whose own source is current (REQ-006)."""
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-    _insert_current_row(conn, "dummy_alice", "new.xml")
-
-    old_note = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [("White blood cell count", "100-1", "5.0", "K/uL")],
-        source_path="old.pdf",
-        filename="2022-01-15-old-panel.md",
-    )
-    new_note = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [("White blood cell count", "200-2", "5.0", "K/uL")],
-        source_path="new.xml",
-        filename="2022-01-15-new-panel.md",
-    )
-
-    superseded = find_superseded_lab_panel_notes(conn, tmp_path, "dummy_alice")
-
-    assert len(superseded) == 1
-    assert superseded[0].note_path == old_note
-    assert superseded[0].replacement_path == new_note
-    assert superseded[0].source_path == "old.pdf"
-
-
-def test_find_superseded_lab_panel_notes_leaves_note_without_replacement(
-    tmp_path: Path,
-) -> None:
-    """A note whose source has no current rows and no sibling note shares a
-    test name for that date is left alone -- that's a quarantine/deletion
-    case for human triage, not an automatic convergence."""
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-
-    _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [("White blood cell count", "100-1", "5.0", "K/uL")],
-        source_path="old.pdf",
-        filename="2022-01-15-old-panel.md",
-    )
-
-    assert find_superseded_lab_panel_notes(conn, tmp_path, "dummy_alice") == []
-
-
-def test_find_superseded_lab_panel_notes_leaves_partially_covered_note_alone(
-    tmp_path: Path,
-) -> None:
-    """Regression: a note is not marked superseded just because it shares
-    ONE test name with a current note -- every fact it contains must be
-    covered by current data, or it's left alone.
-
-    This reproduces a real false positive found in the vault: a merged
-    "CBC" panel note that had absorbed many unrelated tests (CMP, lipids,
-    PSA, TSH...) over past reprocessing runs also happened to contain a
-    couple of POCT urine-dipstick rows. The old (overlap-based) algorithm
-    would have marked the whole CBC-titled note as superseded by a small,
-    unrelated urine-dipstick note just because those two rows matched --
-    misrepresenting a note that is still the only record of most of its
-    content.
-    """
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-    _insert_current_row(conn, "dummy_alice", "urine-dipstick.pdf")
-    conn.execute(
-        """
-        UPDATE lab_results SET test_name = 'POCT Color, UA' WHERE source_path = ?
-        """,
-        ("urine-dipstick.pdf",),
-    )
-
-    merged_note = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [
-            ("White blood cell count", "100-1", "5.0", "K/uL"),
-            ("Hemoglobin", "101-1", "14.0", "g/dL"),
-            ("POCT Color, UA", "5778-6", "Yellow", ""),
-        ],
-        source_path="merged-cbc.pdf",
-        filename="2022-01-15-merged-cbc-panel.md",
-    )
-    _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [("POCT Color, UA", "5778-6", "Yellow", "")],
-        source_path="urine-dipstick.pdf",
-        filename="2022-01-15-urine-dipstick-panel.md",
-    )
-
-    superseded = find_superseded_lab_panel_notes(conn, tmp_path, "dummy_alice")
-
-    assert superseded == []
-    assert "superseded_by" not in merged_note.read_text(encoding="utf-8")
-
-
-def test_find_superseded_lab_panel_notes_requires_single_covering_note(
-    tmp_path: Path,
-) -> None:
-    """A note fully covered by current data, but scattered across two
-    different current notes, is left alone -- there's no single unambiguous
-    replacement to point at."""
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-    conn.execute(
-        """
-        INSERT INTO lab_results (
-            id, person_id, loinc_code, loinc_code_origin, test_name, value, unit,
-            reference_range_low, reference_range_high, observed_at, source_type, source_path
-        ) VALUES ('row-a', 'dummy_alice', '100-1', 'source_provided',
-                  'White blood cell count', 5.0, 'K/uL', NULL, NULL,
-                  '2022-01-15', 'source_import', 'a.xml')
-        """
-    )
-    conn.execute(
-        """
-        INSERT INTO lab_results (
-            id, person_id, loinc_code, loinc_code_origin, test_name, value, unit,
-            reference_range_low, reference_range_high, observed_at, source_type, source_path
-        ) VALUES ('row-b', 'dummy_alice', '101-1', 'source_provided', 'Hemoglobin', 14.0, 'g/dL',
-                  NULL, NULL, '2022-01-15', 'source_import', 'b.xml')
-        """
-    )
-
-    old_note = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [
-            ("White blood cell count", "100-1", "5.0", "K/uL"),
-            ("Hemoglobin", "101-1", "14.0", "g/dL"),
-        ],
-        source_path="old.pdf",
-        filename="2022-01-15-old-panel.md",
-    )
-    _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [("White blood cell count", "100-1", "5.0", "K/uL")],
-        source_path="a.xml",
-        filename="2022-01-15-a-panel.md",
-    )
-    _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [("Hemoglobin", "101-1", "14.0", "g/dL")],
-        source_path="b.xml",
-        filename="2022-01-15-b-panel.md",
-    )
-
-    assert find_superseded_lab_panel_notes(conn, tmp_path, "dummy_alice") == []
-    assert "superseded_by" not in old_note.read_text(encoding="utf-8")
-
-
-def test_find_superseded_lab_panel_notes_skips_already_marked(tmp_path: Path) -> None:
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-    _insert_current_row(conn, "dummy_alice", "new.xml")
-
-    old_note = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [("White blood cell count", "100-1", "5.0", "K/uL")],
-        source_path="old.pdf",
-        filename="2022-01-15-old-panel.md",
-    )
-    new_note = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [("White blood cell count", "200-2", "5.0", "K/uL")],
-        source_path="new.xml",
-        filename="2022-01-15-new-panel.md",
-    )
-    mark_lab_panel_note_superseded(old_note, new_note)
-
-    assert find_superseded_lab_panel_notes(conn, tmp_path, "dummy_alice") == []
-
-
-def test_mark_lab_panel_note_superseded_is_idempotent_and_preserves_body(
-    tmp_path: Path,
-) -> None:
-    old_note = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [("White blood cell count", "100-1", "5.0", "K/uL")],
-        source_path="old.pdf",
-        filename="2022-01-15-old-panel.md",
-    )
-    new_note = tmp_path / "Records" / "dummy_alice" / "Labs" / "2022-01-15-new-panel.md"
-
-    assert mark_lab_panel_note_superseded(old_note, new_note) is True
-    content_after_first = old_note.read_text(encoding="utf-8")
-    assert "superseded_by: 2022-01-15-new-panel" in content_after_first
-    assert "Edit table values directly if corrections are needed" in content_after_first
-
-    assert mark_lab_panel_note_superseded(old_note, new_note) is False
-    assert old_note.read_text(encoding="utf-8") == content_after_first
-
-
-def test_reconcile_superseded_lab_panel_notes_marks_and_audits(tmp_path: Path) -> None:
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-    _insert_current_row(conn, "dummy_alice", "new.xml")
-
-    old_note = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [("White blood cell count", "100-1", "5.0", "K/uL")],
-        source_path="old.pdf",
-        filename="2022-01-15-old-panel.md",
-    )
-    _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [("White blood cell count", "200-2", "5.0", "K/uL")],
-        source_path="new.xml",
-        filename="2022-01-15-new-panel.md",
-    )
-
-    applied = reconcile_superseded_lab_panel_notes(conn, tmp_path, "dummy_alice")
-
-    assert len(applied) == 1
-    assert "superseded_by:" in old_note.read_text(encoding="utf-8")
-    assert (
-        conn.execute(
-            "SELECT COUNT(*) FROM audit_events WHERE event_type = ?",
-            ("lab_panel_note_marked_superseded",),
-        ).fetchone()[0]
-        == 1
-    )
-
-    # Idempotent: nothing left to reconcile on a second pass.
-    assert reconcile_superseded_lab_panel_notes(conn, tmp_path, "dummy_alice") == []
-
-
-def test_write_category_index_note_renders_superseded_annotation(tmp_path: Path) -> None:
-    old_note = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [("White blood cell count", "100-1", "5.0", "K/uL")],
-        source_path="old.pdf",
-        filename="2022-01-15-old-panel.md",
-    )
-    new_note = tmp_path / "Records" / "dummy_alice" / "Labs" / "2022-01-15-new-panel.md"
-    mark_lab_panel_note_superseded(old_note, new_note)
-
-    index_path = write_category_index_note(old_note.parent, "dummy_alice", "Labs")
-
-    content = index_path.read_text(encoding="utf-8")
-    assert "[[2022-01-15-old-panel]] — superseded by [[2022-01-15-new-panel]]" in content
-
-
-def test_assess_lab_panel_note_coverage_normalizes_db_test_name_for_matching(
-    tmp_path: Path,
-) -> None:
-    """Regression: found via real-vault triage. load_labs_from_note normalizes
-    a note's raw row (e.g. "RDW" + unit "%" -> "RDW-CV"), but the DB's own
-    persisted test_name column is not always normalized to the same alias.
-    A perfectly current, matching fact must not be reported as uncovered
-    just because the two sides used different (but equivalent) spellings.
-    """
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-    conn.execute(
-        """
-        INSERT INTO lab_results (
-            id, person_id, loinc_code, loinc_code_origin, test_name, value, unit,
-            reference_range_low, reference_range_high, observed_at, source_type, source_path
-        ) VALUES ('rdw-row', 'dummy_alice', '788-0', 'source_provided', 'RDW', 12.9, '%',
-                  NULL, NULL, '2022-01-15', 'source_import', 'doc0001.xml')
-        """
-    )
-    note_path = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [("RDW", "788-0", "12.9", "%")],
-        source_path="old.pdf",
-        filename="2022-01-15-old-panel.md",
-    )
-
-    coverage = assess_lab_panel_note_coverage(conn, tmp_path, "dummy_alice")
-
-    assert len(coverage) == 1
-    entry = coverage[0]
-    assert entry.note_path == note_path
-    assert entry.uncovered_test_names == ()
-    assert entry.category == "covered_no_note"
-
-
-def test_assess_lab_panel_note_coverage_treats_mixed_coverage_as_no_note(
-    tmp_path: Path,
-) -> None:
-    """Regression: a real false positive found 2023-07-21. A note whose facts
-    are fully covered, but by a MIX of sources -- some mapping to a real
-    current note, some not -- must not be reported as single_replacement
-    just because the *mapped* subset happens to resolve to exactly one note.
-    Silently dropping the unmapped source and pointing only at the mapped
-    remainder mislabeled a 62-fact note (mostly covered by an unlinkable
-    C-CDA source) as fully explained by an unrelated small note that only
-    covered 2 of its facts -- and was auto-applied to the real vault before
-    being caught by manual verification.
-    """
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-    # Covers "White blood cell count" -- source has no note of its own.
-    conn.execute(
-        """
-        INSERT INTO lab_results (
-            id, person_id, loinc_code, loinc_code_origin, test_name, value, unit,
-            reference_range_low, reference_range_high, observed_at, source_type, source_path
-        ) VALUES ('wbc-row', 'dummy_alice', '100-1', 'source_provided',
-                  'White blood cell count', 5.0, 'K/uL', NULL, NULL,
-                  '2022-01-15', 'source_import', 'doc0001-no-note.xml')
-        """
-    )
-    # Covers "POCT Color, UA" -- source DOES have a current note.
-    conn.execute(
-        """
-        INSERT INTO lab_results (
-            id, person_id, loinc_code, loinc_code_origin, test_name, value, unit,
-            reference_range_low, reference_range_high, observed_at, source_type, source_path
-        ) VALUES ('poct-row', 'dummy_alice', '5778-6', 'source_provided',
-                  'POCT Color, UA', 5.0, '', NULL, NULL,
-                  '2022-01-15', 'source_import', 'poct.pdf')
-        """
-    )
-    _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [("POCT Color, UA", "5778-6", "5.0", "")],
-        source_path="poct.pdf",
-        filename="2022-01-15-poct-panel.md",
-    )
-    mixed_note = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [
-            ("White blood cell count", "100-1", "5.0", "K/uL"),
-            ("POCT Color, UA", "5778-6", "5.0", ""),
-        ],
-        source_path="old-mixed.pdf",
-        filename="2022-01-15-old-mixed-panel.md",
-    )
-
-    coverage = assess_lab_panel_note_coverage(conn, tmp_path, "dummy_alice")
-    by_note = {entry.note_path: entry for entry in coverage}
-
-    entry = by_note[mixed_note]
-    assert entry.covered_facts == entry.total_facts  # fully covered
-    assert entry.category == "covered_no_note"
-    assert entry.covering_notes == ()
-
-
-def test_assess_lab_panel_note_coverage_categorizes_all_five_cases(tmp_path: Path) -> None:
-    """The diagnostic report must categorize every stale-source note
-    correctly, including the four cases the strict auto-reconcile function
-    intentionally declines to act on.
-
-    Regression: covered_no_note (fully covered, but the covering source has
-    no note of its own -- e.g. a C-CDA summary document whose lab facts
-    never got a lab_panel note written) must not be conflated with
-    multiple_replacements (fully covered, 2+ real notes to choose between).
-    A real vault triage 2023-07-21 found the category property collapsing
-    "0 covering notes" and "2+ covering notes" into one bucket."""
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-
-    # single_replacement: fully covered by exactly one current note.
-    single_old = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [("White blood cell count", "100-1", "5.0", "K/uL")],
-        source_path="single-old.pdf",
-        filename="2022-01-15-single-old-panel.md",
-    )
-    _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [("White blood cell count", "200-2", "5.0", "K/uL")],
-        source_path="single-new.xml",
-        filename="2022-01-15-single-new-panel.md",
-    )
-    _insert_current_row(conn, "dummy_alice", "single-new.xml")
-
-    # multiple_replacements: fully covered, scattered across two current notes.
-    multi_old = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-02-01",
-        [
-            ("White blood cell count", "100-1", "5.0", "K/uL"),
-            ("Hemoglobin", "101-1", "14.0", "g/dL"),
-        ],
-        source_path="multi-old.pdf",
-        filename="2022-02-01-multi-old-panel.md",
-    )
-    _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-02-01",
-        [("White blood cell count", "100-1", "5.0", "K/uL")],
-        source_path="multi-a.xml",
-        filename="2022-02-01-multi-a-panel.md",
-    )
-    _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-02-01",
-        [("Hemoglobin", "101-1", "14.0", "g/dL")],
-        source_path="multi-b.xml",
-        filename="2022-02-01-multi-b-panel.md",
-    )
-    conn.execute(
-        """
-        INSERT INTO lab_results (
-            id, person_id, loinc_code, loinc_code_origin, test_name, value, unit,
-            reference_range_low, reference_range_high, observed_at, source_type, source_path
-        ) VALUES ('multi-a-row', 'dummy_alice', '100-1', 'source_provided',
-                  'White blood cell count', 5.0, 'K/uL', NULL, NULL,
-                  '2022-02-01', 'source_import', 'multi-a.xml')
-        """
-    )
-    conn.execute(
-        """
-        INSERT INTO lab_results (
-            id, person_id, loinc_code, loinc_code_origin, test_name, value, unit,
-            reference_range_low, reference_range_high, observed_at, source_type, source_path
-        ) VALUES ('multi-b-row', 'dummy_alice', '101-1', 'source_provided',
-                  'Hemoglobin', 14.0, 'g/dL', NULL, NULL,
-                  '2022-02-01', 'source_import', 'multi-b.xml')
-        """
-    )
-
-    # partial: only some facts covered.
-    partial_old = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-03-01",
-        [
-            ("White blood cell count", "100-1", "5.0", "K/uL"),
-            ("Hemoglobin", "101-1", "14.0", "g/dL"),
-        ],
-        source_path="partial-old.pdf",
-        filename="2022-03-01-partial-old-panel.md",
-    )
-    _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-03-01",
-        [("White blood cell count", "100-1", "5.0", "K/uL")],
-        source_path="partial-new.xml",
-        filename="2022-03-01-partial-new-panel.md",
-    )
-    conn.execute(
-        """
-        INSERT INTO lab_results (
-            id, person_id, loinc_code, loinc_code_origin, test_name, value, unit,
-            reference_range_low, reference_range_high, observed_at, source_type, source_path
-        ) VALUES ('partial-row', 'dummy_alice', '100-1', 'source_provided',
-                  'White blood cell count', 5.0, 'K/uL', NULL, NULL,
-                  '2022-03-01', 'source_import', 'partial-new.xml')
-        """
-    )
-
-    # no_replacement: source gone, nothing covers it anywhere.
-    orphan_old = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-04-01",
-        [("White blood cell count", "100-1", "5.0", "K/uL")],
-        source_path="orphan-old.pdf",
-        filename="2022-04-01-orphan-old-panel.md",
-    )
-
-    # covered_no_note: fully covered by current DB data, but that data's
-    # source_path has no corresponding lab_panel note (e.g. a C-CDA summary
-    # document that never got its own note written).
-    no_note_old = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-05-01",
-        [("White blood cell count", "100-1", "5.0", "K/uL")],
-        source_path="no-note-old.pdf",
-        filename="2022-05-01-no-note-old-panel.md",
-    )
-    conn.execute(
-        """
-        INSERT INTO lab_results (
-            id, person_id, loinc_code, loinc_code_origin, test_name, value, unit,
-            reference_range_low, reference_range_high, observed_at, source_type, source_path
-        ) VALUES ('no-note-row', 'dummy_alice', '100-1', 'source_provided',
-                  'White blood cell count', 5.0, 'K/uL', NULL, NULL,
-                  '2022-05-01', 'source_import', 'doc0001-no-note.xml')
-        """
-    )
-
-    coverage = assess_lab_panel_note_coverage(conn, tmp_path, "dummy_alice")
-    by_note = {entry.note_path: entry for entry in coverage}
-
-    assert by_note[single_old].category == "single_replacement"
-    assert by_note[multi_old].category == "multiple_replacements"
-    assert len(by_note[multi_old].covering_notes) == 2
-    assert by_note[partial_old].category == "partial"
-    assert by_note[partial_old].uncovered_test_names == ("Hemoglobin",)
-    assert by_note[orphan_old].category == "no_replacement"
-    assert by_note[orphan_old].covering_notes == ()
-    assert by_note[no_note_old].category == "covered_no_note"
-    assert by_note[no_note_old].covering_notes == ()
-    assert by_note[no_note_old].uncovered_test_names == ()
-
-
-def test_assess_lab_panel_note_coverage_excludes_already_marked_notes(
-    tmp_path: Path,
-) -> None:
-    """Regression: a note already labeled superseded_by must not keep
-    reappearing in the diagnostic report as an open single_replacement
-    candidate once reconciled."""
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-    _insert_current_row(conn, "dummy_alice", "new.xml")
-
-    old_note = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [("White blood cell count", "100-1", "5.0", "K/uL")],
-        source_path="old.pdf",
-        filename="2022-01-15-old-panel.md",
-    )
-    new_note = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2022-01-15",
-        [("White blood cell count", "200-2", "5.0", "K/uL")],
-        source_path="new.xml",
-        filename="2022-01-15-new-panel.md",
-    )
-
-    assert len(assess_lab_panel_note_coverage(conn, tmp_path, "dummy_alice")) == 1
-
-    mark_lab_panel_note_superseded(old_note, new_note)
-
-    assert assess_lab_panel_note_coverage(conn, tmp_path, "dummy_alice") == []
-
-
 def test_reprocess_source_script_reprocesses_retained_lab_csv(
     tmp_path: Path,
     monkeypatch: Any,
@@ -6227,22 +3863,13 @@ def test_reprocess_source_script_reprocesses_retained_lab_csv(
 
     reprocess_source_module.main()
 
-    note_path = (
-        tmp_path
-        / "famed-vault"
-        / "Records"
-        / "dummy_alice"
-        / "Labs"
-        / "2023-04-20-quest-report-panel.md"
-    )
-    assert note_path.exists()
-    note_content = note_path.read_text(encoding="utf-8")
-    assert (
-        "source_path: data/processed/dummy_alice/Labs/2023-04-20-quest-report.csv" in note_content
-    )
-    assert "| Hemoglobin A1c |  | 6.1 | % | 4.0 | 5.6 | 2023-04-20 |" in note_content
+    labs_note_dir = tmp_path / "famed-vault" / "Records" / "dummy_alice" / "Labs"
+    assert not labs_note_dir.exists()
 
     with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT value, source_path FROM lab_results").fetchall() == [
+            (6.1, "data/processed/dummy_alice/Labs/2023-04-20-quest-report.csv")
+        ]
         audit_types = [
             row[0]
             for row in conn.execute("SELECT event_type FROM audit_events ORDER BY rowid").fetchall()
@@ -8287,157 +5914,6 @@ def _insert_lab_row(
     )
 
 
-def test_assess_coverage_matches_identical_value_across_midnight(tmp_path: Path) -> None:
-    """Regression: the same draw can carry different calendar dates across
-    sources -- a provider PDF states the local collection date while a C-CDA
-    export timestamps the same reading in UTC, landing just past midnight.
-    Matching on the date string alone reported 26 real notes as having zero
-    coverage when every fact was canonical under the other source.
-    """
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-    _insert_lab_row(
-        conn,
-        "ccda-row",
-        test_name="Sodium",
-        value="139",
-        observed_at="2018-01-01T04:53:00",
-        source_path="archive.zip#DOC0001.XML",
-    )
-    _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2017-12-31",
-        [("Sodium", "2951-2", "139", "mmol/L")],
-        source_path="2017-12-31-panel.pdf",
-        filename="2017-12-31-old-panel.md",
-    )
-
-    coverage = assess_lab_panel_note_coverage(conn, tmp_path, "dummy_alice")
-
-    assert len(coverage) == 1
-    assert coverage[0].uncovered_test_names == ()
-    assert coverage[0].category == "covered_no_note"
-
-
-def test_assess_coverage_keeps_distinct_adjacent_draws_uncovered(tmp_path: Path) -> None:
-    """The date tolerance is anchored on the value: two genuine draws a day
-    apart carry different values and must stay uncovered. Without this, a
-    real next-day result would silently absorb the previous day's note.
-    """
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-    _insert_lab_row(
-        conn,
-        "next-day-row",
-        test_name="Sodium",
-        value="145",
-        observed_at="2018-01-01T04:53:00",
-        source_path="archive.zip#DOC0001.XML",
-    )
-    _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2017-12-31",
-        [("Sodium", "2951-2", "139", "mmol/L")],
-        source_path="2017-12-31-panel.pdf",
-        filename="2017-12-31-old-panel.md",
-    )
-
-    coverage = assess_lab_panel_note_coverage(conn, tmp_path, "dummy_alice")
-
-    assert len(coverage) == 1
-    assert coverage[0].uncovered_test_names == ("Sodium",)
-    assert coverage[0].category == "no_replacement"
-
-
-def test_assess_coverage_does_not_match_beyond_one_day(tmp_path: Path) -> None:
-    """The tolerance is one day, not an open window: a matching value two days
-    away is a different draw, not a timezone artifact.
-    """
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-    _insert_lab_row(
-        conn,
-        "two-days-later",
-        test_name="Sodium",
-        value="139",
-        observed_at="2018-01-02T04:53:00",
-        source_path="archive.zip#DOC0001.XML",
-    )
-    _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2017-12-31",
-        [("Sodium", "2951-2", "139", "mmol/L")],
-        source_path="2017-12-31-panel.pdf",
-        filename="2017-12-31-old-panel.md",
-    )
-
-    coverage = assess_lab_panel_note_coverage(conn, tmp_path, "dummy_alice")
-
-    assert coverage[0].uncovered_test_names == ("Sodium",)
-
-
-def test_assess_coverage_matches_qualitative_value_across_midnight(tmp_path: Path) -> None:
-    """Qualitative readings carry no numeric value, so they anchor on
-    value_text instead. They shift across midnight for the same reason.
-    """
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-    _insert_lab_row(
-        conn,
-        "qual-row",
-        test_name="Urine Culture",
-        value="",
-        observed_at="2018-01-01T04:53:00",
-        source_path="archive.zip#DOC0001.XML",
-        unit="",
-        loinc_code="630-4",
-        value_text="No growth",
-    )
-    _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2017-12-31",
-        [("Urine Culture", "630-4", "No growth", "")],
-        source_path="2017-12-31-panel.pdf",
-        filename="2017-12-31-old-panel.md",
-    )
-
-    coverage = assess_lab_panel_note_coverage(conn, tmp_path, "dummy_alice")
-
-    assert coverage[0].uncovered_test_names == ()
-
-
-def test_assess_coverage_survives_non_numeric_value_cell(tmp_path: Path) -> None:
-    """A hand-edited note can render text in the value column. The read-only
-    diagnostic must degrade to text matching rather than aborting the scan.
-    """
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-    _insert_lab_row(
-        conn,
-        "other-row",
-        test_name="Sodium",
-        value="139",
-        observed_at="2018-01-01",
-        source_path="archive.zip#DOC0001.XML",
-    )
-    _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2017-12-31",
-        [("Sodium", "2951-2", "pending", "mmol/L")],
-        source_path="2017-12-31-panel.pdf",
-        filename="2017-12-31-old-panel.md",
-    )
-
-    coverage = assess_lab_panel_note_coverage(conn, tmp_path, "dummy_alice")
-
-    assert coverage[0].uncovered_test_names == ("Sodium",)
-
-
 def test_parse_labs_from_pdf_text_keeps_area_qualified_unit() -> None:
     """Regression: a unit carrying a body-surface-area qualifier separated by a
     space, as in eGFR's "mL/min/1.73 m2", was cut to its final token by the
@@ -8502,7 +5978,7 @@ def test_reviewed_repair_replaces_pediatric_egfr_equation_code(tmp_path: Path) -
     assert backfill_reviewed_inferred_loinc_codes(conn) == []
 
 
-def test_mpv_reviewed_repair_preserves_source_codes_and_is_idempotent(tmp_path: Path) -> None:
+def test_mpv_reviewed_repair_preserves_source_codes_and_is_idempotent() -> None:
     conn = sqlite3.connect(":memory:")
     conn.executescript(SCHEMA_SQL)
     for row_id, origin, unit in [
@@ -8520,37 +5996,15 @@ def test_mpv_reviewed_repair_preserves_source_codes_and_is_idempotent(tmp_path: 
             """,
             (row_id, origin, unit, f"{row_id}.pdf"),
         )
-    inferred_note = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2017-02-03",
-        [("MPV", "32711-4", "9.5", "fL")],
-        source_path="inferred.pdf",
-        filename="inferred.md",
-    )
-    source_note = _make_panel_note(
-        tmp_path,
-        "dummy_alice",
-        "2017-02-03",
-        [("MPV", "32711-4", "9.5", "fL")],
-        source_path="source.pdf",
-        filename="source.md",
-    )
-    source_before = source_note.read_bytes()
-
     repairs = backfill_reviewed_inferred_loinc_codes(conn)
 
     assert [r.row_id for r in repairs] == ["inferred"]
-    assert repair_inferred_lab_loinc_codes_in_notes(conn, tmp_path, repairs) == (1, 1)
-    assert "| MPV | 32623-1 |" in inferred_note.read_text()
-    assert source_note.read_bytes() == source_before
     assert dict(conn.execute("SELECT id, loinc_code FROM lab_results")) == {
         "inferred": "32623-1",
         "source": "32711-4",
         "different-unit": "32711-4",
     }
     assert backfill_reviewed_inferred_loinc_codes(conn) == []
-    assert repair_inferred_lab_loinc_codes_in_notes(conn, tmp_path, repairs) == (0, 0)
     assert (
         conn.execute(
             "SELECT COUNT(*) FROM audit_events WHERE event_type='lab_inferred_loinc_repaired'"
@@ -8571,38 +6025,6 @@ def test_normalize_test_name_collapses_egfr_case_only_split() -> None:
         normalize_test_name("GFR -- AFRICAN AMERICAN", "33914-3", "ML/MIN")
         == "GFR -- AFRICAN AMERICAN"
     )
-
-
-def test_repair_reviewed_note_codes_reaches_rows_no_db_repair_matched(tmp_path: Path) -> None:
-    """The DB-driven note repair only reaches rows matching a repaired DB row by
-    source or clinical identity. Two real classes escaped it: a note whose fact
-    is canonical under another source on an adjacent date, and a stale
-    projection whose DB row already holds the correct source-provided code.
-    A source-provided code is never a key in the reviewed table, so an
-    authoritative cell must stay untouched.
-    """
-    labs = tmp_path / "Records" / "dummy_alice" / "Labs"
-    labs.mkdir(parents=True)
-    note = labs / "2017-12-31-panel.md"
-    note.write_text(
-        "| test_name | loinc_code | value | unit | low | high | observed_at |\n"
-        "| --- | --- | --- | --- | --- | --- | --- |\n"
-        "| eGFR | 102097-3 | 99 | mL/min/1.73 m2 |  |  | 2017-12-31 |\n"
-        "| eGFR | 62238-1 | 88 | mL/min/1.73 m2 |  |  | 2017-12-31 |\n"
-        "| Sodium | 2951-2 | 140 | mmol/L |  |  | 2017-12-31 |\n",
-        encoding="utf-8",
-    )
-
-    notes_updated, cells_updated = repair_reviewed_inferred_loinc_codes_in_notes(tmp_path)
-
-    assert (notes_updated, cells_updated) == (1, 1)
-    body = note.read_text(encoding="utf-8")
-    assert "| 69405-9 |" in body
-    assert "102097-3" not in body
-    assert "| 62238-1 |" in body
-    assert "| 2951-2 |" in body
-
-    assert repair_reviewed_inferred_loinc_codes_in_notes(tmp_path) == (0, 0)
 
 
 def test_reviewed_override_splits_gfr_race_variants(tmp_path: Path) -> None:

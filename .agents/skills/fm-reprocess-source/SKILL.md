@@ -42,18 +42,12 @@ metadata:
    - `dependent_output_marked_stale` audit events recorded for each affected report.
    - `lab_source_reprocessed` or `medication_source_reprocessed` (category-appropriate) audit event recorded.
    - Affected vault report files are newer than the pre-run modification time.
-   - A reprocessed Lab source regenerates only its own source-evidence note,
-     preserves its user-authored Notes section, and does not absorb or discard
-     another source note.
-   - A reprocessed medication source regenerates only its own source-evidence
-     note, preserves its user-authored Notes section, and leaves the DB-backed
-     `current-medications.md` report as the canonical current view.
-   - If exact-source medication replay yields no accepted medication facts, a
-     matching stale generated note is retired with
-     `medication_source_note_retired`, its index is refreshed, and retained
-     archive/History evidence remains. Only source-evidence or compatible
-     legacy projections qualify; nonblank user-authored Notes content stops
-     standalone or whole-archive replay before mutation for review.
+   - A reprocessed Lab or medication source replaces only its own `famed.db`
+     rows and leaves other sources' rows and lab source remarks untouched
+     (ADR-038); no Lab or medication note is written.
+   - If exact-source medication replay yields no accepted medication facts,
+     that source's medication rows are removed and retained archive/History
+     evidence remains.
    - A routed domain-study PDF produces a History review note whose
      `source_path` is the original retained `Labs/` path.
    - A History source with accepted semantic facts either replays through the

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sync person and lab front matter from vault notes into SQLite."""
+"""Sync person front matter from vault notes into SQLite and run DB repairs."""
 
 from __future__ import annotations
 
@@ -15,18 +15,14 @@ if __package__ in (None, ""):
 
 from famed.dependent_reports import refresh_lab_dependent_reports
 from famed.lab_sync import (
-    LabSyncError,
     backfill_lab_units_in_db,
-    load_labs_from_note,
+    fill_blank_loinc_codes_in_db,
     purge_non_result_lab_rows_in_db,
-    repair_lab_loinc_codes,
-    repair_lab_units,
-    replace_lab_results_for_source_path,
     write_category_index_note,
     write_flagged_for_discussion_report,
     write_lab_results_report,
 )
-from famed.medication_sync import repair_medication_rxnorm_cuis
+from famed.medication_sync import fill_blank_rxnorm_cuis_in_db
 from famed.person_sync import (
     PERSON_RECORD_SUBDIRS,
     PersonSyncError,
@@ -43,16 +39,13 @@ from famed.person_sync import (
 )
 from famed.reference_cache import load_loinc_index, load_rxnorm_index
 from famed.storage_contract import (
-    AUDIT_LAB_SOURCE_PATH_MIGRATED,
     AUTHORITY_AMBIGUOUS,
     AUTHORITY_DB_WINS,
     RESOLUTION_DB_WINS,
     RESOLUTION_QUARANTINED,
     RESOLUTION_VAULT_WINS,
-    STATE_PROCESSED,
     AuthorityDecision,
     Resolution,
-    log_audit_event,
 )
 
 
@@ -91,16 +84,16 @@ def parse_args() -> argparse.Namespace:
         "--repair-loinc",
         action="store_true",
         help=(
-            "Fill blank loinc_code cells in all lab panel notes using the local LOINC "
-            "reference cache, then exit. Non-blank codes are never overwritten."
+            "Fill blank lab LOINC codes in famed.db using the local LOINC reference "
+            "cache, refresh lab reports, then exit. Existing codes are never overwritten."
         ),
     )
     parser.add_argument(
         "--repair-rxnorm",
         action="store_true",
         help=(
-            "Fill blank rxnorm_cui cells in all medication notes and DB rows using the "
-            "local RxNorm reference cache, then exit. Non-blank CUIs are never overwritten."
+            "Fill blank RxNorm CUIs in famed.db medication rows using the local RxNorm "
+            "reference cache, then exit. Existing CUIs are never overwritten."
         ),
     )
     parser.add_argument(
@@ -116,7 +109,7 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help=(
             "Fill empty unit cells for reviewed LOINCs (ADR-035) and drop non-result "
-            "narrative rows in lab panel notes and DB rows, regenerate affected lab "
+            "narrative rows in famed.db lab rows, regenerate affected lab "
             "reports, then exit. Empty units on non-reviewed LOINCs are left untouched."
         ),
     )
@@ -280,23 +273,6 @@ def repair_navigation(vault_root: Path) -> tuple[int, int]:
     return repaired_persons, regenerated_indexes
 
 
-def lab_db_source_path(vault_root: Path, note_path: Path, labs: list[dict[str, Any]]) -> str:
-    """Return the source key to use when rebuilding lab DB rows from a vault note."""
-    note_source_path = str(note_path.relative_to(vault_root))
-    retained_source_paths = {
-        str(lab.get("source_path") or "").strip()
-        for lab in labs
-        if str(lab.get("source_path") or "").strip()
-    }
-    if not retained_source_paths:
-        return note_source_path
-    if len(retained_source_paths) > 1:
-        raise LabSyncError(
-            f"lab note has conflicting source_path values: {sorted(retained_source_paths)}"
-        )
-    return retained_source_paths.pop()
-
-
 def main() -> int:
     args = parse_args()
     root = repo_root()
@@ -328,10 +304,15 @@ def main() -> int:
                 "Run: python scripts/cache.py refresh --dataset loinc"
             )
             return 1
-        notes_updated, cells_filled = repair_lab_loinc_codes(vault_root, loinc_index)
-        print(
-            f"LOINC repair completed: {cells_filled} cell(s) filled across {notes_updated} note(s)."
-        )
+        with sqlite3.connect(db_path) as conn:
+            rows_filled = fill_blank_loinc_codes_in_db(conn, loinc_index)
+            conn.commit()
+            if rows_filled:
+                for (person_id,) in conn.execute(
+                    "SELECT DISTINCT person_id FROM lab_results ORDER BY person_id"
+                ).fetchall():
+                    refresh_lab_dependent_reports(conn, vault_root, str(person_id))
+        print(f"LOINC repair completed: {rows_filled} lab row(s) filled.")
         return 0
 
     if args.repair_trends:
@@ -359,7 +340,6 @@ def main() -> int:
             units_filled = backfill_lab_units_in_db(conn)
             junk_deleted = purge_non_result_lab_rows_in_db(conn)
             conn.commit()
-            notes_changed = repair_lab_units(vault_root)
             persons = [
                 row[0]
                 for row in conn.execute("SELECT DISTINCT person_id FROM lab_results").fetchall()
@@ -379,7 +359,6 @@ def main() -> int:
         print(
             "Unit repair completed: "
             f"{units_filled} DB unit(s) filled, {junk_deleted} non-result row(s) purged, "
-            f"{notes_changed} panel note(s) updated, "
             f"reports refreshed for {reports_refreshed} person(s)."
         )
         return 0
@@ -395,13 +374,8 @@ def main() -> int:
             return 1
         db_path = root / "data" / "famed.db"
         with sqlite3.connect(db_path) as conn:
-            notes_updated, cells_filled = repair_medication_rxnorm_cuis(
-                vault_root, rxnorm_index, conn
-            )
-        print(
-            "RxNorm repair completed: "
-            f"{cells_filled} cell(s) filled across {notes_updated} note(s)."
-        )
+            rows_filled = fill_blank_rxnorm_cuis_in_db(conn, rxnorm_index)
+        print(f"RxNorm repair completed: {rows_filled} medication row(s) filled.")
         return 0
 
     if args.validate_only:
@@ -433,8 +407,6 @@ def main() -> int:
     synced_persons = 0
     skipped_db_wins = 0
     quarantined = 0
-    synced_labs = 0
-    lab_person_ids_to_refresh: set[str] = set()
     errors: list[str] = []
     synced_persons_by_id: dict[str, dict[str, Any]] = {}
 
@@ -497,52 +469,9 @@ def main() -> int:
         for warning in check_relationship_age_plausibility(synced_persons_by_id):
             print(f"[relationship warning] {warning}")
 
-        lab_note_paths = sorted(
-            path for path in records_dir.glob("*/Labs/*.md") if not path.name.startswith("_")
-        )
-        for note_path in lab_note_paths:
-            try:
-                violations = validate_note_front_matter(note_path)
-                if violations:
-                    joined = "; ".join(violations)
-                    errors.append(f"{note_path.relative_to(vault_root)}: {joined}")
-                    continue
-
-                labs = load_labs_from_note(note_path)
-                source_path = lab_db_source_path(vault_root, note_path, labs)
-                note_source_path = str(note_path.relative_to(vault_root))
-                if source_path != note_source_path:
-                    cursor = conn.execute(
-                        "DELETE FROM lab_results WHERE source_path = ?",
-                        (note_source_path,),
-                    )
-                    if cursor.rowcount:
-                        person_id = str(labs[0].get("person_id") or "") if labs else None
-                        log_audit_event(
-                            conn,
-                            event_type=AUDIT_LAB_SOURCE_PATH_MIGRATED,
-                            subject_type="lab_panel",
-                            subject_id=person_id,
-                            source_path=source_path,
-                            status=STATE_PROCESSED,
-                            message=f"source key migrated from {note_source_path}",
-                        )
-                replace_lab_results_for_source_path(conn, source_path, labs)
-                synced_labs += len(labs)
-                if labs:
-                    lab_person_ids_to_refresh.add(str(labs[0]["person_id"]))
-            except (OSError, sqlite3.Error, PersonSyncError, LabSyncError) as exc:
-                errors.append(f"{note_path.relative_to(vault_root)}: {exc}")
-
-        for person_id in sorted(lab_person_ids_to_refresh):
-            try:
-                refresh_lab_dependent_reports(conn, vault_root, person_id)
-            except (OSError, sqlite3.Error, LabSyncError) as exc:
-                errors.append(f"{person_id}: failed to refresh lab-dependent reports: {exc}")
-
         conn.commit()
 
-    parts = [f"Synced {synced_persons} person note(s) and {synced_labs} lab note(s)."]
+    parts = [f"Synced {synced_persons} person note(s)."]
     if skipped_db_wins:
         parts.append(f"{skipped_db_wins} person(s) skipped (DB wins).")
     if quarantined:

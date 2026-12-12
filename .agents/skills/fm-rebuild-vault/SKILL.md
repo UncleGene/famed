@@ -110,7 +110,7 @@ metadata:
    provenance, vault artifacts, reports, ledger inputs, and volatile metadata.
    For a scoped non-DNA audit, inspect only the named tables, source outcomes,
    and vault paths with read-only comparisons and record the exclusions.
-9. Triage every discrepancy. `candidate_bug` identifies a structural mismatch, `contract_explained` requires a proved contract rule and remains visible, and `needs_review` must not be silently classified. Generated Lab and medication notes carrying `projection_role: source_evidence` remain reviewable evidence differences rather than canonical-data bugs; verify each note names one retained source. Compatible legacy retained-source notes receive the same review classification. Canonical DB and current-report differences retain their ordinary candidate status; dated user updates and corrections remain authority records rather than source evidence.
+9. Triage every discrepancy. `candidate_bug` identifies a structural mismatch, `contract_explained` requires a proved contract rule and remains visible, and `needs_review` must not be silently classified. Canonical DB and current-report differences retain their ordinary candidate status; a Lab or medication note in either vault is unexpected (ADR-045) and stays a candidate bug; dated user updates and corrections remain authority records.
 10. Fix confirmed implementation bugs through their owning workflow. Reprocess working storage only as a separately reviewed action; comparison itself never mutates it.
 11. To rerun after correcting a parser or classification, replace
     `--replay-medical` with `--resume-medical`; the command revalidates identity

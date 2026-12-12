@@ -11,6 +11,7 @@ from famed.setup import initialize_database
 from famed.user_fact_migration import UserFactMigrationError, migrate_legacy_user_fact_notes
 from famed.user_facts import (
     add_history_refutation,
+    add_lab_source_remark,
     add_user_history_updates,
     backup_database,
     load_history_refutations,
@@ -221,7 +222,41 @@ def test_setup_migrates_then_exports_and_backs_up_only_when_it_changed_something
     assert setup.main() == 0
     assert setup.main() == 0
 
-    assert len(list((tmp_path / "data" / "backups").iterdir())) == 1
+    backups = tmp_path / "data" / "backups"
+    assert len(list(backups.glob("famed-*.db"))) == 1
+    assert not list((tmp_path / "vault" / "Records").glob("*/Medications"))
     export = tmp_path / "data" / "exports" / f"{PERSON}-user-facts.md"
     assert "Synthetic Medicine" in export.read_text(encoding="utf-8")
     assert not (tmp_path / "vault" / NOTE).exists()
+
+
+def test_lab_source_remarks_are_stored_once_exported_and_rendered(tmp_path: Path) -> None:
+    from famed.lab_sync import write_lab_results_report
+
+    db = _database(tmp_path / "famed.db")
+    source = f"data/processed/{PERSON}/Labs/2099-01-01-panel.pdf"
+    with user_write(db, PERSON) as conn:
+        conn.execute(
+            "INSERT INTO lab_results (id, person_id, test_name, value, unit, observed_at, "
+            "source_type, source_path) VALUES ('l1', ?, 'Synthetic Analyte', 5, 'unit', "
+            "'2099-01-01', 'source_import', ?)",
+            (PERSON, source),
+        )
+        assert add_lab_source_remark(
+            conn, PERSON, source, "Specimen  was hemolyzed.", test_name="Synthetic Analyte"
+        )
+        assert not add_lab_source_remark(
+            conn, PERSON, source, "Specimen was hemolyzed.", test_name="Synthetic Analyte"
+        )
+        assert add_lab_source_remark(conn, PERSON, source, "Collected fasting.")
+
+    export = (tmp_path / "exports" / f"{PERSON}-user-facts.md").read_text(encoding="utf-8")
+    assert "Specimen was hemolyzed." in export
+    assert "(panel)" in export
+    with sqlite3.connect(db) as conn:
+        report_path, _ = write_lab_results_report(conn, tmp_path / "vault", PERSON)
+    assert report_path is not None
+    report = report_path.read_text(encoding="utf-8")
+    assert "## Source Remarks" in report
+    assert "- **Synthetic Analyte** (2099-01-01): Specimen was hemolyzed." in report
+    assert "- **Whole panel** (2099-01-01): Collected fasting." in report

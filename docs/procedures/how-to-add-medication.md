@@ -37,12 +37,10 @@ Use this procedure when you have a prescription list, supplement list, medicatio
 - Free-form prescription text/list files use AI-assisted fact extraction, then deterministic validation before persistence.
 - Supplement text lists use deterministic parsing when possible.
 - Medication CSV is accepted when it is already an export/support format; do not create CSV by hand just to satisfy the tool.
-- Each accepted retained source gets a labeled source-evidence note under
-  `Records/<person_id>/Medications/`. It preserves what that source reported;
-  use the linked Medication index to review evidence.
+- Accepted rows are stored in `famed.db`, each owned by its retained source
+  under `data/processed/<person_id>/Medications/`; there is no medication note.
 - Accepted rows refresh `Records/<person_id>/Reports/current-medications.md` and `Records/<person_id>/Reports/medication-conflicts.md`.
-- `current-medications.md` is the deduplicated, authority-aware current view;
-  source-evidence notes are not a substitute for that report.
+- `current-medications.md` is the deduplicated, authority-aware current view.
 
 ## Safety outcomes
 

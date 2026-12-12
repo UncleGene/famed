@@ -28,19 +28,12 @@ metadata:
 5. Verify post-conditions deterministically:
    - Every accepted source is either under `data/processed/<person_id>/<Category>/` or under `data/quarantine/` with an audit reason.
    - Generated vault notes link to retained source paths under `data/processed/`, not inbox or absolute paths.
-   - Generated Lab notes are source-scoped evidence projections
-     (`projection_role: source_evidence`) and never absorb rows from another
-     retained source. The Lab index/current/trend views label and link them.
-   - Generated medication source notes are likewise marked
-     `projection_role: source_evidence`, remain faithful to one retained
-     source, and are labeled in the Medication index.
-     `current-medications.md` remains the DB-backed canonical current view and
-     links that evidence index; dated user updates and corrections are not
-     source-evidence notes.
-   - Persisted DB rows reference the same retained source path as their evidence
-     note. A redundant equivalent fact may be skipped under a second source,
-     but that outcome must remain explicit while its source-evidence note stays
-     navigable.
+   - Lab and medication rows go only to `famed.db`, each owned by one
+     retained source (ADR-038); no Lab or medication note is written.
+     `lab-results.md` and `current-medications.md` are the current views.
+   - Persisted DB rows reference their retained source path. A redundant
+     equivalent fact may be skipped under a second source, but that outcome
+     must remain explicit in the ingestion log and audit event.
    - Configured per-person and family-level reports affected by the change have refreshed (ADR-014).
    - A cross-source medication dose/frequency contradiction preserves both source
      facts, writes one idempotent `medication_conflict_detected` audit event in

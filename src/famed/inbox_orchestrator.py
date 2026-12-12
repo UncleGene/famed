@@ -65,6 +65,7 @@ from famed.medication_sync import (
 from famed.person_sync import (
     PersonSyncError,
     apply_relationship_closure,
+    category_placeholder_note_path,
     check_relationship_age_plausibility,
     create_person_interactive,
     ensure_person_record_scaffold,
@@ -939,7 +940,6 @@ def _process_lab_source_through_orchestrator(
                 conn=conn,
                 vault_root=vault_root,
                 person_id=resolved_person_id,
-                source_file=source_file,
                 processed_source_path=processed_source_path,
                 checksum=checksum,
                 source_type=source_type,
@@ -1283,16 +1283,16 @@ def _execute_supplement_route(route: InboxRoute, root: Path) -> InboxExecution:
     )
     extraction = build_supplement_extraction(person_id, route.source_path)
     if extraction is not None:
-        note_path = _process_medication_fact_extraction(
+        persisted_source_path = _process_medication_fact_extraction(
             routed, root, extraction, source_type="supplement_list"
         )
-        if note_path is not None:
+        if persisted_source_path is not None:
             return InboxExecution(
                 route=routed,
                 exit_code=0,
                 action="executed",
                 final_state=STATE_PROCESSED,
-                message=f"supplement medication note: {note_path}",
+                message=f"supplement medication rows: {persisted_source_path}",
             )
         # Persistence failed; _process_medication_fact_extraction already
         # quarantined or logged the failure.
@@ -1454,25 +1454,23 @@ def _execute_medication_csv_route(route: InboxRoute, root: Path) -> InboxExecuti
                 document_date,
                 source_file,
             )
-            note_path = persist_medication_rows(
+            persist_medication_rows(
                 conn=conn,
                 vault_root=vault_root,
                 person_id=person_id,
-                source_file=source_file,
                 processed_source_path=processed_source_path,
                 checksum=checksum,
                 source_type=source_type,
                 rows=rows,
-                document_date=document_date,
             )
-            _delete_superseded_placeholder(vault_root, person_id, "Medications", source_file)
+            _delete_superseded_placeholder(vault_root, person_id, "History", source_file)
             conn.commit()
             return InboxExecution(
                 route=route,
                 exit_code=0,
                 action="executed",
                 final_state=STATE_PROCESSED,
-                message=f"medication CSV note: {note_path.relative_to(vault_root)}",
+                message=f"medication CSV rows: {processed_source_path}",
             )
         except (OSError, sqlite3.Error, MedicationSyncError) as exc:
             if source_file.exists():
@@ -1980,7 +1978,6 @@ def _process_history_review_source(
                     conn=conn,
                     vault_root=vault_root,
                     person_id=person_id,
-                    source_file=source_file,
                     processed_source_path=processed_source_path,
                     checksum=checksum,
                     source_type=source_type,
@@ -2009,16 +2006,10 @@ def _process_history_review_source(
                     conn=conn,
                     vault_root=vault_root,
                     person_id=person_id,
-                    source_file=source_file,
                     processed_source_path=processed_source_path,
                     checksum=checksum,
                     source_type=source_type,
                     rows=medication_rows,
-                    document_date=medication_document_date(
-                        medication_rows,
-                        document.document_date,
-                        str(route.relative_path),
-                    ),
                 )
             if vital_rows:
                 persist_vital_rows(
@@ -2194,20 +2185,18 @@ def _process_medication_fact_extraction(
                 document_date,
                 source_file,
             )
-            note_path = persist_medication_rows(
+            persist_medication_rows(
                 conn=conn,
                 vault_root=vault_root,
                 person_id=person_id,
-                source_file=source_file,
                 processed_source_path=processed_source_path,
                 checksum=checksum,
                 source_type=source_type,
                 rows=rows,
-                document_date=document_date,
             )
-            _delete_superseded_placeholder(vault_root, person_id, "Medications", source_file)
+            _delete_superseded_placeholder(vault_root, person_id, "History", source_file)
             conn.commit()
-            return str(note_path.relative_to(vault_root))
+            return processed_source_path
         except (OSError, sqlite3.Error, MedicationSyncError) as exc:
             if source_file.exists():
                 quarantine_medication_import_error(
@@ -2326,9 +2315,11 @@ def _process_multi_category_placeholder_source(route: InboxRoute, root: Path) ->
     ensure_person_record_scaffold(vault_root, route.person_id)
     note_paths = []
     for category_dir_name in category_dir_names:
-        category_dir = vault_root / "Records" / route.person_id / category_dir_name
+        note_path = category_placeholder_note_path(
+            vault_root / "Records" / route.person_id, category_dir_name, retained_source.stem
+        )
+        category_dir = note_path.parent
         category_dir.mkdir(parents=True, exist_ok=True)
-        note_path = category_dir / f"{retained_source.stem}-placeholder.md"
         _write_placeholder_note(
             note_path,
             person_id=route.person_id,
@@ -2339,7 +2330,7 @@ def _process_multi_category_placeholder_source(route: InboxRoute, root: Path) ->
         )
         display_name = load_person_display_name(vault_root, route.person_id)
         write_category_index_note(
-            category_dir, route.person_id, category_dir_name, display_name=display_name
+            category_dir, route.person_id, category_dir.name, display_name=display_name
         )
         note_paths.append(str(note_path.relative_to(vault_root)))
 
@@ -2401,9 +2392,11 @@ def _process_placeholder_source(route: InboxRoute, root: Path) -> str:
     source_type = route.source_path.suffix.lower().lstrip(".") or "file"
 
     ensure_person_record_scaffold(vault_root, route.person_id)
-    category_dir = vault_root / "Records" / route.person_id / category_dir_name
+    note_path = category_placeholder_note_path(
+        vault_root / "Records" / route.person_id, category_dir_name, retained_source.stem
+    )
+    category_dir = note_path.parent
     category_dir.mkdir(parents=True, exist_ok=True)
-    note_path = category_dir / f"{retained_source.stem}-placeholder.md"
     _write_placeholder_note(
         note_path,
         person_id=route.person_id,
@@ -2414,7 +2407,7 @@ def _process_placeholder_source(route: InboxRoute, root: Path) -> str:
     )
     display_name = load_person_display_name(vault_root, route.person_id)
     write_category_index_note(
-        category_dir, route.person_id, category_dir_name, display_name=display_name
+        category_dir, route.person_id, category_dir.name, display_name=display_name
     )
     note_source_path = str(note_path.relative_to(vault_root))
 

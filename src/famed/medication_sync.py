@@ -8,7 +8,7 @@ import hashlib
 import json
 import re
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -29,17 +29,14 @@ from famed.dependent_reports import (
     refresh_medication_dependent_reports,
 )
 from famed.import_labs import (
-    display_source_file_name,
     retain_processed_source,
     retain_source_file,
-    slugify_filename,
     source_stem_without_redundant_date_prefix,
 )
 from famed.lab_sync import log_ingestion_event, source_file_checksum, write_category_index_note
 from famed.person_sync import (
     ensure_person_record_scaffold,
     load_person_display_name,
-    parse_front_matter,
 )
 from famed.reference_cache import load_rxnorm_index, lookup_rxnorm_cui
 from famed.reprocess_sources import ReprocessError, ReprocessResult, retained_source_reference
@@ -51,7 +48,6 @@ from famed.storage_contract import (
     AUDIT_MEDICATION_DEDUPLICATED_ROW_RESTORED,
     AUDIT_MEDICATION_IMPORT_ACCEPTED,
     AUDIT_MEDICATION_REDUNDANT_ROW_SUPERSEDED,
-    AUDIT_MEDICATION_SOURCE_NOTE_RETIRED,
     AUDIT_MEDICATION_SOURCE_REPROCESSED,
     AUDIT_SKIPPED_USER_CORRECTION,
     AUDIT_USER_CORRECTION_REVOKED,
@@ -1193,9 +1189,9 @@ def _rematerialize_orphaned_medication_facts(
     A cross-source redundant row is skipped because an equivalent row already
     exists elsewhere. When that owning row is later removed — typically because
     its own source is reprocessed and no longer yields the fact — the fact would
-    otherwise disappear from the canonical store while still rendering in every
-    source-evidence note. Restoring it under the source that does state it keeps
-    canonical data and retained evidence in agreement (ADR-038).
+    otherwise disappear from the canonical store. Restoring it under the source
+    that does state it keeps canonical data and retained evidence in agreement
+    (ADR-038).
     """
     links = load_dedup_links(conn, subject_type=DEDUP_SUBJECT_MEDICATION, person_ids=person_ids)
     for link_id, person_id, suppressed_source_path, payload in links:
@@ -1502,205 +1498,6 @@ def remove_imported_medications_for_source_prefix(
     return int(cursor.rowcount if cursor.rowcount is not None else 0)
 
 
-def render_medication_note(
-    medications: list[dict[str, Any]],
-    *,
-    source_file_name: str,
-    source_path: str,
-) -> str:
-    if not medications:
-        raise MedicationSyncError("at least one medication is required to render a note")
-    person_ids = {row["person_id"] for row in medications}
-    if len(person_ids) != 1:
-        raise MedicationSyncError("all medications in one note must belong to one person_id")
-
-    front_matter: dict[str, Any] = {
-        "person_id": medications[0]["person_id"],
-        "record_type": "medication",
-        "source_file_name": source_file_name,
-        "source_path": source_path,
-        "projection_role": "source_evidence",
-    }
-    yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
-
-    table_rows = [
-        (
-            "| medication_name | medication_type | rxnorm_cui | dose | frequency | "
-            "status | start_date | end_date | evidence |"
-        ),
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-    ]
-    for row in medications:
-        table_rows.append(
-            "| "
-            + " | ".join(
-                [
-                    _markdown_table_cell(row.get("medication_name")),
-                    _markdown_table_cell(row.get("medication_type", "prescription")),
-                    _render_rxnorm_cell(row.get("rxnorm_cui")),
-                    _markdown_table_cell(row.get("dose")),
-                    _markdown_table_cell(row.get("frequency")),
-                    _markdown_table_cell(row.get("status")),
-                    _markdown_table_cell(row.get("start_date")),
-                    _markdown_table_cell(row.get("end_date")),
-                    _markdown_table_cell(row.get("evidence_snippet")),
-                ]
-            )
-            + " |"
-        )
-
-    return (
-        f"---\n{yaml_block}\n---\n\n"
-        "# Medication List\n\n"
-        "[[_index|← Medications]]\n\n"
-        "## Medications\n\n"
-        f"{chr(10).join(table_rows)}\n\n"
-        "## Notes\n"
-    )
-
-
-def write_medication_note(
-    note_path: Path,
-    medications: list[dict[str, Any]],
-    *,
-    source_file_name: str,
-    source_path: str,
-) -> str:
-    """Regenerate source evidence while preserving the user-editable Notes section."""
-    fresh = render_medication_note(
-        medications,
-        source_file_name=source_file_name,
-        source_path=source_path,
-    )
-    if not note_path.exists():
-        note_path.write_text(fresh, encoding="utf-8")
-        return fresh
-
-    existing = note_path.read_text(encoding="utf-8")
-    marker = "\n## Notes"
-    existing_pos = existing.rfind(marker)
-    fresh_pos = fresh.rfind(marker)
-    updated = (
-        fresh
-        if existing_pos == -1 or fresh_pos == -1
-        else fresh[:fresh_pos] + existing[existing_pos:]
-    )
-    note_path.write_text(updated, encoding="utf-8")
-    return updated
-
-
-def _empty_medication_source_note_candidates(
-    *,
-    vault_root: Path,
-    person_id: str,
-    source_paths: Sequence[str],
-) -> dict[str, list[Path]]:
-    medication_dir = vault_root / "Records" / person_id / "Medications"
-    if not medication_dir.is_dir():
-        return {}
-
-    source_path_set = set(source_paths)
-    candidates_by_source: dict[str, list[Path]] = {}
-    for note_path in sorted(medication_dir.glob("*.md")):
-        if note_path.name.startswith("_"):
-            continue
-        try:
-            content = note_path.read_text(encoding="utf-8")
-            front_matter = parse_front_matter(content)
-        except (OSError, ValueError):
-            continue
-        if (
-            front_matter.get("record_type") != "medication"
-            or front_matter.get("source_path") not in source_path_set
-            or front_matter.get("projection_role") not in {None, "source_evidence"}
-        ):
-            continue
-        note_source_path = str(front_matter["source_path"])
-        notes_marker = "\n## Notes"
-        notes_position = content.rfind(notes_marker)
-        user_notes = (
-            content[notes_position + len(notes_marker) :].strip() if notes_position != -1 else ""
-        )
-        if user_notes:
-            raise MedicationSyncError(
-                "cannot retire empty medication source note with user-authored Notes content: "
-                f"{note_path.relative_to(vault_root)}"
-            )
-        candidates_by_source.setdefault(note_source_path, []).append(note_path)
-    return candidates_by_source
-
-
-def validate_empty_medication_source_note_retirement(
-    *,
-    vault_root: Path,
-    person_id: str,
-    source_paths: Sequence[str],
-) -> None:
-    """Verify that exact source-evidence notes can be retired without data loss."""
-    _empty_medication_source_note_candidates(
-        vault_root=vault_root,
-        person_id=person_id,
-        source_paths=source_paths,
-    )
-
-
-def retire_empty_medication_source_notes(
-    *,
-    conn: sqlite3.Connection,
-    vault_root: Path,
-    person_id: str,
-    source_paths: Sequence[str],
-) -> list[Path]:
-    """Remove stale generated notes when a source yields no medication facts.
-
-    Only exact source-bound medication notes are eligible. A legacy note without
-    ``projection_role`` is compatible, but any content beneath ``## Notes``
-    blocks retirement so reprocessing cannot silently discard user-authored
-    context.
-    """
-    candidates_by_source = _empty_medication_source_note_candidates(
-        vault_root=vault_root,
-        person_id=person_id,
-        source_paths=source_paths,
-    )
-
-    if not candidates_by_source:
-        return []
-
-    medication_dir = vault_root / "Records" / person_id / "Medications"
-    candidates = [
-        note_path
-        for source_candidates in candidates_by_source.values()
-        for note_path in source_candidates
-    ]
-    for note_path in candidates:
-        note_path.unlink()
-    display_name = load_person_display_name(vault_root, person_id)
-    write_category_index_note(
-        medication_dir,
-        person_id,
-        "Medications",
-        display_name=display_name,
-    )
-    for source_path, source_candidates in candidates_by_source.items():
-        note_paths = ", ".join(
-            path.relative_to(vault_root).as_posix() for path in source_candidates
-        )
-        log_audit_event(
-            conn,
-            event_type=AUDIT_MEDICATION_SOURCE_NOTE_RETIRED,
-            subject_type="medication",
-            subject_id=person_id,
-            source_path=source_path,
-            status=STATE_PROCESSED,
-            message=(
-                "retired generated medication source note after exact source reprocessing "
-                f"yielded no accepted medication facts: {note_paths}"
-            ),
-        )
-    return candidates
-
-
 def _markdown_table_cell(value: Any) -> str:
     return str(value or "").replace("|", "\\|").replace("\n", " ")
 
@@ -1708,19 +1505,6 @@ def _markdown_table_cell(value: Any) -> str:
 def _render_rxnorm_cell(value: Any) -> str:
     normalized = _normalize_optional_text(str(value)) if value is not None else None
     return normalized or "unresolved"
-
-
-def medication_note_path(
-    person_medications_dir: Path,
-    document_date: str | None,
-    source_file: Path,
-) -> Path:
-    date_prefix = document_date or "undated"
-    slug = slugify_filename(
-        source_stem_without_redundant_date_prefix(source_file.stem, document_date)
-    )
-    suffix = "" if slug.endswith("-medications") else "-medications"
-    return person_medications_dir / f"{date_prefix}-{slug}{suffix}.md"
 
 
 def _user_suppressed_medications(
@@ -2376,11 +2160,9 @@ def write_current_medications_report(
     }
     yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
 
-    evidence_link = _medication_source_evidence_index_link(vault_root, person_id)
     sections: list[str] = [
         f"---\n{yaml_block}\n---\n",
         "# Current Medications\n",
-        f"{evidence_link}\n" if evidence_link else "",
         "\n".join(render_allergy_section(conn, person_id)),
         _render_grouped_medication_sections(all_meds),
     ]
@@ -2392,25 +2174,6 @@ def write_current_medications_report(
         person_reports_dir, person_id, "Reports", note_label="report", display_name=display_name
     )
     return report_path
-
-
-def _medication_source_evidence_index_link(
-    vault_root: Path,
-    person_id: str,
-) -> str | None:
-    medication_dir = vault_root / "Records" / person_id / "Medications"
-    if not medication_dir.exists():
-        return None
-    for note_path in medication_dir.glob("*.md"):
-        if note_path.name.startswith("_"):
-            continue
-        try:
-            front_matter = parse_front_matter(note_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if front_matter.get("projection_role") == "source_evidence":
-            return f"[[Records/{person_id}/Medications/_index|Medication source evidence]]"
-    return None
 
 
 def build_medication_conflicts_from_db(
@@ -2894,36 +2657,15 @@ def persist_medication_rows(
     conn: sqlite3.Connection,
     vault_root: Path,
     person_id: str,
-    source_file: Path,
     processed_source_path: str,
     checksum: str,
     source_type: str,
     rows: list[dict[str, Any]],
-    document_date: str | None,
     retained_source: bool = False,
-    source_file_name: str | None = None,
     refresh_reports: bool = True,
-) -> Path:
+) -> None:
+    """Persist *rows* as ``medications`` rows owned by *processed_source_path* (ADR-045)."""
     ensure_person_record_scaffold(vault_root, person_id)
-    person_medications_dir = vault_root / "Records" / person_id / "Medications"
-    person_medications_dir.mkdir(parents=True, exist_ok=True)
-
-    note_path = medication_note_path(person_medications_dir, document_date, source_file)
-    write_medication_note(
-        note_path,
-        rows,
-        source_file_name=source_file_name or display_source_file_name(source_file, document_date),
-        source_path=processed_source_path,
-    )
-    display_name = load_person_display_name(vault_root, person_id)
-    write_category_index_note(
-        person_medications_dir,
-        person_id,
-        "Medications",
-        display_name=display_name,
-    )
-
-    note_source_path = str(note_path.relative_to(vault_root))
     persisted_rows = [{**row, "source_type": source_type} for row in rows]
     replace_medications_for_source_path(conn, processed_source_path, persisted_rows)
     if retained_source:
@@ -2935,7 +2677,7 @@ def persist_medication_rows(
                 source_path=processed_source_path,
                 person_id=person_id,
             )
-    message_prefix = "reprocessed note" if retained_source else "medication note"
+    message_prefix = "reprocessed medication rows" if retained_source else "medication rows"
     audit_event = (
         AUDIT_MEDICATION_SOURCE_REPROCESSED if retained_source else AUDIT_MEDICATION_IMPORT_ACCEPTED
     )
@@ -2945,7 +2687,7 @@ def persist_medication_rows(
         source_path=processed_source_path,
         source_checksum=checksum,
         status=STATE_PROCESSED,
-        message=f"{message_prefix}: {note_source_path}",
+        message=f"{message_prefix}: {len(rows)}",
     )
     log_audit_event(
         conn,
@@ -2954,146 +2696,34 @@ def persist_medication_rows(
         subject_id=person_id,
         source_path=processed_source_path,
         status=STATE_PROCESSED,
-        message=f"{message_prefix}: {note_source_path}",
+        message=f"{message_prefix}: {len(rows)}",
     )
     if refresh_reports:
         write_current_medications_report(vault_root, person_id, conn)
         write_medication_conflicts_report(conn, vault_root, person_id)
         refresh_medication_dependent_reports(conn, vault_root, person_id)
         refresh_fhir_dependent_export(conn, vault_root, person_id)
-    return note_path
 
 
-def _fill_rxnorm_in_table_line(line: str, rxnorm_index: dict[str, str]) -> tuple[str, bool]:
-    """Return (updated_line, changed) with rxnorm_cui cell filled if it was blank.
+def fill_blank_rxnorm_cuis_in_db(conn: sqlite3.Connection, rxnorm_index: dict[str, str]) -> int:
+    """Fill blank ``rxnorm_cui`` values in ``medications`` from *rxnorm_index*.
 
-    Expects a pipe-separated Markdown table row from a medication note.
-    Table layout: | medication_name | medication_type | rxnorm_cui | ...
-    Existing non-blank CUIs are never overwritten.
-    """
-    parts = line.split("|")
-    # layout: ['', ' medication_name ', ' medication_type ', ' rxnorm_cui ', ..., '']
-    if len(parts) < 11:
-        return line, False
-    medication_name = parts[1].strip()
-    if not medication_name:
-        return line, False
-    if parts[3].strip():
-        return line, False
-    cui = lookup_rxnorm_cui(medication_name, rxnorm_index)
-    if not cui:
-        return line, False
-    parts[3] = f" {cui} "
-    return "|".join(parts), True
-
-
-def repair_medication_rxnorm_cuis(
-    vault_root: Path,
-    rxnorm_index: dict[str, str],
-    conn: sqlite3.Connection | None = None,
-) -> tuple[int, int]:
-    """Fill blank rxnorm_cui cells in medication vault notes and optionally the DB.
-
-    Reads every non-index ``*.md`` note under ``Records/*/Medications/``, finds rows
-    in the Medications table where the ``rxnorm_cui`` cell is empty, looks up the CUI
-    from *rxnorm_index* by ``medication_name``, and writes the note back only when at
-    least one cell changed.  Existing non-blank CUIs are never overwritten.
-
-    When *conn* is provided, also updates null ``rxnorm_cui`` values in the
-    ``medications`` DB table.
-
-    Returns ``(notes_updated, cells_filled)``.
+    Existing CUIs are never overwritten. Returns the number of rows filled.
     """
     if not rxnorm_index:
-        return 0, 0
-
-    records_root = vault_root / "Records"
-    if not records_root.is_dir():
-        return 0, 0
-
-    notes_updated = 0
-    cells_filled = 0
-
-    for note_path in sorted(records_root.glob("*/Medications/*.md")):
-        if note_path.name.startswith("_"):
-            continue
-
-        try:
-            content = note_path.read_text(encoding="utf-8")
-        except OSError:
-            continue
-
-        try:
-            front_matter = parse_front_matter(content)
-        except ValueError:
-            continue
-
-        if front_matter.get("record_type") != "medication":
-            continue
-
-        lines = content.splitlines(keepends=True)
-        in_table = False
-        past_alignment = False
-        updated_lines: list[str] = []
-        note_changed = False
-
-        for line in lines:
-            line_content = line.rstrip("\r\n")
-            line_ending = line[len(line_content) :]
-            stripped = line_content.strip()
-
-            if (
-                not in_table
-                and stripped.startswith("| medication_name ")
-                and stripped.endswith("|")
-            ):
-                in_table = True
-                past_alignment = False
-                updated_lines.append(line)
-                continue
-
-            if in_table and not past_alignment:
-                if stripped.startswith("| ---"):
-                    past_alignment = True
-                updated_lines.append(line)
-                continue
-
-            if in_table and past_alignment:
-                if not stripped.startswith("|"):
-                    in_table = False
-                    updated_lines.append(line)
-                    continue
-                new_content, changed = _fill_rxnorm_in_table_line(line_content, rxnorm_index)
-                if changed:
-                    updated_lines.append(new_content + line_ending)
-                    cells_filled += 1
-                    note_changed = True
-                else:
-                    updated_lines.append(line)
-                continue
-
-            updated_lines.append(line)
-
-        if note_changed:
-            note_path.write_text("".join(updated_lines), encoding="utf-8")
-            notes_updated += 1
-
-    if conn is not None:
-        cursor = conn.execute(
-            "SELECT rowid, medication_name FROM medications WHERE rxnorm_cui IS NULL"
-        )
-        db_rows = cursor.fetchall()
-        for rowid, medication_name in db_rows:
-            if not medication_name:
-                continue
-            cui = lookup_rxnorm_cui(str(medication_name), rxnorm_index)
-            if cui:
-                conn.execute(
-                    "UPDATE medications SET rxnorm_cui = ? WHERE rowid = ?",
-                    (cui, rowid),
-                )
-
-    return notes_updated, cells_filled
+        return 0
+    filled = 0
+    rows = conn.execute(
+        "SELECT rowid, medication_name FROM medications "
+        "WHERE rxnorm_cui IS NULL OR TRIM(rxnorm_cui) = ''"
+    ).fetchall()
+    for rowid, medication_name in rows:
+        cui = lookup_rxnorm_cui(str(medication_name or ""), rxnorm_index)
+        if cui:
+            filled += conn.execute(
+                "UPDATE medications SET rxnorm_cui = ? WHERE rowid = ?", (cui, rowid)
+            ).rowcount
+    return filled
 
 
 def reprocess_retained_supplement_source(
@@ -3135,18 +2765,17 @@ def reprocess_retained_supplement_source(
         source_path_prefix=source_path_prefix,
     )
     checksum = source_file_checksum(source_path)
-    document_date = medication_document_date(rows, extraction.document_date, source_path.name)
+    # Fails closed on an invalid or ambiguous document date before persistence.
+    medication_document_date(rows, extraction.document_date, source_path.name)
 
     persist_medication_rows(
         conn=conn,
         vault_root=vault_root,
         person_id=person_id,
-        source_file=source_path,
         processed_source_path=processed_source_path,
         checksum=checksum,
         source_type="supplement_list",
         rows=rows,
-        document_date=document_date,
         retained_source=True,
         refresh_reports=refresh_reports,
     )

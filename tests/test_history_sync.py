@@ -24,7 +24,7 @@ from famed.history_sync import (
     _history_digest_chronic_label,
     _history_digest_label,
     _history_medical_area,
-    _load_markdown_table_rows,
+    _history_support_context,
     _medication_identity_and_status,
     _render_facts_grouped,
     _suppress_unchanged_medication_repeats,
@@ -38,8 +38,16 @@ from famed.history_sync import (
     remove_history_review_note_without_facts,
     write_medical_history_summary_report,
 )
+from famed.record_tables import ensure_record_tables
 from famed.setup import SCHEMA_SQL
 from famed.storage_contract import AUDIT_EVENTS_SCHEMA_SQL
+
+
+def _schema_conn() -> sqlite3.Connection:
+    """An in-memory famed.db with the record schema the History readers query."""
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(SCHEMA_SQL)
+    return conn
 
 
 def _history_fact_extraction_payload(
@@ -151,9 +159,7 @@ def test_write_medical_history_summary_report_creates_report() -> None:
             source_file_name="visit.pdf",
         )
 
-        count = write_medical_history_summary_report(
-            sqlite3.connect(":memory:"), vault_root, "dummy_alice"
-        )
+        count = write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
         assert report.exists()
@@ -192,7 +198,7 @@ def test_write_medical_history_summary_report_sorts_dated_before_undated() -> No
             source_file_name="j.pdf",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -216,7 +222,7 @@ def test_write_medical_history_summary_report_null_dates_shown_as_undated() -> N
             source_file_name="x.pdf",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -259,7 +265,7 @@ def test_history_summary_compacts_multiple_archive_members_to_archive_path() -> 
                 encoding="utf-8",
             )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -282,7 +288,7 @@ def test_write_medical_history_summary_report_registers_in_reports_index() -> No
             source_file_name="v.pdf",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         index = vault_root / "Records" / "dummy_alice" / "Reports" / "_index.md"
         assert index.exists()
@@ -302,8 +308,8 @@ def test_write_medical_history_summary_report_is_idempotent() -> None:
             source_file_name="v.pdf",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
         content = report.read_text(encoding="utf-8")
@@ -316,9 +322,7 @@ def test_write_medical_history_summary_report_returns_zero_for_no_notes() -> Non
         tmp_path = Path(td)
         vault_root, _ = _scaffold(tmp_path, "dummy_alice")
 
-        count = write_medical_history_summary_report(
-            sqlite3.connect(":memory:"), vault_root, "dummy_alice"
-        )
+        count = write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         assert count == 0
         report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -352,9 +356,7 @@ def test_write_medical_history_summary_report_skips_index_and_non_history_notes(
             source_file_name="r.pdf",
         )
 
-        count = write_medical_history_summary_report(
-            sqlite3.connect(":memory:"), vault_root, "dummy_alice"
-        )
+        count = write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         assert count == 1
         content = (
@@ -386,7 +388,7 @@ def test_backfill_history_reports_covers_all_persons_with_history() -> None:
         (vault_root / "Records" / "dummy_carol" / "History").mkdir(parents=True)
         (vault_root / "Records" / "dummy_carol" / "Reports").mkdir(parents=True)
 
-        result = backfill_history_reports(sqlite3.connect(":memory:"), vault_root)
+        result = backfill_history_reports(_schema_conn(), vault_root)
 
         assert set(result.keys()) == {"dummy_alice", "dummy_bob"}
         assert result["dummy_alice"] == 1
@@ -402,7 +404,7 @@ def test_backfill_history_reports_covers_all_persons_with_history() -> None:
 
 
 def _make_db() -> sqlite3.Connection:
-    conn = sqlite3.connect(":memory:")
+    conn = _schema_conn()
     conn.executescript(SCHEMA_SQL + AUDIT_EVENTS_SCHEMA_SQL)
     return conn
 
@@ -788,9 +790,7 @@ def test_write_medical_history_summary_report_shows_accepted_facts() -> None:
             encoding="utf-8",
         )
 
-        count = write_medical_history_summary_report(
-            sqlite3.connect(":memory:"), vault_root, "dummy_alice"
-        )
+        count = write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         assert count == 1
         content = (
@@ -816,7 +816,7 @@ def test_summary_reads_user_history_updates_from_the_db_not_legacy_notes() -> No
             "| Legacy note fact | finding | 2023-05-30 |  |\n",
             encoding="utf-8",
         )
-        conn = sqlite3.connect(":memory:")
+        conn = _schema_conn()
         add_user_history_updates(
             conn,
             "dummy_alice",
@@ -878,7 +878,7 @@ def test_write_medical_history_summary_report_groups_facts_by_medical_topic() ->
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
         content = report.read_text(encoding="utf-8")
@@ -940,7 +940,7 @@ def test_write_medical_history_summary_report_renders_structured_digest() -> Non
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -988,7 +988,7 @@ def test_write_medical_history_summary_report_digest_sorted_chronologically() ->
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1053,7 +1053,7 @@ def test_write_medical_history_summary_report_routes_psychiatric_injury_respirat
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1119,7 +1119,7 @@ def test_write_medical_history_summary_report_digest_shows_allowlist_fallback() 
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1162,7 +1162,7 @@ def test_write_medical_history_summary_report_deduplicates_same_grouped_fact_acr
                 encoding="utf-8",
             )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1202,7 +1202,7 @@ def test_write_medical_history_summary_report_deduplicates_same_dated_fact_acros
                 encoding="utf-8",
             )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1272,7 +1272,7 @@ def test_history_summary_deduplicates_same_day_mammogram_screening_aliases() -> 
                 encoding="utf-8",
             )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1314,7 +1314,7 @@ def test_history_summary_keeps_distinct_same_day_screenings() -> None:
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1364,7 +1364,7 @@ def test_history_summary_deduplicates_equivalent_follow_up_facts() -> None:
                 encoding="utf-8",
             )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1415,7 +1415,7 @@ def test_write_medical_history_summary_report_groups_related_knee_and_colonoscop
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1463,7 +1463,7 @@ def test_write_medical_history_summary_report_moves_history_entries_to_context()
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1520,7 +1520,7 @@ def test_write_medical_history_summary_report_hides_negative_boilerplate_facts()
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1608,7 +1608,7 @@ def test_write_medical_history_summary_report_routes_heartburn_and_preventive_it
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1701,7 +1701,7 @@ def test_write_medical_history_summary_report_suppresses_same_day_composite_fact
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1757,7 +1757,7 @@ def test_repeated_short_fragment_does_not_wrongly_mark_long_fact_as_composite() 
                 accepted_facts=[fragment_fact],
             )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1779,7 +1779,7 @@ def test_write_medical_history_summary_report_needs_review_no_facts_table() -> N
             verification_status="needs_review",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1804,7 +1804,7 @@ def test_write_medical_history_summary_report_ignores_deleted_no_fact_notes() ->
         )
         note_path.unlink()
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
         assert not report.exists()
@@ -2109,7 +2109,7 @@ def test_write_medical_history_summary_report_shows_value_unit_confidence() -> N
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -2168,7 +2168,7 @@ def test_write_medical_history_summary_report_ignores_implausible_bmi_in_earlier
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -2177,62 +2177,30 @@ def test_write_medical_history_summary_report_ignores_implausible_bmi_in_earlier
         assert "26.13-61.55 kg/m2" not in content
 
 
-def test_load_markdown_table_rows_skips_needs_review_vitals_notes() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        vault_root = tmp_path / "vault"
-        vitals_dir = vault_root / "Records" / "dummy_alice" / "Vitals"
-        vitals_dir.mkdir(parents=True)
-
-        (vitals_dir / "2021-01-10-reviewed-vitals-review.md").write_text(
-            "\n".join(
-                [
-                    "---",
-                    "person_id: dummy_alice",
-                    "record_type: vitals",
-                    "verification_status: accepted",
-                    "---",
-                    "",
-                    "## Candidate Vital Signs",
-                    "",
-                    "| vital_name | value | unit |",
-                    "| --- | --- | --- |",
-                    "| blood pressure systolic | 118 | mm Hg |",
-                    "",
-                ]
-            ),
-            encoding="utf-8",
-        )
-        (vitals_dir / "2021-01-11-needs-review-vitals-review.md").write_text(
-            "\n".join(
-                [
-                    "---",
-                    "person_id: dummy_alice",
-                    "record_type: vitals",
-                    "verification_status: needs_review",
-                    "---",
-                    "",
-                    "## Candidate Vital Signs",
-                    "",
-                    "| vital_name | value | unit |",
-                    "| --- | --- | --- |",
-                    "| blood pressure systolic | 180 | mm Hg |",
-                    "",
-                ]
-            ),
-            encoding="utf-8",
+def test_history_support_context_skips_needs_review_vitals() -> None:
+    conn = _schema_conn()
+    ensure_record_tables(conn)
+    for note, ordinal, status, value in (
+        ("reviewed.md", 0, "accepted", "118"),
+        ("candidate.md", 0, "needs_review", "180"),
+    ):
+        conn.execute(
+            "INSERT INTO vitals (note_path, ordinal, person_id, verification_status, "
+            "vital_name, value, unit, observed_at) VALUES (?, ?, 'dummy_alice', ?, "
+            "'blood pressure systolic', ?, 'mm Hg', '2099-01-10')",
+            (note, ordinal, status, value),
         )
 
-        rows = _load_markdown_table_rows(vault_root, "dummy_alice", "Vitals")
+    context = _history_support_context(conn, "dummy_alice", [])
 
-        assert rows == [
-            {
-                "vital_name": "blood pressure systolic",
-                "value": "118",
-                "unit": "mm Hg",
-                "source_note": "2021-01-10-reviewed-vitals-review.md",
-            }
-        ]
+    assert context.vitals == [
+        {
+            "vital_name": "blood pressure systolic",
+            "value": "118",
+            "unit": "mm Hg",
+            "observed_at": "2099-01-10",
+        }
+    ]
 
 
 def test_extract_structured_history_facts_from_note_parses_vitals_and_visit_diagnoses() -> None:
@@ -3441,7 +3409,7 @@ def _reprocess_ccda_fixture_twice(
         with zipfile.ZipFile(archive_path, "w") as archive:
             archive.write(source_xml, arcname="IHE_XDM/Dummy Person/DOC0001.XML")
 
-        conn = sqlite3.connect(":memory:")
+        conn = _schema_conn()
         conn.executescript(SCHEMA_SQL + AUDIT_EVENTS_SCHEMA_SQL)
         conn.execute(
             "INSERT INTO persons (id, display_name) VALUES ('dummy_person', 'Dummy Person')"
@@ -3533,24 +3501,7 @@ def test_reprocess_retained_history_source_xml_creates_note_and_audit(
         source_path = history_dir / "2019-10-31-221031-visitsummary.xml"
         _make_ccda_xml(source_path, title="Visit Summary", date="20191031")
         processed_source_path = source_path.relative_to(tmp).as_posix()
-        medication_dir = vault_root / "Records" / "dummy_alice" / "Medications"
-        medication_dir.mkdir(parents=True)
-        stale_medication_note = medication_dir / "2019-10-31-visitsummary-medications.md"
-        stale_medication_note.write_text(
-            "---\n"
-            "person_id: dummy_alice\n"
-            "record_type: medication\n"
-            f"source_path: {processed_source_path}\n"
-            "---\n\n"
-            "# Medication List\n\n"
-            "## Medications\n\n"
-            "| medication_name | medication_type | status |\n"
-            "| --- | --- | --- |\n"
-            "| No known medications | prescription | active |\n",
-            encoding="utf-8",
-        )
-
-        conn = sqlite3.connect(":memory:")
+        conn = _schema_conn()
         conn.executescript(SCHEMA_SQL + AUDIT_EVENTS_SCHEMA_SQL)
         conn.execute(
             """
@@ -3608,8 +3559,6 @@ def test_reprocess_retained_history_source_xml_creates_note_and_audit(
         event_types = {r[0] for r in rows}
         assert AUDIT_DEPENDENT_OUTPUT_MARKED_STALE in event_types
         assert AUDIT_HISTORY_SOURCE_REPROCESSED in event_types
-        assert "medication_source_note_retired" in event_types
-        assert not stale_medication_note.exists()
         assert conn.execute(
             "SELECT COUNT(*) FROM medications WHERE source_path = ?",
             (processed_source_path,),
@@ -3655,7 +3604,7 @@ def test_reprocess_retained_history_source_refuses_to_clear_accepted_facts() -> 
             encoding="utf-8",
         )
         original = note_path.read_bytes()
-        conn = sqlite3.connect(":memory:")
+        conn = _schema_conn()
         conn.executescript(SCHEMA_SQL + AUDIT_EVENTS_SCHEMA_SQL)
 
         unrelated_interpreter = StaticFactInterpreter(
@@ -3731,7 +3680,7 @@ def test_reprocess_history_source_replays_exact_bound_decision() -> None:
             payloads={(processed_source_path, "history"): payload},
             processed_root=processed_root,
         )
-        conn = sqlite3.connect(":memory:")
+        conn = _schema_conn()
         conn.executescript(SCHEMA_SQL + AUDIT_EVENTS_SCHEMA_SQL)
 
         reprocess_retained_history_source(
@@ -3770,7 +3719,7 @@ def test_reprocess_history_source_fails_closed_on_malformed_matching_note() -> N
             encoding="utf-8",
         )
         original = note_path.read_bytes()
-        conn = sqlite3.connect(":memory:")
+        conn = _schema_conn()
         conn.executescript(SCHEMA_SQL + AUDIT_EVENTS_SCHEMA_SQL)
 
         with pytest.raises(HistorySyncError, match="could not validate matching"):
@@ -3783,81 +3732,6 @@ def test_reprocess_history_source_fails_closed_on_malformed_matching_note() -> N
             )
 
         assert note_path.read_bytes() == original
-        assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone() == (0,)
-
-
-def test_reprocess_retained_history_source_preflights_protected_medication_note() -> None:
-    from famed.history_sync import reprocess_retained_history_source
-    from famed.medication_sync import MedicationSyncError
-
-    with tempfile.TemporaryDirectory() as td:
-        tmp = Path(td)
-        vault_root = tmp / "vault"
-        processed_root = tmp / "processed"
-        history_dir = processed_root / "dummy_alice" / "History"
-        history_dir.mkdir(parents=True)
-        source_path = history_dir / "2099-01-01-summary.xml"
-        _make_ccda_no_medications_xml(source_path)
-        processed_source_path = source_path.relative_to(tmp).as_posix()
-
-        medication_dir = vault_root / "Records" / "dummy_alice" / "Medications"
-        medication_dir.mkdir(parents=True)
-        note_path = medication_dir / "2099-01-01-summary-medications.md"
-        note_path.write_text(
-            "---\n"
-            "person_id: dummy_alice\n"
-            "record_type: medication\n"
-            "projection_role: source_evidence\n"
-            f"source_path: {processed_source_path}\n"
-            "---\n\n"
-            "# Medication List\n\n"
-            "## Notes\n\n"
-            "Keep this user-authored context.\n",
-            encoding="utf-8",
-        )
-        index_path = medication_dir / "_index.md"
-        index_path.write_text("original index", encoding="utf-8")
-        report_path = vault_root / "Records" / "dummy_alice" / "Reports" / "current-medications.md"
-        report_path.parent.mkdir(parents=True)
-        report_path.write_text("original report", encoding="utf-8")
-
-        conn = sqlite3.connect(":memory:")
-        conn.executescript(SCHEMA_SQL + AUDIT_EVENTS_SCHEMA_SQL)
-        conn.execute(
-            """
-            INSERT INTO medications (
-                id, person_id, medication_name, medication_type, status,
-                source_type, source_path
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                "protected-row",
-                "dummy_alice",
-                "Synthetic Medication",
-                "prescription",
-                "active",
-                "xml",
-                processed_source_path,
-            ),
-        )
-        note_before = note_path.read_bytes()
-        index_before = index_path.read_bytes()
-        report_before = report_path.read_bytes()
-        rows_before = conn.execute("SELECT * FROM medications ORDER BY id").fetchall()
-
-        with pytest.raises(MedicationSyncError, match="user-authored Notes content"):
-            reprocess_retained_history_source(
-                root=tmp,
-                vault_root=vault_root,
-                processed_root=processed_root,
-                conn=conn,
-                source_path=source_path,
-            )
-
-        assert conn.execute("SELECT * FROM medications ORDER BY id").fetchall() == rows_before
-        assert note_path.read_bytes() == note_before
-        assert index_path.read_bytes() == index_before
-        assert report_path.read_bytes() == report_before
         assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone() == (0,)
 
 
@@ -3875,7 +3749,7 @@ def test_reprocess_history_source_refreshes_fanned_out_categories() -> None:
         source_path = history_dir / "2019-10-31-ccda.xml"
         _make_mixed_ccda_xml(source_path)
 
-        conn = sqlite3.connect(":memory:")
+        conn = _schema_conn()
         conn.executescript(SCHEMA_SQL + AUDIT_EVENTS_SCHEMA_SQL)
 
         reprocess_retained_history_source(
@@ -4397,28 +4271,10 @@ def test_reprocess_retained_history_archive_removes_stale_empty_medication_membe
         with zipfile.ZipFile(archive_path, "w") as archive:
             archive.write(temp_xml, arcname=member_relpath)
 
-        conn = sqlite3.connect(":memory:")
+        conn = _schema_conn()
         conn.executescript(SCHEMA_SQL + AUDIT_EVENTS_SCHEMA_SQL)
         stale_source_path = (
             "processed/dummy_alice/HealthSummary/summary.zip#IHE_XDM/Dummy Alice/DOC0013.XML"
-        )
-        medication_dir = vault_root / "Records" / "dummy_alice" / "Medications"
-        medication_dir.mkdir(parents=True)
-        stale_note = medication_dir / "2020-11-29-doc0013-medications.md"
-        stale_note.write_text(
-            "---\n"
-            "person_id: dummy_alice\n"
-            "record_type: medication\n"
-            f"source_path: {stale_source_path!r}\n"
-            "---\n\n"
-            "# Medication List\n\n"
-            "## Medications\n\n"
-            "| medication_name | medication_type | rxnorm_cui | dose | frequency | "
-            "status | start_date | end_date | evidence |\n"
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
-            "| No known medications | prescription | unresolved |  |  | active |  |  | "
-            "No known medications |\n",
-            encoding="utf-8",
         )
         conn.execute(
             """
@@ -4456,112 +4312,12 @@ def test_reprocess_retained_history_archive_removes_stale_empty_medication_membe
         assert conn.execute(
             "SELECT COUNT(*) FROM medications WHERE source_path = ?", (stale_source_path,)
         ).fetchone() == (0,)
-        assert not stale_note.exists()
-        assert stale_note.stem not in (medication_dir / "_index.md").read_text(encoding="utf-8")
-        assert conn.execute(
-            """
-            SELECT COUNT(*)
-            FROM audit_events
-            WHERE event_type = 'medication_source_note_retired'
-              AND source_path = ?
-            """,
-            (stale_source_path,),
-        ).fetchone() == (1,)
         report_path = vault_root / "Records" / "dummy_alice" / "Reports" / "current-medications.md"
         # With no remaining active medications the report is not written; if it
         # exists (e.g. a pre-existing copy), "No known medications" must not appear.
         assert not report_path.exists() or "No known medications" not in report_path.read_text(
             encoding="utf-8"
         )
-
-
-def test_reprocess_retained_history_archive_preflight_is_all_or_nothing() -> None:
-    from famed.history_sync import reprocess_retained_history_archive
-    from famed.medication_sync import MedicationSyncError
-
-    with tempfile.TemporaryDirectory() as td:
-        tmp = Path(td)
-        vault_root = tmp / "vault"
-        processed_root = tmp / "processed"
-        archive_dir = processed_root / "dummy_alice" / "HealthSummary"
-        archive_dir.mkdir(parents=True)
-        archive_path = archive_dir / "summary.zip"
-        member_names = (
-            "IHE_XDM/Dummy Alice/DOC0001.XML",
-            "IHE_XDM/Dummy Alice/DOC0002.XML",
-        )
-        member_xml = tmp / "no-medications.xml"
-        _make_ccda_no_medications_xml(member_xml)
-        with zipfile.ZipFile(archive_path, "w") as archive:
-            for member_name in member_names:
-                archive.write(member_xml, arcname=member_name)
-
-        source_paths = tuple(
-            f"processed/dummy_alice/HealthSummary/summary.zip#{member_name}"
-            for member_name in member_names
-        )
-        medication_dir = vault_root / "Records" / "dummy_alice" / "Medications"
-        medication_dir.mkdir(parents=True)
-        note_paths: list[Path] = []
-        for index, source_path in enumerate(source_paths, start=1):
-            note_path = medication_dir / f"2099-01-0{index}-doc000{index}-medications.md"
-            note_path.write_text(
-                "---\n"
-                "person_id: dummy_alice\n"
-                "record_type: medication\n"
-                "projection_role: source_evidence\n"
-                f"source_path: {source_path!r}\n"
-                "---\n\n"
-                "# Medication List\n\n"
-                "## Notes\n" + ("\nKeep this later member.\n" if index == 2 else ""),
-                encoding="utf-8",
-            )
-            note_paths.append(note_path)
-        index_path = medication_dir / "_index.md"
-        index_path.write_text("original index", encoding="utf-8")
-        report_path = vault_root / "Records" / "dummy_alice" / "Reports" / "current-medications.md"
-        report_path.parent.mkdir(parents=True)
-        report_path.write_text("original dependent output", encoding="utf-8")
-
-        conn = sqlite3.connect(":memory:")
-        conn.executescript(SCHEMA_SQL + AUDIT_EVENTS_SCHEMA_SQL)
-        for index, source_path in enumerate(source_paths, start=1):
-            conn.execute(
-                """
-                INSERT INTO medications (
-                    id, person_id, medication_name, medication_type, status,
-                    source_type, source_path
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    f"protected-row-{index}",
-                    "dummy_alice",
-                    f"Synthetic Medication {index}",
-                    "prescription",
-                    "active",
-                    "zip_xml",
-                    source_path,
-                ),
-            )
-        note_bytes_before = [path.read_bytes() for path in note_paths]
-        index_before = index_path.read_bytes()
-        report_before = report_path.read_bytes()
-        rows_before = conn.execute("SELECT * FROM medications ORDER BY id").fetchall()
-
-        with pytest.raises(MedicationSyncError, match="user-authored Notes content"):
-            reprocess_retained_history_archive(
-                root=tmp,
-                vault_root=vault_root,
-                processed_root=processed_root,
-                conn=conn,
-                archive_path=archive_path,
-            )
-
-        assert conn.execute("SELECT * FROM medications ORDER BY id").fetchall() == rows_before
-        assert [path.read_bytes() for path in note_paths] == note_bytes_before
-        assert index_path.read_bytes() == index_before
-        assert report_path.read_bytes() == report_before
-        assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone() == (0,)
 
 
 def test_reprocess_archive_medications_converge_from_sibling_member_state() -> None:
@@ -4588,7 +4344,7 @@ def test_reprocess_archive_medications_converge_from_sibling_member_state() -> N
             archive.write(first_xml, arcname=first_member)
             archive.write(second_xml, arcname=second_member)
 
-        conn = sqlite3.connect(":memory:")
+        conn = _schema_conn()
         conn.executescript(SCHEMA_SQL + AUDIT_EVENTS_SCHEMA_SQL)
 
         reprocess_retained_history_archive(
@@ -4688,7 +4444,7 @@ def test_reprocess_retained_history_archive_reapplies_deterministic_history_acce
         with zipfile.ZipFile(archive_path, "w") as archive:
             archive.write(temp_xml, arcname=member_relpath)
 
-        conn = sqlite3.connect(":memory:")
+        conn = _schema_conn()
         conn.executescript(SCHEMA_SQL + AUDIT_EVENTS_SCHEMA_SQL)
 
         result = reprocess_retained_history_archive(
@@ -4747,7 +4503,7 @@ def test_reprocess_history_archive_requires_replay_for_interpreted_facts(
         with zipfile.ZipFile(archive_path, "w") as archive:
             archive.write(source_xml, arcname=member_name)
 
-        conn = sqlite3.connect(":memory:")
+        conn = _schema_conn()
         conn.executescript(SCHEMA_SQL + AUDIT_EVENTS_SCHEMA_SQL)
         reprocess_retained_history_archive(
             root=tmp,
@@ -4863,7 +4619,7 @@ def test_reprocess_retained_history_archive_refreshes_lab_and_medication_reports
             archive.write(first_xml, arcname="IHE_XDM/Dummy Alice/DOC0001.XML")
             archive.write(second_xml, arcname="IHE_XDM/Dummy Alice/DOC0002.XML")
 
-        conn = sqlite3.connect(":memory:")
+        conn = _schema_conn()
         conn.executescript(SCHEMA_SQL + AUDIT_EVENTS_SCHEMA_SQL)
 
         lab_refreshes: list[str] = []
@@ -4933,7 +4689,7 @@ def test_reprocess_history_source_removes_stale_immunization_placeholder() -> No
         source_path = history_dir / "2019-10-31-ccda.xml"
         _make_mixed_ccda_xml(source_path)
 
-        conn = sqlite3.connect(":memory:")
+        conn = _schema_conn()
         conn.executescript(SCHEMA_SQL + AUDIT_EVENTS_SCHEMA_SQL)
 
         reprocess_retained_history_source(
@@ -5052,7 +4808,7 @@ def test_reprocess_retained_history_source_rejects_wrong_category() -> None:
         source_path = labs_dir / "panel.pdf"
         source_path.write_bytes(b"%PDF-1.4 fake")
 
-        conn = sqlite3.connect(":memory:")
+        conn = _schema_conn()
         conn.executescript(SCHEMA_SQL + AUDIT_EVENTS_SCHEMA_SQL)
 
         with pytest.raises(HistorySyncError, match="must be under data/processed"):
@@ -5078,7 +4834,7 @@ def test_reprocess_retained_history_source_rejects_unsupported_suffix() -> None:
         source_path = history_dir / "note.txt"
         source_path.write_text("some text")
 
-        conn = sqlite3.connect(":memory:")
+        conn = _schema_conn()
         conn.executescript(SCHEMA_SQL + AUDIT_EVENTS_SCHEMA_SQL)
 
         with pytest.raises(HistorySyncError, match="must be a .pdf"):
@@ -5124,7 +4880,7 @@ def test_reprocess_retained_history_source_tif_ocr_creates_note(
         source_path = history_dir / "2020-01-09-pathology.tif"
         source_path.write_bytes(b"tif fixture")
 
-        conn = sqlite3.connect(":memory:")
+        conn = _schema_conn()
         conn.executescript(SCHEMA_SQL + AUDIT_EVENTS_SCHEMA_SQL)
 
         result = reprocess_retained_history_source(
@@ -5214,7 +4970,7 @@ def test_write_medical_history_summary_report_hides_encounter_metadata() -> None
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5273,7 +5029,7 @@ def test_write_medical_history_summary_report_suppresses_subsumed_same_day_facts
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5325,7 +5081,7 @@ def test_write_medical_history_summary_report_shows_review_reason_marker() -> No
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5400,7 +5156,7 @@ def test_write_medical_history_summary_report_flags_questionable_diagnosis_suppo
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5431,27 +5187,10 @@ def test_write_medical_history_summary_report_omits_supported_hypertension_revie
         tmp_path = Path(td)
         vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
         _write_person_note(vault_root)
-        medications_dir = vault_root / "Records" / "dummy_alice" / "Medications"
-        medications_dir.mkdir(parents=True)
-        (medications_dir / "2023-02-12-medications.md").write_text(
-            "\n".join(
-                [
-                    "---",
-                    "person_id: dummy_alice",
-                    "record_type: medication_list",
-                    "---",
-                    "",
-                    "## Medications",
-                    "",
-                    "| medication_name | medication_type | rxnorm_cui | dose | frequency | "
-                    "status | start_date | end_date | evidence |",
-                    "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-                    "| Losartan | prescription |  | 50 mg | daily | active | "
-                    "2021-01-01 |  | medication list |",
-                    "",
-                ]
-            ),
-            encoding="utf-8",
+        conn = _schema_conn()
+        conn.execute(
+            "INSERT INTO medications (id, person_id, medication_name, status) "
+            "VALUES ('med-1', 'dummy_alice', 'Losartan', 'active')"
         )
         fm: dict[str, Any] = {
             "person_id": "dummy_alice",
@@ -5476,7 +5215,7 @@ def test_write_medical_history_summary_report_omits_supported_hypertension_revie
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(conn, vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5589,7 +5328,7 @@ def test_history_summary_suppresses_procedure_order_when_later_result_exists() -
             ],
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5624,7 +5363,7 @@ def test_history_summary_keeps_procedure_order_without_later_result() -> None:
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5658,7 +5397,7 @@ def test_history_summary_suppresses_empty_body_chronic_issue_sections() -> None:
                 encoding="utf-8",
             )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5713,7 +5452,7 @@ def test_history_summary_keeps_chronic_section_with_meaningful_detail() -> None:
             ],
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5774,7 +5513,7 @@ def test_history_summary_rolls_up_repeated_chronic_mentions_in_multi_condition_i
             ],
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5815,7 +5554,7 @@ def test_history_summary_rolls_up_repeated_urinary_incontinence_mentions() -> No
                 ],
             )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5904,7 +5643,7 @@ def test_history_summary_keeps_single_chronic_mention_individually_dated() -> No
             ],
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5952,7 +5691,7 @@ def test_history_summary_suppresses_context_redundant_with_same_issue_event() ->
             ],
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5983,7 +5722,7 @@ def test_history_summary_keeps_context_when_sole_evidence_for_issue() -> None:
             ],
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -6037,7 +5776,7 @@ def test_history_summary_suppresses_unchanged_medication_repeat() -> None:
             history_dir, "Omeprazole 20 mg daily — active", "Omeprazole 20 mg daily — continued"
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -6063,7 +5802,7 @@ def test_history_summary_keeps_medication_dose_change() -> None:
             history_dir, "Omeprazole 20 mg daily — active", "Omeprazole 40 mg daily — active"
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -6085,7 +5824,7 @@ def test_history_summary_keeps_medication_status_change() -> None:
             "Pepcid (famotidine) 20 mg — discontinued",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -6151,7 +5890,7 @@ def test_history_summary_collapses_same_day_condition_aliases_to_preferred_label
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -6209,7 +5948,7 @@ def test_history_summary_prefers_natural_language_condition_name_over_coded_labe
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -6504,7 +6243,7 @@ def test_identical_history_events_on_three_or_more_dates_roll_up(tmp_path: Path)
         [{"description": "Gross hematuria", "category": "diagnosis"}],
     )
 
-    write_medical_history_summary_report(sqlite3.connect(":memory:"), vault_root, "dummy_alice")
+    write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
     content = (
         vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
     ).read_text(encoding="utf-8")

@@ -57,7 +57,7 @@ All structured and unstructured medical data enters through one pipeline.
   → normalize → deduplicate → validate → write → relocate source → refresh
   reports.
 - One source may produce several categories. A mixed C-CDA archive fans out into
-  labs, medications, vitals, immunizations, and history review notes.
+  lab and medication rows, vitals, immunizations, and history review notes.
 - Retained filenames keep clinically meaningful components; a redundant leading
   date label may be dropped once the canonical date becomes the structured
   prefix.
@@ -232,9 +232,9 @@ A source-first, vault-readable, DB-indexed storage model with navigable notes.
 - Fields are duplicated across layers only for an explicit UX, navigation,
   provenance, or performance reason. Reports, indexes, and stale markers are
   derived outputs.
-- Lab and medication source notes are source-scoped evidence; the canonical
-  current views are the Lab index, `lab-results.md`, and
-  `current-medications.md` (ADR-038).
+- Lab and medication facts live only in `famed.db`, each row owned by one
+  retained source; `lab-results.md` and `current-medications.md` are the
+  canonical current views (ADR-038, ADR-045).
 - New category handlers declare generated vs user-authored sections before
   writing notes.
 - `fm-rebuild-vault` replays retained sources into isolated storage as a
@@ -242,8 +242,8 @@ A source-first, vault-readable, DB-indexed storage model with navigable notes.
 
 **Key scenarios:** Person hub → labs, medications, history, genes, insights,
 reports in one or two clicks. | Re-import → same note updated, no sibling
-duplicate. | Two sources report the same observation → two evidence notes, one
-canonical row in current views. | Regeneration → generated sections replaced,
+duplicate. | Two sources report the same lab observation → both retained
+sources, one canonical reading in current views. | Regeneration → generated sections replaced,
 user sections kept.
 
 **Acceptance:** No orphan notes. No JSON blobs in front matter. Rebuilding from
@@ -342,8 +342,7 @@ support.
 - `fm-generate-medication-safety-alerts` composes existing reports and findings
   into conservative review alerts: no new facts, no severity scores, no dose
   changes.
-- Source notes are evidence; "No known medications" is never a medication
-  (ADR-038).
+- "No known medications" is never a medication (ADR-038).
 
 **Key scenarios:** Re-imported list → statuses updated, no duplicates. |
 Discontinued medication → history kept. | Supplement list → `supplement` rows in
@@ -351,7 +350,7 @@ their own sub-list. | "Daily as needed" → final as-needed section.
 
 **Acceptance:** Prescriptions are queryable without supplements mixed in.
 `medication_type` is set on every row. Unresolved RxNorm is flagged. Re-imports
-update existing notes and regenerate dependent reports. Safety alerts cite
+update source-owned rows and regenerate dependent reports. Safety alerts cite
 sources, show missing/stale/conflicting inputs, and include the
 professional-contact warning.
 

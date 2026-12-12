@@ -699,13 +699,11 @@ def _replay_bounded_study_source(
         conn=conn,
         vault_root=vault_root,
         person_id=extraction.person_id,
-        source_file=source_path,
         processed_source_path=source_reference,
         checksum=source_file_checksum(source_path),
         source_type="ai_extracted",
         rows=rows,
         retained_source=True,
-        source_file_name=source_path.name,
         refresh_reports=refresh_reports,
         dedup_stats=dedup_stats,
     )
@@ -778,7 +776,8 @@ def _persist_retained_medication_decision(
     )
     rows = canonicalize_candidate_medication_facts(extraction, source_reference)
     fill_rxnorm_cuis(rows, load_rxnorm_index(root / "data" / "reference"))
-    document_date = medication_document_date(
+    # Fails closed on an invalid or ambiguous document date before persistence.
+    medication_document_date(
         rows,
         extraction.document_date,
         source_reference,
@@ -787,14 +786,11 @@ def _persist_retained_medication_decision(
         conn=conn,
         vault_root=vault_root,
         person_id=extraction.person_id,
-        source_file=source_path,
         processed_source_path=source_reference,
         checksum=source_file_checksum(source_path),
         source_type="ai_extracted",
         rows=rows,
-        document_date=document_date,
         retained_source=True,
-        source_file_name=source_path.name,
         refresh_reports=refresh_reports,
     )
     return ReprocessResult(

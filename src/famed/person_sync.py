@@ -32,8 +32,6 @@ PERSON_RECORD_SUBDIRS = [
     "History",
     "Immunizations",
     "Insights",
-    "Labs",
-    "Medications",
     "Reports",
     "Vitals",
 ]
@@ -862,6 +860,12 @@ def ensure_person_record_scaffold(vault_root: Path, person_id: str) -> None:
     base_path = vault_root / "Records" / person_id
     for subdir in PERSON_RECORD_SUBDIRS:
         (base_path / subdir).mkdir(parents=True, exist_ok=True)
+
+
+def category_placeholder_note_path(person_records: Path, category: str, source_stem: str) -> Path:
+    if category == "Medications":
+        return person_records / "History" / f"{source_stem}-medications-placeholder.md"
+    return person_records / category / f"{source_stem}-placeholder.md"
 
 
 def ensure_person_inbox_scaffold(inbox_root: Path, person_id: str) -> None:

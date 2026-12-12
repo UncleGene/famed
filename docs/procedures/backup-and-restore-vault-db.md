@@ -52,7 +52,7 @@ sqlite3 data/famed.db "PRAGMA integrity_check;"
 ## Notes
 
 - Keep backups on encrypted storage when possible.
-- If vault and DB disagree, treat the vault as source of truth; rerun `python scripts/sync_vault.py` to rebuild the DB index from it.
+- `famed.db` is the only store of lab, medication and user-authored facts (ADR-045): back it up with the vault. `python scripts/sync_vault.py` re-reads person notes only.
 
 ## Reference Data Cache — Not Backup Material
 

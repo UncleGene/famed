@@ -30,14 +30,11 @@ from famed.medication_sync import (
     quarantine_medication_import_error,
     record_medication_conflict_resolution_events,
     render_medication_conflicts_report,
-    render_medication_note,
     replace_medications_for_source_path,
     reprocess_retained_supplement_source,
-    retire_empty_medication_source_notes,
     upsert_medication,
     write_current_medications_report,
     write_medication_conflicts_report,
-    write_medication_note,
 )
 from famed.reprocess_sources import ReprocessError
 from famed.setup import SCHEMA_SQL
@@ -91,91 +88,6 @@ def _scaffold_person(vault_root: Path, person_id: str = "dummy_alice") -> None:
     person_note.write_text(
         f"---\nperson_id: {person_id}\ndisplay_name: Dummy Alice\n---\n", encoding="utf-8"
     )
-
-
-def test_retire_empty_medication_source_notes_preserves_user_notes(tmp_path: Path) -> None:
-    conn = _db(tmp_path)
-    ensure_audit_events_table(conn)
-    vault_root = tmp_path / "vault"
-    _scaffold_person(vault_root)
-    medication_dir = vault_root / "Records" / "dummy_alice" / "Medications"
-    medication_dir.mkdir(parents=True)
-    source_path = (
-        "data/processed/dummy_alice/HealthSummary/summary.zip#IHE_XDM/Dummy Alice/DOC0001.XML"
-    )
-    note_path = medication_dir / "2099-01-01-doc0001-medications.md"
-    content = render_medication_note(
-        [
-            {
-                "person_id": "dummy_alice",
-                "medication_name": "Synthetic Medication",
-                "medication_type": "prescription",
-                "status": "active",
-            }
-        ],
-        source_file_name="summary.zip#DOC0001.XML",
-        source_path=source_path,
-    )
-    note_path.write_text(content + "\nKeep this user-authored context.\n", encoding="utf-8")
-    original = note_path.read_bytes()
-
-    with pytest.raises(
-        MedicationSyncError,
-        match="cannot retire empty medication source note with user-authored Notes content",
-    ):
-        retire_empty_medication_source_notes(
-            conn=conn,
-            vault_root=vault_root,
-            person_id="dummy_alice",
-            source_paths=(source_path,),
-        )
-
-    assert note_path.read_bytes() == original
-    assert conn.execute(
-        "SELECT COUNT(*) FROM audit_events WHERE event_type = 'medication_source_note_retired'"
-    ).fetchone() == (0,)
-
-
-def test_retire_empty_medication_source_notes_ignores_non_source_projection_role(
-    tmp_path: Path,
-) -> None:
-    conn = _db(tmp_path)
-    ensure_audit_events_table(conn)
-    vault_root = tmp_path / "vault"
-    _scaffold_person(vault_root)
-    medication_dir = vault_root / "Records" / "dummy_alice" / "Medications"
-    medication_dir.mkdir(parents=True)
-    source_path = "data/processed/dummy_alice/History/summary.xml"
-    note_path = medication_dir / "2099-01-01-user-update.md"
-    note_path.write_text(
-        "---\n"
-        "person_id: dummy_alice\n"
-        "record_type: medication\n"
-        "projection_role: user_update\n"
-        f"source_path: {source_path}\n"
-        "---\n\n"
-        "# Medication Update\n",
-        encoding="utf-8",
-    )
-    original = note_path.read_bytes()
-
-    retired = retire_empty_medication_source_notes(
-        conn=conn,
-        vault_root=vault_root,
-        person_id="dummy_alice",
-        source_paths=(source_path,),
-    )
-
-    assert retired == []
-    assert note_path.read_bytes() == original
-    assert conn.execute(
-        "SELECT COUNT(*) FROM audit_events WHERE event_type = 'medication_source_note_retired'"
-    ).fetchone() == (0,)
-
-
-# ---------------------------------------------------------------------------
-# canonicalize_candidate_medication_facts
-# ---------------------------------------------------------------------------
 
 
 class TestCanonicalizeCandidateMedicationFacts:
@@ -354,166 +266,6 @@ class TestMedicationQuarantine:
         assert quarantine_path == "data/quarantine/dummy_alice/Medications/undated-list.csv"
         assert not source_file.exists()
         assert (quarantine_root / "dummy_alice" / "Medications" / "undated-list.csv").exists()
-
-
-# ---------------------------------------------------------------------------
-# render_medication_note
-# ---------------------------------------------------------------------------
-
-
-class TestRenderMedicationNote:
-    def test_medication_type_in_table_not_front_matter(self) -> None:
-        meds = [
-            {
-                "person_id": "dummy_alice",
-                "medication_name": "Vitamin C",
-                "medication_type": "supplement",
-                "rxnorm_cui": None,
-                "dose": "500 mg",
-                "frequency": "daily",
-                "start_date": None,
-                "end_date": None,
-                "status": "active",
-                "route": None,
-                "evidence_snippet": None,
-            }
-        ]
-        note = render_medication_note(
-            meds,
-            source_file_name="supplements.txt",
-            source_path="data/processed/dummy_alice/Medications/2023-01-01-supplements.txt",
-        )
-        fm = yaml.safe_load(note.split("---")[1])
-        # Per-row fields must not appear in front matter
-        assert "medication_type" not in fm
-        assert "medication_name" not in fm
-        assert "dose" not in fm
-        # medication_type must appear in the table body
-        assert "| supplement |" in note
-
-    def test_table_includes_medication_type_column(self) -> None:
-        meds = [
-            {
-                "person_id": "dummy_alice",
-                "medication_name": "Aspirin",
-                "medication_type": "otc",
-                "rxnorm_cui": None,
-                "dose": "81 mg",
-                "frequency": "daily",
-                "start_date": None,
-                "end_date": None,
-                "status": "active",
-                "route": "oral",
-                "evidence_snippet": None,
-            }
-        ]
-        note = render_medication_note(
-            meds,
-            source_file_name="meds.txt",
-            source_path="data/processed/dummy_alice/Medications/2023-01-01-meds.txt",
-        )
-        assert "| medication_type |" in note
-        assert "| otc |" in note
-
-    def test_front_matter_contains_only_provenance_fields(self) -> None:
-        meds = [
-            {
-                "person_id": "dummy_alice",
-                "medication_name": "Lisinopril",
-                "rxnorm_cui": None,
-                "dose": "10 mg",
-                "frequency": "daily",
-                "start_date": None,
-                "end_date": None,
-                "status": "active",
-                "route": None,
-                "evidence_snippet": None,
-            }
-        ]
-        note = render_medication_note(
-            meds,
-            source_file_name="meds.txt",
-            source_path="data/processed/dummy_alice/Medications/undated-meds.txt",
-        )
-        fm = yaml.safe_load(note.split("---")[1])
-        assert set(fm.keys()) == {
-            "person_id",
-            "record_type",
-            "source_file_name",
-            "source_path",
-            "projection_role",
-        }
-        assert fm["projection_role"] == "source_evidence"
-        # medication_type defaults to prescription and appears in table body
-        assert "| prescription |" in note
-
-    def test_unresolved_rxnorm_is_visible_in_table(self) -> None:
-        meds = [
-            {
-                "person_id": "dummy_alice",
-                "medication_name": "Lisinopril",
-                "rxnorm_cui": None,
-                "dose": "10 mg",
-                "frequency": "daily",
-                "start_date": None,
-                "end_date": None,
-                "status": "active",
-                "route": None,
-                "evidence_snippet": None,
-            }
-        ]
-        note = render_medication_note(
-            meds,
-            source_file_name="meds.txt",
-            source_path="data/processed/dummy_alice/Medications/undated-meds.txt",
-        )
-        assert "| unresolved |" in note
-
-    def test_same_source_regeneration_preserves_notes_and_replaces_rows(
-        self, tmp_path: Path
-    ) -> None:
-        note_path = tmp_path / "medications.md"
-        first = [
-            {
-                "person_id": "dummy_alice",
-                "medication_name": "OldDrug",
-                "status": "active",
-            }
-        ]
-        second = [
-            {
-                "person_id": "dummy_alice",
-                "medication_name": "NewDrug",
-                "status": "active",
-            }
-        ]
-        write_medication_note(
-            note_path,
-            first,
-            source_file_name="meds.txt",
-            source_path="data/processed/dummy_alice/Medications/meds.txt",
-        )
-        note_path.write_text(
-            note_path.read_text(encoding="utf-8") + "\nCaregiver note.\n",
-            encoding="utf-8",
-        )
-
-        write_medication_note(
-            note_path,
-            second,
-            source_file_name="meds.txt",
-            source_path="data/processed/dummy_alice/Medications/meds.txt",
-        )
-
-        content = note_path.read_text(encoding="utf-8")
-        assert "OldDrug" not in content
-        assert "NewDrug" in content
-        assert content.count("Caregiver note.") == 1
-
-
-# ---------------------------------------------------------------------------
-# write_current_medications_report
-# ---------------------------------------------------------------------------
 
 
 class TestWriteCurrentMedicationsReport:
@@ -1612,12 +1364,10 @@ class TestPersistMedicationRowsReportRefresh:
             conn=conn,
             vault_root=vault_root,
             person_id="dummy_alice",
-            source_file=source_file,
             processed_source_path="data/processed/dummy_alice/Medications/undated-supplements.txt",
             checksum="abc123",
             source_type="ai_extracted",
             rows=rows,
-            document_date=None,
         )
         conn.commit()
 
@@ -1630,21 +1380,8 @@ class TestPersistMedicationRowsReportRefresh:
             "SELECT source_type FROM medications WHERE person_id = 'dummy_alice'"
         ).fetchone()
         assert persisted_source_type == ("ai_extracted",)
-        source_note = next(
-            (vault_root / "Records" / "dummy_alice" / "Medications").glob("*-medications.md")
-        )
-        source_front_matter = yaml.safe_load(
-            source_note.read_text(encoding="utf-8").split("---")[1]
-        )
-        assert source_front_matter["projection_role"] == "source_evidence"
-        medication_index = source_note.parent / "_index.md"
-        index_content = medication_index.read_text(encoding="utf-8")
-        assert "— source evidence" in index_content
-        assert "Canonical current view" in index_content
-        assert (
-            "[[Records/dummy_alice/Medications/_index|Medication source evidence]]"
-            in report_path.read_text(encoding="utf-8")
-        )
+        assert not (vault_root / "Records" / "dummy_alice" / "Medications").exists()
+        assert "Medications/_index" not in report_path.read_text(encoding="utf-8")
 
         reports_dir = vault_root / "Records" / "dummy_alice" / "Reports"
         assert not (reports_dir / "pgx-coverage.md").exists()
@@ -1662,12 +1399,10 @@ class TestPersistMedicationRowsReportRefresh:
                 conn=conn,
                 vault_root=vault_root,
                 person_id="dummy_alice",
-                source_file=source_file,
                 processed_source_path=(f"data/processed/dummy_alice/Medications/{source_name}"),
                 checksum=f"checksum-{source_name}",
                 source_type="ai_extracted",
                 rows=[_med_row(name="Examplemed", dose=dose)],
-                document_date=None,
             )
 
         report = (
@@ -3058,12 +2793,10 @@ class TestPersistMedicationRowsRetainedSource:
             conn=conn,
             vault_root=vault_root,
             person_id="dummy_alice",
-            source_file=source_file,
             processed_source_path="data/processed/dummy_alice/Medications/undated-supplements",
             checksum="abc",
             source_type="supplement_list",
             rows=self._rows(),
-            document_date=None,
             retained_source=True,
         )
         conn.commit()
@@ -3085,12 +2818,10 @@ class TestPersistMedicationRowsRetainedSource:
             conn=conn,
             vault_root=vault_root,
             person_id="dummy_alice",
-            source_file=source_file,
             processed_source_path="data/processed/dummy_alice/Medications/undated-supplements",
             checksum="abc",
             source_type="supplement_list",
             rows=self._rows(),
-            document_date=None,
             retained_source=True,
         )
         conn.commit()
@@ -3113,12 +2844,10 @@ class TestPersistMedicationRowsRetainedSource:
             conn=conn,
             vault_root=vault_root,
             person_id="dummy_alice",
-            source_file=source_file,
             processed_source_path="data/processed/dummy_alice/Medications/undated-supplements.txt",
             checksum="abc",
             source_type="supplement_list",
             rows=self._rows(),
-            document_date=None,
             retained_source=False,
         )
         conn.commit()
@@ -3420,165 +3149,31 @@ class TestFillRxnormCuis:
         assert rows[0]["rxnorm_cui"] == "5521"
 
 
-class TestRepairMedicationRxnormCuis:
-    def _make_medication_note(self, medication_name: str, rxnorm_cui: str = "") -> str:
-        front_matter = "---\nrecord_type: medication\nperson_id: dummy_alice\n---\n\n"
-        header = "# Medication List\n\n[[_index|← Medications]]\n\n## Medications\n\n"
-        table = (
-            "| medication_name | medication_type | rxnorm_cui | dose | frequency | "
-            "status | start_date | end_date | evidence |\n"
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
-            f"| {medication_name} | prescription | {rxnorm_cui} |  |  | active |  |  |  |\n"
-        )
-        return front_matter + header + table
+def _rxnorm_fill_conn(rows: list[tuple[str, str | None]]) -> sqlite3.Connection:
+    from famed.setup import SCHEMA_SQL
 
-    def _setup_vault_note(self, vault_root: Path, medication_name: str) -> Path:
-        meds_dir = vault_root / "Records" / "dummy_alice" / "Medications"
-        meds_dir.mkdir(parents=True)
-        note_path = meds_dir / "2021-01-01-test-medications.md"
-        note_path.write_text(self._make_medication_note(medication_name), encoding="utf-8")
-        return note_path
-
-    def test_fills_blank_cells_in_vault_note(self, tmp_path: Path) -> None:
-        from famed.medication_sync import repair_medication_rxnorm_cuis
-
-        vault_root = tmp_path / "vault"
-        note_path = self._setup_vault_note(vault_root, "Metformin")
-        rxnorm_index = {"metformin": "5521"}
-
-        notes_updated, cells_filled = repair_medication_rxnorm_cuis(vault_root, rxnorm_index)
-
-        assert notes_updated == 1
-        assert cells_filled == 1
-        content = note_path.read_text(encoding="utf-8")
-        assert "| Metformin | prescription | 5521 |" in content
-
-    def test_does_not_overwrite_existing_cui_in_note(self, tmp_path: Path) -> None:
-        from famed.medication_sync import repair_medication_rxnorm_cuis
-
-        vault_root = tmp_path / "vault"
-        meds_dir = vault_root / "Records" / "dummy_alice" / "Medications"
-        meds_dir.mkdir(parents=True)
-        note_path = meds_dir / "test-medications.md"
-        note_path.write_text(
-            self._make_medication_note("Metformin", rxnorm_cui="EXISTING"), encoding="utf-8"
-        )
-        rxnorm_index = {"metformin": "5521"}
-
-        notes_updated, cells_filled = repair_medication_rxnorm_cuis(vault_root, rxnorm_index)
-
-        assert notes_updated == 0
-        assert cells_filled == 0
-        content = note_path.read_text(encoding="utf-8")
-        assert "EXISTING" in content
-
-    def test_no_match_leaves_note_unchanged(self, tmp_path: Path) -> None:
-        from famed.medication_sync import repair_medication_rxnorm_cuis
-
-        vault_root = tmp_path / "vault"
-        self._setup_vault_note(vault_root, "Unobtainium")
-        rxnorm_index = {"metformin": "5521"}
-
-        notes_updated, cells_filled = repair_medication_rxnorm_cuis(vault_root, rxnorm_index)
-
-        assert notes_updated == 0
-        assert cells_filled == 0
-
-    def test_noop_on_empty_index(self, tmp_path: Path) -> None:
-        from famed.medication_sync import repair_medication_rxnorm_cuis
-
-        vault_root = tmp_path / "vault"
-        self._setup_vault_note(vault_root, "Metformin")
-
-        notes_updated, cells_filled = repair_medication_rxnorm_cuis(vault_root, {})
-
-        assert notes_updated == 0
-        assert cells_filled == 0
-
-    def test_updates_db_rows_when_conn_provided(self, tmp_path: Path) -> None:
-        from famed.medication_sync import repair_medication_rxnorm_cuis
-        from famed.setup import SCHEMA_SQL
-
-        vault_root = tmp_path / "vault"
-        self._setup_vault_note(vault_root, "Metformin")
-
-        db_path = tmp_path / "famed.db"
-        conn = sqlite3.connect(db_path)
-        conn.executescript(SCHEMA_SQL)
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(SCHEMA_SQL)
+    for index, (name, cui) in enumerate(rows):
         conn.execute(
-            "INSERT INTO medications (id, person_id, medication_name, medication_type, "
-            "rxnorm_cui, dose, frequency, start_date, end_date, status, source_type, source_path) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                "dummy_alice|test.md|0",
-                "dummy_alice",
-                "Metformin",
-                "prescription",
-                None,
-                None,
-                None,
-                None,
-                None,
-                "active",
-                "ai_extracted",
-                "test.md",
-            ),
+            "INSERT INTO medications (id, person_id, medication_name, rxnorm_cui, status, "
+            "source_type, source_path) VALUES (?, 'dummy_alice', ?, ?, 'active', "
+            "'ai_extracted', 'source.txt')",
+            (f"row-{index}", name, cui),
         )
-        conn.commit()
+    return conn
 
-        rxnorm_index = {"metformin": "5521"}
-        repair_medication_rxnorm_cuis(vault_root, rxnorm_index, conn)
-        conn.commit()
 
-        row = conn.execute(
-            "SELECT rxnorm_cui FROM medications WHERE person_id = 'dummy_alice'"
-        ).fetchone()
-        assert row is not None
-        assert row[0] == "5521"
-        conn.close()
+def test_fill_blank_rxnorm_cuis_in_db_fills_only_blank_mapped_rows() -> None:
+    from famed.medication_sync import fill_blank_rxnorm_cuis_in_db
 
-    def test_db_does_not_overwrite_existing_cui(self, tmp_path: Path) -> None:
-        from famed.medication_sync import repair_medication_rxnorm_cuis
-        from famed.setup import SCHEMA_SQL
+    conn = _rxnorm_fill_conn([("Metformin", None), ("Metformin", "EXISTING"), ("Unobtainium", "")])
 
-        vault_root = tmp_path / "vault"
-        meds_dir = vault_root / "Records" / "dummy_alice" / "Medications"
-        meds_dir.mkdir(parents=True)
-        (meds_dir / "test-medications.md").write_text(
-            self._make_medication_note("Metformin", rxnorm_cui="EXISTING"), encoding="utf-8"
-        )
-
-        db_path = tmp_path / "famed.db"
-        conn = sqlite3.connect(db_path)
-        conn.executescript(SCHEMA_SQL)
-        conn.execute(
-            "INSERT INTO medications (id, person_id, medication_name, medication_type, "
-            "rxnorm_cui, dose, frequency, start_date, end_date, status, source_type, source_path) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                "dummy_alice|test.md|0",
-                "dummy_alice",
-                "Metformin",
-                "prescription",
-                "EXISTING",
-                None,
-                None,
-                None,
-                None,
-                "active",
-                "ai_extracted",
-                "test.md",
-            ),
-        )
-        conn.commit()
-
-        rxnorm_index = {"metformin": "5521"}
-        repair_medication_rxnorm_cuis(vault_root, rxnorm_index, conn)
-        conn.commit()
-
-        row = conn.execute(
-            "SELECT rxnorm_cui FROM medications WHERE person_id = 'dummy_alice'"
-        ).fetchone()
-        assert row is not None
-        assert row[0] == "EXISTING"
-        conn.close()
+    assert fill_blank_rxnorm_cuis_in_db(conn, {}) == 0
+    assert fill_blank_rxnorm_cuis_in_db(conn, {"metformin": "5521"}) == 1
+    assert conn.execute("SELECT rxnorm_cui FROM medications ORDER BY id").fetchall() == [
+        ("5521",),
+        ("EXISTING",),
+        ("",),
+    ]
+    assert fill_blank_rxnorm_cuis_in_db(conn, {"metformin": "5521"}) == 0

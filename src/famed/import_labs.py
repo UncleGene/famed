@@ -28,25 +28,16 @@ from famed.dependent_reports import (
 from famed.lab_sync import (
     LOINC_CODE_ORIGIN_INFERRED,
     LabSyncError,
-    build_latest_lab_results_from_notes,
     can_parse_optional_float,
-    find_overlapping_panel_note,
     is_non_result_lab_row,
-    iter_date_panel_note_paths,
     lab_payload_from_mapping,
     load_labs_from_csv,
-    load_labs_from_note,
     log_ingestion_event,
-    merge_lab_panel_rows,
     replace_lab_results_for_source_path,
     source_file_checksum,
-    write_lab_panel_note,
-    write_labs_index_note,
 )
 from famed.person_sync import (
     ensure_person_record_scaffold,
-    load_person_display_name,
-    parse_front_matter,
 )
 from famed.reference_cache import load_loinc_index, lookup_loinc_code
 from famed.reprocess_sources import (
@@ -225,15 +216,6 @@ def source_stem_without_redundant_date_prefix(source_stem: str, document_date: s
 def display_source_file_name(source_file: Path, document_date: str | None) -> str:
     stem = source_stem_without_redundant_date_prefix(source_file.stem, document_date)
     return f"{stem}{source_file.suffix.lower()}"
-
-
-def deterministic_panel_note_path(
-    person_labs_dir: Path, observed_at: str, import_label: str
-) -> Path:
-    date_prefix = observed_at.split("T", 1)[0]
-    slug = slugify_filename(import_label)
-    suffix = "" if slug.endswith("-panel") else "-panel"
-    return person_labs_dir / f"{date_prefix}-{slug}{suffix}.md"
 
 
 def processed_lab_source_path(
@@ -2040,35 +2022,9 @@ def review_pdf_extraction(
     return response in {"y", "yes"}
 
 
-def person_ids_with_existing_labs(vault_root: Path) -> set[str]:
-    records_dir = vault_root / "Records"
-    if not records_dir.exists():
-        return set()
-
-    person_ids: set[str] = set()
-    for labs_dir in records_dir.glob("*/Labs"):
-        if not labs_dir.is_dir():
-            continue
-        person_id = labs_dir.parent.name
-        if person_id.startswith("_"):
-            continue
-        note_paths = [path for path in labs_dir.glob("*.md") if not path.name.startswith("_")]
-        try:
-            has_rows = bool(build_latest_lab_results_from_notes(note_paths))
-        except LabSyncError:
-            continue
-        if has_rows:
-            person_ids.add(person_id)
-
-    return person_ids
-
-
-def import_label_for_lab_note(source_file: Path, observed_at: str, retained_source: bool) -> str:
-    label = source_file.stem
-    if retained_source:
-        date_prefix = observed_at.split("T", 1)[0]
-        label = source_stem_without_redundant_date_prefix(label, date_prefix)
-    return slugify_filename(label)
+def person_ids_with_existing_labs(conn: sqlite3.Connection) -> set[str]:
+    """People with at least one stored lab result."""
+    return {str(row[0]) for row in conn.execute("SELECT DISTINCT person_id FROM lab_results")}
 
 
 def validate_reprocessed_lab_person(rows: list[dict[str, Any]], person_id: str) -> None:
@@ -2080,179 +2036,20 @@ def validate_reprocessed_lab_person(rows: list[dict[str, Any]], person_id: str) 
         )
 
 
-def _drop_source_less_overlapping_rows(
-    existing_rows: list[dict[str, Any]],
-    new_rows: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    incoming_keys = {
-        (str(row.get("test_name") or ""), str(row.get("observed_at") or "")) for row in new_rows
-    }
-    return [
-        row
-        for row in existing_rows
-        if (str(row.get("test_name") or ""), str(row.get("observed_at") or "")) not in incoming_keys
-    ]
-
-
-def _find_panel_note_for_source_path(
-    person_labs_dir: Path,
-    date_str: str,
-    processed_source_path: str,
-    preferred_label: str,
-) -> Path | None:
-    matches: list[Path] = []
-    for note_path in iter_date_panel_note_paths(person_labs_dir, date_str):
-        try:
-            front_matter = parse_front_matter(note_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if front_matter.get("source_path") == processed_source_path:
-            matches.append(note_path)
-
-    if not matches:
-        return None
-
-    preferred_name = deterministic_panel_note_path(
-        person_labs_dir,
-        date_str,
-        preferred_label,
-    ).name
-    for note_path in matches:
-        if note_path.name == preferred_name:
-            return note_path
-    return matches[0]
-
-
-def _persist_lab_panel_note_for_date_group(
-    *,
-    person_labs_dir: Path,
-    vault_root: Path,
-    date_str: str,
-    rows: list[dict[str, Any]],
-    source_file: Path,
-    processed_source_path: str,
-    retained_source: bool,
-    source_file_name: str | None,
-) -> tuple[Path, str | None]:
-    """Merge or create the single-date panel note for one observed-date group.
-
-    Returns the written note path and, if a source-less note was claimed and
-    fully absorbed, its vault-relative path (for downstream lab_results cleanup).
-    """
-    observed_at = min(row["observed_at"] for row in rows)
-    import_label = import_label_for_lab_note(source_file, observed_at, retained_source)
-    test_names = frozenset(str(row.get("test_name") or "") for row in rows if row.get("test_name"))
-    existing_note_path = (
-        _find_panel_note_for_source_path(
-            person_labs_dir,
-            date_str,
-            processed_source_path,
-            import_label,
-        )
-        if retained_source
-        else None
-    )
-    if existing_note_path is None:
-        overlap_candidate = find_overlapping_panel_note(
-            person_labs_dir,
-            date_str,
-            test_names,
-            prefer_source_less=retained_source,
-        )
-        if overlap_candidate is not None:
-            try:
-                overlap_front_matter = parse_front_matter(
-                    overlap_candidate.read_text(encoding="utf-8")
-                )
-            except (OSError, ValueError):
-                overlap_front_matter = {}
-            existing_note_path = (
-                overlap_candidate
-                if not overlap_front_matter.get("source_path")
-                or overlap_front_matter.get("source_path") == processed_source_path
-                else None
-            )
-        else:
-            existing_note_path = overlap_candidate
-    migrated_note_source_path: str | None = None
-    existing_rows: list[dict[str, Any]] = []
-    existing_fm: dict[str, Any] = {}
-
-    if existing_note_path is not None:
-        try:
-            existing_content = existing_note_path.read_text(encoding="utf-8")
-            existing_rows = load_labs_from_note(existing_note_path)
-            existing_fm = parse_front_matter(existing_content)
-        except (LabSyncError, ValueError, OSError):
-            pass
-        # ADR-038: a note's filename date is its single source of truth. Drop any
-        # rows for other dates so a legacy multi-date catch-all note self-heals
-        # as each of its date groups gets reprocessed.
-        existing_rows = [
-            row for row in existing_rows if str(row.get("observed_at") or "")[:10] == date_str
-        ]
-        if retained_source and not existing_fm.get("source_path"):
-            remaining_rows = _drop_source_less_overlapping_rows(existing_rows, rows)
-            if remaining_rows:
-                # The source-less note still carries rows this source doesn't
-                # account for; claiming it would mis-attribute their provenance
-                # to processed_source_path. Leave it untouched and write the
-                # new rows to their own note instead.
-                existing_note_path = None
-            else:
-                existing_rows = remaining_rows
-                migrated_note_source_path = str(existing_note_path.relative_to(vault_root))
-        elif retained_source and existing_fm.get("source_path") == processed_source_path:
-            # ADR-038: a retained-source note is owned by exactly one source.
-            # Reprocessing replaces that source's generated rows wholesale;
-            # user-authored Notes content is preserved by write_lab_panel_note.
-            existing_rows = []
-
-    if existing_note_path is not None:
-        merged_rows = merge_lab_panel_rows(existing_rows, rows)
-        note_path = existing_note_path
-        write_lab_panel_note(
-            note_path,
-            merged_rows,
-            source_file_name=source_file_name or existing_fm.get("source_file_name"),
-            source_path=processed_source_path
-            if retained_source or source_file_name
-            else existing_fm.get("source_path"),
-            projection_role="source_evidence",
-        )
-    else:
-        note_path = deterministic_panel_note_path(person_labs_dir, observed_at, import_label)
-        write_lab_panel_note(
-            note_path,
-            rows,
-            source_file_name=source_file_name or display_source_file_name(source_file, date_str),
-            source_path=processed_source_path,
-            projection_role="source_evidence",
-        )
-
-    return note_path, migrated_note_source_path
-
-
 def persist_lab_rows(
     *,
     conn: sqlite3.Connection,
     vault_root: Path,
     person_id: str,
-    source_file: Path,
     processed_source_path: str,
     checksum: str,
     source_type: str,
     rows: list[dict[str, Any]],
     retained_source: bool = False,
-    source_file_name: str | None = None,
     refresh_reports: bool = True,
     dedup_stats: dict[str, int] | None = None,
-) -> list[Path]:
-    """Persist *rows* into per-observed-date lab panel notes (ADR-038).
-
-    Rows are grouped by observed date and each group is merged into its own
-    ``{date}-*-panel.md`` note via the existing overlap/merge/write path.
-    Returns the note paths written, one per distinct observed date.
+) -> None:
+    """Persist *rows* as ``lab_results`` rows owned by *processed_source_path* (ADR-045).
 
     ``refresh_reports=False`` is reserved for callers that batch several
     canonical mutations and invoke ``refresh_lab_dependent_reports`` once after
@@ -2260,16 +2057,11 @@ def persist_lab_rows(
 
     ``dedup_stats``, if given, is populated with ``{"inserted": N,
     "skipped_redundant": M}`` from ``replace_lab_results_for_source_path``.
-    The vault note is written from *rows* regardless of how many of those
-    rows were actually inserted vs. skipped as redundant duplicates of a
-    fact already recorded under a different source_path (same person_id,
-    test_name, observed_at, value) -- so a note can legitimately cite a
-    source_path for which 0 lab_results rows exist. ``dedup_stats`` and the
-    audit event below make that outcome discoverable instead of silent.
+    A row that repeats a fact already recorded under another source_path
+    (same person_id, test_name, observed_at, value) is skipped; ``dedup_stats``
+    and the audit event below make that outcome discoverable instead of silent.
     """
     ensure_person_record_scaffold(vault_root, person_id)
-    person_labs_dir = vault_root / "Records" / person_id / "Labs"
-    person_labs_dir.mkdir(parents=True, exist_ok=True)
 
     # ADR-035: drop non-result narrative rows (instrument lot numbers,
     # kit expiration dates, internal-control flags) before persistence.
@@ -2279,36 +2071,7 @@ def persist_lab_rows(
         if not is_non_result_lab_row(row.get("test_name"), row.get("loinc_code"))
     ]
 
-    rows_by_date: dict[str, list[dict[str, Any]]] = {}
-    for row in rows:
-        rows_by_date.setdefault(str(row["observed_at"]).split("T", 1)[0], []).append(row)
-
-    note_paths: list[Path] = []
-    migrated_note_source_paths: list[str] = []
-    for date_str in sorted(rows_by_date):
-        note_path, migrated_note_source_path = _persist_lab_panel_note_for_date_group(
-            person_labs_dir=person_labs_dir,
-            vault_root=vault_root,
-            date_str=date_str,
-            rows=rows_by_date[date_str],
-            source_file=source_file,
-            processed_source_path=processed_source_path,
-            retained_source=retained_source,
-            source_file_name=source_file_name,
-        )
-        note_paths.append(note_path)
-        if migrated_note_source_path is not None:
-            migrated_note_source_paths.append(migrated_note_source_path)
-
-    display_name = load_person_display_name(vault_root, person_id)
-    write_labs_index_note(person_labs_dir, person_id, display_name=display_name)
-
-    for migrated_note_source_path in migrated_note_source_paths:
-        if migrated_note_source_path != processed_source_path:
-            conn.execute(
-                "DELETE FROM lab_results WHERE person_id = ? AND source_path = ?",
-                (person_id, migrated_note_source_path),
-            )
+    observed_dates = sorted({str(row["observed_at"]).split("T", 1)[0] for row in rows})
     dedup_inserted, dedup_skipped = replace_lab_results_for_source_path(
         conn, processed_source_path, rows
     )
@@ -2330,9 +2093,8 @@ def persist_lab_rows(
                 source_path=processed_source_path,
                 person_id=person_id,
             )
-    message_prefix = "reprocessed note" if retained_source else "note"
-    note_source_paths = ", ".join(str(path.relative_to(vault_root)) for path in note_paths)
-    message = f"{message_prefix}: {note_source_paths}"
+    message_prefix = "reprocessed lab rows" if retained_source else "lab rows"
+    message = f"{message_prefix}: {len(rows)} for {', '.join(observed_dates) or 'no date'}"
     if dedup_skipped:
         message += (
             f"; {dedup_skipped} of {len(rows)} fact(s) already recorded via another "
@@ -2357,7 +2119,6 @@ def persist_lab_rows(
     )
     if refresh_reports:
         refresh_lab_dependent_reports(conn, vault_root, person_id)
-    return note_paths
 
 
 def fill_loinc_codes(rows: list[dict[str, Any]], loinc_index: dict[str, str]) -> None:
@@ -2511,7 +2272,6 @@ def reprocess_retained_lab_source(
         conn=conn,
         vault_root=vault_root,
         person_id=person_id,
-        source_file=source_path,
         processed_source_path=processed_source_path,
         checksum=checksum,
         source_type=source_type,
@@ -2655,7 +2415,6 @@ def main() -> int:
                     conn=conn,
                     vault_root=vault_root,
                     person_id=person_id,
-                    source_file=csv_file,
                     processed_source_path=processed_source_path,
                     checksum=checksum,
                     source_type="csv",
@@ -2729,7 +2488,6 @@ def main() -> int:
                     conn=conn,
                     vault_root=vault_root,
                     person_id=person_id,
-                    source_file=pdf_file,
                     processed_source_path=processed_source_path,
                     checksum=checksum,
                     source_type="pdf",
@@ -2751,8 +2509,8 @@ def main() -> int:
                 errors.append(f"{reprocess_source.name}: {exc}")
 
         if not args.review_only:
-            if args.backfill_reports:
-                person_ids_to_refresh.update(person_ids_with_existing_labs(vault_root))
+            if args.backfill_reports and conn is not None:
+                person_ids_to_refresh.update(person_ids_with_existing_labs(conn))
 
             for person_id in sorted(person_ids_to_refresh):
                 try:

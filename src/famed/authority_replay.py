@@ -197,6 +197,8 @@ def replay_authority_overlays(
     }
     history_person_ids = {str(values[0]) for values in tables["user_history_updates"]}
     refutation_person_ids = {str(values[0]) for values in tables["history_refutations"]}
+    # Lab source remarks render in lab-results.md, so their people refresh lab reports.
+    lab_person_ids |= {str(values[0]) for values in tables["lab_source_remarks"]}
     affected_person_ids = (
         lab_person_ids | medication_person_ids | history_person_ids | refutation_person_ids
     )

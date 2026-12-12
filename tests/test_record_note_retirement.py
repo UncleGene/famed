@@ -1,0 +1,245 @@
+from __future__ import annotations
+
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
+from famed import setup as famed_setup
+from famed.person_sync import render_person_note
+from famed.record_note_retirement import RecordNoteRetirementError, retire_record_notes
+from famed.setup import initialize_database
+from famed.user_facts import add_lab_source_remark, load_lab_source_remarks
+
+PERSON = "dummy_alice"
+LAB_SOURCE = f"data/processed/{PERSON}/Labs/2099-01-02-panel.pdf"
+MED_SOURCE = f"data/processed/{PERSON}/Medications/2099-01-03-list.txt"
+
+
+def _store(tmp_path: Path, lab_notes: str = "") -> tuple[sqlite3.Connection, Path]:
+    db = tmp_path / "famed.db"
+    initialize_database(db)
+    conn = sqlite3.connect(db)
+    conn.execute("INSERT INTO persons (id, display_name) VALUES (?, 'Dummy Alice')", (PERSON,))
+    conn.execute(
+        "INSERT INTO lab_results (id, person_id, test_name, value, unit, observed_at, "
+        "source_type, source_path) VALUES ('l1', ?, 'Synthetic Analyte', 5.0, 'unit', "
+        "'2099-01-02T08:00:00', 'pdf', ?)",
+        (PERSON, LAB_SOURCE),
+    )
+    conn.execute(
+        "INSERT INTO medications (id, person_id, medication_name, status, source_type, "
+        "source_path) VALUES ('m1', ?, 'Synthetic Medicine', 'active', 'txt', ?)",
+        (PERSON, MED_SOURCE),
+    )
+    conn.commit()
+
+    vault = tmp_path / "vault"
+    (vault / "Persons").mkdir(parents=True)
+    (vault / "Persons" / f"{PERSON}.md").write_text(
+        render_person_note(
+            {
+                "person_id": PERSON,
+                "display_name": "Dummy Alice",
+                "birth_year": 1990,
+                "sex": "female",
+                "relationships": [],
+            }
+        ).replace(f"Records/{PERSON}/Reports/_index", f"Records/{PERSON}/Labs/_index"),
+        encoding="utf-8",
+    )
+    labs = vault / "Records" / PERSON / "Labs"
+    meds = vault / "Records" / PERSON / "Medications"
+    labs.mkdir(parents=True)
+    meds.mkdir(parents=True)
+    (labs / "_index.md").write_text("# Labs\n", encoding="utf-8")
+    (labs / "2099-01-02-panel-panel.md").write_text(
+        f"---\nperson_id: {PERSON}\nrecord_type: lab_panel\nobserved_at: '2099-01-02'\n"
+        f"source_type: pdf\nsource_path: {LAB_SOURCE}\n---\n\n# Lab Panel\n\n## Results\n\n"
+        "| test_name | loinc_code | value | unit | reference_range_low | reference_range_high "
+        "| observed_at |\n| --- | --- | --- | --- | --- | --- | --- |\n"
+        "| Synthetic Analyte |  | 5.0 | unit |  |  | 2099-01-02T08:00:00 |\n"
+        "| Other Analyte |  | 7.5 | unit |  |  | 2099-01-02T08:00:00 |\n"
+        "| Blank Analyte |  |  | unit |  |  | 2099-01-02T08:00:00 |\n\n"
+        "## Notes\n\n- Source file: panel.pdf\n"
+        "- Edit table values directly if corrections are needed before syncing.\n" + lab_notes,
+        encoding="utf-8",
+    )
+    (meds / "2099-01-03-list-medications.md").write_text(
+        f"---\nperson_id: {PERSON}\nrecord_type: medication\nsource_path: {MED_SOURCE}\n"
+        "projection_role: source_evidence\n---\n\n# Medication List\n\n## Medications\n\n"
+        "| medication_name | medication_type | rxnorm_cui | dose | frequency | status | "
+        "start_date | end_date | evidence |\n"
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
+        "| Synthetic Medicine | prescription | unresolved |  |  | active |  |  |  |\n\n"
+        "## Notes\n",
+        encoding="utf-8",
+    )
+    return conn, vault
+
+
+def _audit_messages(conn: sqlite3.Connection) -> list[str]:
+    return [
+        row[0]
+        for row in conn.execute(
+            "SELECT message FROM audit_events WHERE event_type = 'record_note_retired' "
+            "ORDER BY message"
+        )
+    ]
+
+
+def test_retire_record_notes_backs_up_audits_unmatched_rows_and_deletes(tmp_path: Path) -> None:
+    conn, vault = _store(tmp_path)
+
+    summary = retire_record_notes(conn, vault, tmp_path / "backups")
+
+    assert summary.notes == 2
+    assert summary.unmatched_rows == 1
+    assert not (vault / "Records" / PERSON / "Labs").exists()
+    assert not (vault / "Records" / PERSON / "Medications").exists()
+    assert summary.backup is not None
+    assert (summary.backup / "Records" / PERSON / "Labs" / "2099-01-02-panel-panel.md").exists()
+    assert (summary.backup / "Records" / PERSON / "Labs" / "_index.md").exists()
+    lab_message, med_message = _audit_messages(conn)
+    assert "1 row(s) only in this note: test_name=Other Analyte, value=7.5" in lab_message
+    assert "only in this note" not in med_message
+    person_note = (vault / "Persons" / f"{PERSON}.md").read_text(encoding="utf-8")
+    assert "Labs/_index" not in person_note
+    assert (vault / "Records" / PERSON / "Reports" / "lab-results.md").exists()
+
+    again = retire_record_notes(conn, vault, tmp_path / "backups")
+    assert (again.notes, again.removed_files) == (0, [])
+
+
+def test_retire_record_notes_audits_distinct_readings_and_medication_statements(
+    tmp_path: Path,
+) -> None:
+    conn, vault = _store(tmp_path)
+    records = vault / "Records" / PERSON
+    lab = records / "Labs" / "2099-01-02-panel-panel.md"
+    lab.write_text(
+        lab.read_text(encoding="utf-8")
+        .replace("| Other Analyte |  | 7.5", "| Other Analyte |  | 5.0")
+        .replace("| Blank Analyte |  |  | unit", "| Synthetic Analyte |  | 5.0 | other unit"),
+        encoding="utf-8",
+    )
+    medication = records / "Medications" / "2099-01-03-list-medications.md"
+    medication.write_text(
+        medication.read_text(encoding="utf-8").replace(
+            "| unresolved |  |  | active", "| unresolved | 20 mg | daily | stopped"
+        ),
+        encoding="utf-8",
+    )
+
+    summary = retire_record_notes(conn, vault, tmp_path / "backups")
+
+    assert summary.unmatched_rows == 3
+    lab_message, medication_message = _audit_messages(conn)
+    assert "test_name=Other Analyte, value=5.0" in lab_message
+    assert "test_name=Synthetic Analyte, value=5.0, unit=other unit" in lab_message
+    assert "dose=20 mg, frequency=daily, status=stopped" in medication_message
+
+
+def _legacy_medication_placeholder(vault: Path) -> tuple[Path, Path, str]:
+    records = vault / "Records" / PERSON
+    old = records / "Medications" / "undated-list-placeholder.md"
+    new = records / "History" / "undated-list-medications-placeholder.md"
+    content = (
+        f"---\nperson_id: {PERSON}\nrecord_type: category_placeholder\ncategory: Medications\n"
+        f"review_status: needs_review\nsource_type: txt\nsource_path: {MED_SOURCE}\n---\n\n"
+        "# Medications Placeholder\n\n## Review Notes\n\n- Ask about the missing date.\n"
+    )
+    old.write_text(content, encoding="utf-8")
+    return old, new, content
+
+
+def test_retire_record_notes_preserves_legacy_medication_placeholder(tmp_path: Path) -> None:
+    conn, vault = _store(tmp_path)
+    old, new, content = _legacy_medication_placeholder(vault)
+
+    summary = retire_record_notes(conn, vault, tmp_path / "backups")
+
+    assert new.read_text(encoding="utf-8") == content
+    assert not old.exists()
+    assert summary.backup is not None
+    assert (summary.backup / old.relative_to(vault)).read_text(encoding="utf-8") == content
+    assert f"[[{new.stem}]]" in (new.parent / "_index.md").read_text(encoding="utf-8")
+    assert retire_record_notes(conn, vault, tmp_path / "backups").removed_files == []
+    assert new.read_text(encoding="utf-8") == content
+
+
+def test_retire_record_notes_refuses_conflicting_placeholder_destination(tmp_path: Path) -> None:
+    conn, vault = _store(tmp_path)
+    old, new, content = _legacy_medication_placeholder(vault)
+    new.parent.mkdir()
+    new.write_text("Existing review content.\n", encoding="utf-8")
+
+    with pytest.raises(RecordNoteRetirementError, match="different History placeholder"):
+        retire_record_notes(conn, vault, tmp_path / "backups")
+
+    assert old.read_text(encoding="utf-8") == content
+    assert new.read_text(encoding="utf-8") == "Existing review content.\n"
+    assert _audit_messages(conn) == []
+
+
+def test_retire_record_notes_moves_hand_written_lab_lines_to_remarks(tmp_path: Path) -> None:
+    remark = "Specimen received hemolyzed."
+    conn, vault = _store(tmp_path, lab_notes=f"- {remark}\n")
+
+    summary = retire_record_notes(conn, vault, tmp_path / "backups")
+
+    assert (summary.notes, summary.moved_remarks) == (2, 1)
+    assert [
+        (r["source_path"], r["test_name"], r["remark"])
+        for r in load_lab_source_remarks(conn, PERSON)
+    ] == [(LAB_SOURCE, "", remark)]
+    lab_message = _audit_messages(conn)[0]
+    assert "1 Notes line(s) moved to lab source remarks" in lab_message
+    report = (vault / "Records" / PERSON / "Reports" / "lab-results.md").read_text(encoding="utf-8")
+    assert remark in report
+
+
+def test_retire_record_notes_keeps_an_existing_remark_once(tmp_path: Path) -> None:
+    remark = "Specimen received hemolyzed."
+    conn, vault = _store(tmp_path, lab_notes=f"- {remark}\n")
+    add_lab_source_remark(conn, PERSON, LAB_SOURCE, remark)
+
+    summary = retire_record_notes(conn, vault, tmp_path / "backups")
+
+    assert summary.moved_remarks == 0
+    assert len(load_lab_source_remarks(conn, PERSON)) == 1
+
+
+def test_retire_record_notes_refuses_hand_written_medication_notes(tmp_path: Path) -> None:
+    conn, vault = _store(tmp_path)
+    note = vault / "Records" / PERSON / "Medications" / "2099-01-03-list-medications.md"
+    note.write_text(note.read_text(encoding="utf-8") + "\nTaken with food.\n", encoding="utf-8")
+
+    with pytest.raises(RecordNoteRetirementError, match="hand-written Notes lines"):
+        retire_record_notes(conn, vault, tmp_path / "backups")
+    assert note.exists()
+    assert _audit_messages(conn) == []
+
+
+def test_setup_reports_a_refused_retirement_without_a_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    conn, vault = _store(tmp_path)
+    conn.close()
+    note = vault / "Records" / PERSON / "Medications" / "2099-01-03-list-medications.md"
+    note.write_text(note.read_text(encoding="utf-8") + "\nTaken with food.\n", encoding="utf-8")
+    (tmp_path / "vault-template").symlink_to(famed_setup.repo_root() / "vault-template")
+    monkeypatch.setattr(famed_setup, "repo_root", lambda: tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["setup.py", "--skip-keychain", "--vault-path", "vault", "--db-path", "famed.db"],
+    )
+
+    assert famed_setup.main() == 1
+
+    output = capsys.readouterr().out
+    assert "were not retired, nothing deleted" in output
+    assert "Taken with food." in output
+    assert note.exists()

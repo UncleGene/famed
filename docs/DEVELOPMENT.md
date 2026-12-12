@@ -121,7 +121,7 @@ Skills call these; they are useful for debugging:
 | Script | Purpose |
 |---|---|
 | `scripts/inbox_orchestrator.py` | Route and execute inbox files (dry run by default) |
-| `scripts/sync_vault.py` | Rebuild the DB index from the vault; `--validate-only` checks vault contracts |
+| `scripts/sync_vault.py` | Sync person notes into the DB and run DB repairs (`--repair-loinc`, `--repair-rxnorm`, `--repair-units`); `--validate-only` checks vault contracts |
 | `scripts/reprocess_source.py` | Replay one retained source |
 | `scripts/rebuild_vault.py` | Isolated rebuild and differential audit |
 | `scripts/cache.py` | Reference data `status`, `download`, `refresh`, `clean` |

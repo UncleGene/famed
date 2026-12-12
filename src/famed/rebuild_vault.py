@@ -35,6 +35,7 @@ EXPECTED_TARGET_TABLES = frozenset(
         "history_facts",
         "history_records",
         "history_refutations",
+        "lab_source_remarks",
         "immunizations",
         "ingestion_log",
         "lab_results",
@@ -368,7 +369,6 @@ def rebuild_identity_layer(
                 target_vault / "Records" / person_id / category,
                 person_id,
                 category,
-                note_label="lab" if category == "Labs" else None,
                 display_name=person["display_name"],
             )
 

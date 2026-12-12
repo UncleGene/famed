@@ -45,7 +45,7 @@ so this file never carries an overridden decision.
 | ADR-035 | Reviewed lab correction lanes | Unit fill, unit equivalence, inferred-code repair, row overrides |
 | ADR-036 | Textual lab results | `value_text`, comparators, ordinal/interval text |
 | ADR-037 | Dual-reference-range series | One series, per-reading thresholds |
-| ADR-038 | Source notes as evidence projections | Lab/medication source notes, retirement |
+| ADR-038 | Source-owned lab and medication rows | One source per row, cross-source dedup, empty medication replay |
 | ADR-039 | Attended replay decisions | Retained decision bundles, replay safety |
 | ADR-040 | Isolated rebuild | `fm-rebuild-vault`, scoped audits |
 | ADR-041 | Medication authorization window | `authorized_through`, C-CDA dates |
@@ -300,7 +300,7 @@ slices land.
 famed-vault/
   Persons/<person_id>.md
   Records/<person_id>/
-    Labs/  Medications/  History/  Genes/  Insights/  Reports/
+    History/  Genes/  Immunizations/  Insights/  Reports/  Vitals/
 ```
 
 - Person data stays under `Records/<person_id>/` and `Persons/<person_id>.md`.
@@ -998,42 +998,31 @@ Status: accepted | Related REQs: REQ-008, REQ-016, REQ-025
 
 ---
 
-## ADR-038 Source Notes Are Evidence Projections
+## ADR-038 Source-Owned Lab and Medication Rows
 Status: accepted | Related REQs: REQ-001, REQ-003, REQ-004, REQ-006, REQ-008, REQ-009, REQ-016, REQ-024
 
 ### Decision
-1. A generated Lab or medication source note is a deterministic projection owned
-   by exactly one retained `source_path`. When one source holds several events,
-   note identity may include the source-local date/time, so one note never spans
-   several observation dates. Medication notes carry
-   `projection_role: source_evidence`.
-2. Ingestion and replay never merge rows from different sources into one note.
-   Reprocessing a source regenerates only its own note and keeps user-authored
-   sections.
-3. Cross-source deduplication and authority stay in canonical persistence. The
-   Lab index, `lab-results.md`, and `current-medications.md` are the canonical
-   current views. They link the evidence index rather than repeating its note
-   list.
-4. A source note may repeat an observation shown in another source note; it is
-   labeled as source evidence, not as current truth.
-5. A note whose source no longer backs any canonical row stays navigable as
-   historical evidence. A Lab note may be labeled `superseded_by` only when every
-   fact it holds is covered by exactly one other current note; partial coverage
-   stays unlabeled for review. Labels are reversible and audited; notes are never
-   deleted for this reason.
-6. **Empty medication replay.** Negative assertions such as "No known
+1. Each `lab_results` and `medications` row is owned by exactly one retained
+   `source_path` (an archive member is its own source). There are no lab or
+   medication vault notes (ADR-045).
+2. Ingestion and replay replace only the rows of the source they process.
+3. Cross-source deduplication and authority stay in canonical persistence,
+   with reversible dedup links (ADR-006). `lab-results.md` and
+   `current-medications.md` are the canonical current views.
+4. **Empty medication replay.** Negative assertions such as "No known
    medications" are not medication facts. When exact-source replay yields no
-   medication facts, generated notes with that exact `source_path` are retired
-   (`medication_source_note_retired`) and navigation is refreshed. Nonblank
-   user-authored `## Notes` content blocks retirement and fails the replay for
-   review before any mutation.
-7. Dated `user_update` and `user_correction` rows in `famed.db` are
+   medication facts, that source's medication rows are removed.
+5. A hand-written remark on a retained lab source is a user-authored row in
+   `lab_source_remarks` (one test, or the whole panel), shown in
+   `lab-results.md` and kept in backups and the user-facts export.
+6. Dated `user_update` and `user_correction` rows in `famed.db` are
    authoritative records, copied rather than replayed from sources.
 
 ### Alternatives considered
-- Cross-source "event" notes: synthetic identity that changes when a bridging
+- Cross-source "event" rows: synthetic identity that changes when a bridging
   source arrives.
-- Rewriting source notes to mirror the DB: loses what the document actually said.
+- Per-source vault notes beside the rows: a second copy nobody read, and a
+  shared source key let one note's sync overwrite another's rows.
 
 ---
 
@@ -1275,6 +1264,18 @@ their DB tables mirror the notes.
   takes a consistent backup (the five newest kept in `data/backups/`) and then
   refreshes a readable export, `data/exports/<person_id>-user-facts.md`.
 - Records can no longer be browsed in Obsidian.
+- Lab and medication notes are retired. `scripts/setup.py` runs a one-time
+  migration (`record_note_retirement.py`): it checks every note against
+  `famed.db`, moves hand-written lab note lines into lab source remarks,
+  and writes unmatched rows into each note's `record_note_retired` audit
+  event. Lab matching checks the analyte, reading, unit, date, and stated
+  reference bounds. Medication matching checks the name, type, dose,
+  frequency, status, and dates. Retirement stops before deleting notes if a
+  medication note contains hand-written remarks or a review placeholder
+  conflicts with an existing History note. Setup backs up the original
+  folders under `data/backups/` and moves legacy medication review
+  placeholders into `History/` before removing the folders. New medication
+  review placeholders are written there.
 - The history facts and vitals tables exist as note mirrors, synced by every
   History note write before reports refresh; report readers other than the
   medical history summary already read them. The history extractor must

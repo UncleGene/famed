@@ -33,6 +33,7 @@ CANONICAL_TABLES = (
     "vitals",
     "user_history_updates",
     "history_refutations",
+    "lab_source_remarks",
 )
 OPERATIONAL_TABLES = ("audit_events", "ingestion_log", "sync_conflicts")
 SEMANTIC_COLUMNS = {
@@ -136,6 +137,7 @@ SEMANTIC_COLUMNS = {
         "details",
     ),
     "history_refutations": ("person_id", "description", "recorded_date", "reason", "refuted_at"),
+    "lab_source_remarks": ("person_id", "source_path", "test_name", "remark", "recorded_at"),
 }
 AUTHORITY_COLUMNS = {
     "lab_results": ("person_id", "test_name", "observed_at", "source_type"),
@@ -191,7 +193,6 @@ VOLATILE_FRONT_MATTER_KEYS = frozenset(
 )
 VAULT_TRIAGE_STATUS = {
     "canonical_data": "candidate_bug",
-    "source_evidence": "needs_review",
     "derived_artifact": "needs_review",
     "review_item": "needs_review",
     "operational_metadata": "contract_explained",
@@ -632,18 +633,6 @@ def _vault_triage(path: str, note_path: Path) -> tuple[str, str]:
             or front_matter.get("extraction_mode") == "clinical_interpreter"
         ):
             category = "review_item"
-        elif front_matter and (
-            (
-                front_matter.get("projection_role") == "source_evidence"
-                and front_matter.get("source_type") not in {"user_update", "user_correction"}
-            )
-            or (
-                front_matter.get("record_type") in {"lab_panel", "medication"}
-                and bool(front_matter.get("source_path"))
-                and front_matter.get("source_type") not in {"user_update", "user_correction"}
-            )
-        ):
-            category = "source_evidence"
     return category, VAULT_TRIAGE_STATUS[category]
 
 
@@ -663,8 +652,6 @@ def _mismatched_vault_triage(
     redriven = _vault_triage(path, redriven_path)
     if working == redriven:
         return working
-    if "source_evidence" in {working[0], redriven[0]}:
-        return "source_evidence", "needs_review"
     if "candidate_bug" in {working[1], redriven[1]}:
         return "canonical_data", "candidate_bug"
     if "needs_review" in {working[1], redriven[1]}:

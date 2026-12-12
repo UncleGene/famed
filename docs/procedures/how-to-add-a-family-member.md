@@ -77,6 +77,6 @@ python scripts/add_family_member.py --no-reciprocal             # disable recipr
 # Batch import of person YAML files in data/inbox/persons/
 python scripts/import_person.py
 
-# Direct vault sync after manual note edits
+# Sync edited person notes into the DB
 python scripts/sync_vault.py
 ```

@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from famed.record_note_retirement import RecordNoteRetirementError, retire_record_notes
 from famed.record_tables import RECORD_TABLE_STATEMENTS, sync_household_record_tables
 from famed.storage_contract import (
     AUDIT_EVENTS_SCHEMA_SQL,
@@ -742,11 +743,30 @@ def main() -> int:
         migrated = migrate_legacy_user_fact_notes(
             conn, vault_root, configured_storage_roots(root).processed
         )
+        try:
+            retired = retire_record_notes(conn, vault_root, db_path.parent / "backups")
+        except RecordNoteRetirementError as error:
+            print(f"Lab and medication notes were not retired, nothing deleted: {error}")
+            print("Resolve the note issue above, then rerun setup.")
+            return 1
         # famed.db is the only copy of user facts: keep every person's export current.
         for (person_id,) in conn.execute("SELECT id FROM persons ORDER BY id").fetchall():
             write_user_facts_export(conn, person_id, db_path.parent / "exports")
-    if not (migrated.rekeyed_rows or migrated.removed_files):
+    if not (migrated.rekeyed_rows or migrated.removed_files or retired.removed_files):
         backup.unlink(missing_ok=True)
+    if retired.removed_files:
+        print(
+            f"Retired {retired.notes} lab and medication notes; folders copied to {retired.backup}."
+        )
+        if retired.moved_placeholders:
+            print(f"Moved medication placeholders to History ({retired.moved_placeholders}).")
+        if retired.moved_remarks:
+            print(f"{retired.moved_remarks} hand-written lab note line(s) kept as source remarks.")
+        if retired.unmatched_rows:
+            print(
+                f"{retired.unmatched_rows} note row(s) famed.db did not hold are listed in "
+                "record_note_retired audit events for source-backed recovery."
+            )
     if migrated.removed_files:
         print(
             f"Moved user-authored facts into the database: {migrated.rekeyed_rows} rows re-keyed, "

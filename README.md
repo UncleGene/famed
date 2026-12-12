@@ -118,8 +118,10 @@ python scripts/setup.py               # creates the vault, database, and folders
 | `data/famed.db` | Local database; the only copy of facts you enter yourself |
 | `data/backups/`, `data/exports/` | Automatic database copies and a readable list of your entered facts, refreshed on each update or correction |
 
-All of these are git-ignored. Re-running setup only adds what is missing. On
-Linux, or to skip the macOS Keychain step, use
+All of these are git-ignored. On an existing vault, setup also backs up and
+retires legacy lab and medication record notes, and moves medication review
+placeholders into each person's History folder. On Linux, or to skip the macOS
+Keychain step, use
 `python scripts/setup.py --skip-keychain`. To check dependencies at any time:
 `python scripts/setup.py --check` (add `--skip-keychain` on Linux).
 
@@ -185,8 +187,8 @@ reason.
 
 ### 3. Read the record
 
-In Obsidian, open a person's note and follow the links to Labs, Medications,
-History, Genes, and Reports.
+In Obsidian, open a person's note and follow the links to Reports (lab results,
+current medications and the other reports), History, and Genes.
 
 ## Everyday Workflows
 

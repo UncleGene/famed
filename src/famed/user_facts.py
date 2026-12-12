@@ -3,7 +3,8 @@
 famed.db is the only store of these facts. Lab and medication updates and
 corrections are rows in ``lab_results`` and ``medications`` (``source_type``
 ``user_update`` or ``user_correction``); dated history updates and history
-refutations have their own tables here. Because the DB is the only copy, every
+refutations, and hand-written remarks on a retained lab source, have their own
+tables here. Because the DB is the only copy, every
 user write is preceded by a backup and followed by a readable export.
 """
 
@@ -35,9 +36,18 @@ USER_FACT_STATEMENTS: tuple[str, ...] = (
     refuted_at TEXT,
     PRIMARY KEY (person_id, description, recorded_date)
 ) WITHOUT ROWID""",
+    # A remark on one retained lab source; test_name '' means the whole panel.
+    """CREATE TABLE IF NOT EXISTS lab_source_remarks (
+    person_id TEXT NOT NULL,
+    source_path TEXT NOT NULL,
+    test_name TEXT NOT NULL DEFAULT '',
+    remark TEXT NOT NULL,
+    recorded_at TEXT,
+    PRIMARY KEY (person_id, source_path, test_name, remark)
+) WITHOUT ROWID""",
 )
 
-USER_FACT_TABLES = ("user_history_updates", "history_refutations")
+USER_FACT_TABLES = ("user_history_updates", "history_refutations", "lab_source_remarks")
 BACKUP_KEEP = 5
 
 _USER_UPDATE_KEY_PREFIX = "user_update:"
@@ -182,6 +192,40 @@ def _optional_text(value: Any) -> str | None:
     return text or None
 
 
+def add_lab_source_remark(
+    conn: sqlite3.Connection,
+    person_id: str,
+    source_path: str,
+    remark: str,
+    *,
+    test_name: str | None = None,
+) -> bool:
+    """Store a remark on one retained lab source (one test, or the panel); False if present."""
+    ensure_user_fact_tables(conn)
+    cursor = conn.execute(
+        "INSERT OR IGNORE INTO lab_source_remarks VALUES (?, ?, ?, ?, ?)",
+        (
+            person_id,
+            source_path,
+            (test_name or "").strip(),
+            " ".join(remark.split()),
+            datetime.now(UTC).replace(microsecond=0).isoformat(),
+        ),
+    )
+    return cursor.rowcount > 0
+
+
+def load_lab_source_remarks(conn: sqlite3.Connection, person_id: str) -> list[dict[str, Any]]:
+    """Every lab source remark for one person, by source then test (panel first)."""
+    ensure_user_fact_tables(conn)
+    return _rows(
+        conn,
+        "SELECT source_path, test_name, remark, recorded_at FROM lab_source_remarks "
+        "WHERE person_id = ? ORDER BY source_path, test_name, remark",
+        (person_id,),
+    )
+
+
 def backup_database(db_path: Path, backup_dir: Path, *, keep: int = BACKUP_KEEP) -> Path:
     """Write a consistent copy of *db_path* and keep only the *keep* newest copies."""
     backup_dir.mkdir(parents=True, exist_ok=True)
@@ -236,7 +280,8 @@ def render_user_facts_export(conn: sqlite3.Connection, person_id: str) -> str | 
     )
     history = load_user_history_updates(conn, person_id)
     refutations = load_history_refutations(conn, person_id)
-    if not (medications or labs or history or refutations):
+    remarks = load_lab_source_remarks(conn, person_id)
+    if not (medications or labs or history or refutations or remarks):
         return None
 
     def kind(row: dict[str, Any]) -> str:
@@ -310,6 +355,15 @@ def render_user_facts_export(conn: sqlite3.Connection, person_id: str) -> str | 
                     r.get("refuted_at"),
                 )
                 for r in refutations
+            ],
+        ),
+        "## Lab source remarks",
+        "",
+        *_table(
+            ("Source", "Test", "Remark", "Recorded"),
+            [
+                (r["source_path"], r["test_name"] or "(panel)", r["remark"], r["recorded_at"])
+                for r in remarks
             ],
         ),
     ]
