@@ -1100,6 +1100,51 @@ def _find_existing_observation(
     return (str(row[0]), float(row[1]) if row[1] is not None else None)
 
 
+def add_reviewed_lab_results(
+    conn: sqlite3.Connection, source_path: str, rows: list[dict[str, Any]]
+) -> int:
+    """Add reviewed readings while leaving every pre-existing row intact."""
+    inserted = 0
+    for row in rows:
+        person_id = row["person_id"]
+        name = row["test_name"]
+        observed = row["observed_at"]
+        if is_non_result_lab_row(name, row["loinc_code"]):
+            raise LabSyncError(f"reviewed lab row is not a result: {name}")
+        existing = conn.execute(
+            """
+            SELECT value, COALESCE(value_text, ''), COALESCE(unit, ''),
+                   reference_range_low, reference_range_high
+            FROM lab_results
+            WHERE person_id = ? AND test_name = ? COLLATE NOCASE
+              AND (observed_at = ? OR (
+                   substr(observed_at, 1, 10) = substr(?, 1, 10)
+                   AND (length(observed_at) = 10 OR length(?) = 10)))
+            """,
+            (person_id, name, observed, observed, observed),
+        ).fetchall()
+        if existing:
+            if not all(
+                value == row["value"]
+                and (value is not None or text == (row.get("value_text") or ""))
+                and unit == (row.get("unit") or "")
+                and (row.get("reference_range_low") is None or low == row["reference_range_low"])
+                and (row.get("reference_range_high") is None or high == row["reference_range_high"])
+                for value, text, unit, low, high in existing
+            ):
+                raise LabSyncError(f"reviewed lab conflicts with an existing reading: {name}")
+            continue
+        # Full source replay uses nonnegative row ordinals.
+        identity = json.dumps([name.casefold(), observed], ensure_ascii=False).encode()
+        row_index = -1 - int(hashlib.sha256(identity).hexdigest(), 16)
+        lab_id = lab_row_id(person_id, source_path, row_index)
+        if conn.execute("SELECT 1 FROM lab_results WHERE id = ?", (lab_id,)).fetchone():
+            raise LabSyncError(f"reviewed lab row ID is already in use: {name}")
+        upsert_lab_result(conn, {**row, "source_path": source_path, "row_index": row_index})
+        inserted += 1
+    return inserted
+
+
 def _find_redundant_observations(
     conn: sqlite3.Connection,
     person_id: str,

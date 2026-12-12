@@ -31,6 +31,11 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--apply-reviewed-archive-labs",
+        action="store_true",
+        help="Add only the reviewed narrative labs for one retained HealthSummary ZIP.",
+    )
+    parser.add_argument(
         "--db",
         default="data/famed.db",
         help="Path to SQLite database (default: data/famed.db)",
@@ -53,6 +58,10 @@ def main() -> None:
 
     if bool(args.source_path) == bool(args.all_healthsummary_archives):
         parser.error("provide either source_path or --all-healthsummary-archives")
+    if args.apply_reviewed_archive_labs and not (args.source_path and args.retained_decisions):
+        parser.error(
+            "--apply-reviewed-archive-labs requires one source_path and --retained-decisions"
+        )
 
     root = repo_root()
 
@@ -79,7 +88,8 @@ def main() -> None:
     from famed.annotation_cache import REFERENCE_DB_FILENAME
     from famed.dependent_reports import has_composite_report_surface
     from famed.health_advisory import write_health_advisory
-    from famed.lab_sync import write_lab_results_report
+    from famed.history_sync import HistorySyncError, apply_reviewed_archive_labs
+    from famed.lab_sync import LabSyncError, write_lab_results_report
     from famed.reprocess_sources import ReprocessError
     from famed.retained_replay import (
         build_retained_reprocess_registry,
@@ -120,6 +130,18 @@ def main() -> None:
         )
         with sqlite3.connect(db_path) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
+            if args.apply_reviewed_archive_labs:
+                assert target_path is not None and decision_interpreter is not None
+                inserted = apply_reviewed_archive_labs(
+                    root=root,
+                    vault_root=vault_root,
+                    processed_root=storage_roots.processed,
+                    conn=conn,
+                    archive_path=target_path,
+                    review_provider=decision_interpreter,
+                )
+                print(f"Added reviewed narrative lab readings ({inserted}).", flush=True)
+                return
             registry = build_retained_reprocess_registry(
                 root=root,
                 vault_root=vault_root,
@@ -170,7 +192,7 @@ def main() -> None:
                 f"persons: {sorted(result.affected_person_ids)}",
                 flush=True,
             )
-    except ReprocessError as exc:
+    except (HistorySyncError, LabSyncError, ReprocessError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
 

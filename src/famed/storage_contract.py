@@ -38,6 +38,7 @@ AuditEventType = Literal[
     "lab_observation_rejected",
     "lab_value_implausible",
     "lab_observation_resolution_recorded",
+    "archive_lab_narrative_review_applied",
     "medication_source_note_retired",
     "medication_note_marked_superseded",
     "medication_source_reprocessed",
@@ -116,6 +117,7 @@ AUDIT_LAB_DEDUPLICATED_ROW_RESTORED: AuditEventType = "lab_deduplicated_row_rest
 AUDIT_LAB_OBSERVATION_REJECTED: AuditEventType = "lab_observation_rejected"
 AUDIT_LAB_VALUE_IMPLAUSIBLE: AuditEventType = "lab_value_implausible"
 AUDIT_LAB_OBSERVATION_RESOLUTION_RECORDED: AuditEventType = "lab_observation_resolution_recorded"
+AUDIT_ARCHIVE_LAB_NARRATIVE_REVIEW_APPLIED: AuditEventType = "archive_lab_narrative_review_applied"
 AUDIT_MEDICATION_SOURCE_NOTE_RETIRED: AuditEventType = "medication_source_note_retired"
 AUDIT_MEDICATION_NOTE_MARKED_SUPERSEDED: AuditEventType = "medication_note_marked_superseded"
 AUDIT_MEDICATION_SOURCE_REPROCESSED: AuditEventType = "medication_source_reprocessed"
@@ -154,6 +156,7 @@ VALID_AUDIT_EVENT_TYPES: tuple[AuditEventType, ...] = (
     AUDIT_LAB_OBSERVATION_REJECTED,
     AUDIT_LAB_VALUE_IMPLAUSIBLE,
     AUDIT_LAB_OBSERVATION_RESOLUTION_RECORDED,
+    AUDIT_ARCHIVE_LAB_NARRATIVE_REVIEW_APPLIED,
     AUDIT_MEDICATION_SOURCE_NOTE_RETIRED,
     AUDIT_MEDICATION_NOTE_MARKED_SUPERSEDED,
     AUDIT_MEDICATION_SOURCE_REPROCESSED,

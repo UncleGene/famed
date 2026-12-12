@@ -11,6 +11,7 @@ import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 from typing import Any, Literal
 
@@ -19,6 +20,7 @@ import yaml
 from famed.clinical_interpreter import (
     FactInterpreter,
     InterpreterContractError,
+    InterpreterFactExtraction,
     validate_fact_extraction,
 )
 from famed.dependent_reports import (
@@ -30,6 +32,7 @@ from famed.history_sync import (
     HistorySyncError,
     LabObservationResolution,
     LabObservationSelector,
+    ReviewedArchiveLabExtraction,
     extract_ccda_lab_rows,
     reprocess_retained_history_archive,
     reprocess_retained_history_source,
@@ -71,6 +74,7 @@ RETAINED_SEMANTIC_DECISIONS_SCHEMA = "famed.retained-semantic-decisions.v2"
 RETAINED_SEMANTIC_DECISIONS_SCHEMA_V3 = "famed.retained-semantic-decisions.v3"
 RETAINED_SEMANTIC_DECISIONS_SCHEMA_V4 = "famed.retained-semantic-decisions.v4"
 RETAINED_SEMANTIC_DECISIONS_SCHEMA_V5 = "famed.retained-semantic-decisions.v5"
+RETAINED_SEMANTIC_DECISIONS_SCHEMA_V6 = "famed.retained-semantic-decisions.v6"
 _HISTORY_HANDLER_NAMES = frozenset({"history", "history_from_labs", "history_archive"})
 _LAB_PDF_DOCUMENT_PREFIXES = {
     "radiology": ("CT ", "XR ", "US "),
@@ -136,6 +140,9 @@ class RetainedHistoryDecisionInterpreter:
         default_factory=dict
     )
     lab_observation_resolution_checksums: Mapping[str, str] = field(default_factory=dict)
+    archive_lab_extractions: Mapping[str, ReviewedArchiveLabExtraction] = field(
+        default_factory=dict
+    )
 
     def extract_facts(self, source_path: Path) -> Mapping[str, Any]:
         """Return the History extraction expected by the History reprocessor."""
@@ -182,6 +189,15 @@ class RetainedHistoryDecisionInterpreter:
     ) -> tuple[LabObservationResolution, ...]:
         """Return exact attended lab-observation decisions for one archive member."""
         return self.lab_observation_resolutions.get(source_path, ())
+
+    def reviewed_lab_extractions_for_archive(
+        self, archive_source_path: str
+    ) -> dict[str, ReviewedArchiveLabExtraction]:
+        return {
+            path: decision
+            for path, decision in self.archive_lab_extractions.items()
+            if path.startswith(f"{archive_source_path}#")
+        }
 
     def validate_lab_observation_resolution_archive(
         self,
@@ -391,6 +407,7 @@ def load_retained_history_decisions(
         RETAINED_SEMANTIC_DECISIONS_SCHEMA_V3,
         RETAINED_SEMANTIC_DECISIONS_SCHEMA_V4,
         RETAINED_SEMANTIC_DECISIONS_SCHEMA_V5,
+        RETAINED_SEMANTIC_DECISIONS_SCHEMA_V6,
     }
     if not isinstance(raw, dict) or raw.get("schema_version") not in supported_schemas:
         raise ReprocessError(
@@ -405,6 +422,7 @@ def load_retained_history_decisions(
         RETAINED_SEMANTIC_DECISIONS_SCHEMA_V3,
         RETAINED_SEMANTIC_DECISIONS_SCHEMA_V4,
         RETAINED_SEMANTIC_DECISIONS_SCHEMA_V5,
+        RETAINED_SEMANTIC_DECISIONS_SCHEMA_V6,
     }:
         supported_categories.add("medications")
     decisions = raw.get("decisions")
@@ -415,6 +433,7 @@ def load_retained_history_decisions(
     payloads: dict[tuple[str, str], Mapping[str, Any]] = {}
     lab_observation_resolutions: dict[str, list[LabObservationResolution]] = {}
     lab_observation_resolution_checksums: dict[str, str] = {}
+    archive_lab_extractions: dict[str, ReviewedArchiveLabExtraction] = {}
     resolution_keys: set[tuple[str, LabObservationSelector]] = set()
     for index, raw_decision in enumerate(decisions):
         if not isinstance(raw_decision, dict):
@@ -434,6 +453,7 @@ def load_retained_history_decisions(
             RETAINED_SEMANTIC_DECISIONS_SCHEMA_V3,
             RETAINED_SEMANTIC_DECISIONS_SCHEMA_V4,
             RETAINED_SEMANTIC_DECISIONS_SCHEMA_V5,
+            RETAINED_SEMANTIC_DECISIONS_SCHEMA_V6,
         }:
             allowed_source_categories.add("Medications")
         if len(relative.parts) < 3 or relative.parts[1] not in allowed_source_categories:
@@ -467,7 +487,10 @@ def load_retained_history_decisions(
             )
         raw_resolution = raw_decision.get("resolution")
         if raw_resolution is not None:
-            if schema_version != RETAINED_SEMANTIC_DECISIONS_SCHEMA_V5:
+            if schema_version not in {
+                RETAINED_SEMANTIC_DECISIONS_SCHEMA_V5,
+                RETAINED_SEMANTIC_DECISIONS_SCHEMA_V6,
+            }:
                 raise ReprocessError(
                     f"retained decision {index} observation resolutions require schema v5"
                 )
@@ -514,7 +537,17 @@ def load_retained_history_decisions(
             raise ReprocessError(
                 f"retained decision {index} category {validated.category!r} is unsupported"
             )
-        if validated.category == "labs" and relative.parts[1] != "Labs":
+        archive_lab_extraction = (
+            schema_version == RETAINED_SEMANTIC_DECISIONS_SCHEMA_V6
+            and validated.category == "labs"
+            and relative.parts[1] == "HealthSummary"
+            and member_name is not None
+        )
+        if (
+            validated.category == "labs"
+            and relative.parts[1] != "Labs"
+            and not archive_lab_extraction
+        ):
             raise ReprocessError(
                 f"retained decision {index} labs extraction requires a bounded Labs study PDF"
             )
@@ -523,6 +556,7 @@ def load_retained_history_decisions(
                 if schema_version not in {
                     RETAINED_SEMANTIC_DECISIONS_SCHEMA_V4,
                     RETAINED_SEMANTIC_DECISIONS_SCHEMA_V5,
+                    RETAINED_SEMANTIC_DECISIONS_SCHEMA_V6,
                 }:
                     raise ReprocessError(
                         f"retained decision {index} medications extraction requires a retained "
@@ -555,6 +589,14 @@ def load_retained_history_decisions(
             raise ReprocessError(f"History decision {index} must include source evidence")
         if validated.below_threshold():
             raise ReprocessError(f"History decision {index} contains a below-threshold proposal")
+        if archive_lab_extraction:
+            assert member_name is not None
+            if source_path in archive_lab_extractions:
+                raise ReprocessError(f"duplicate reviewed archive lab extraction: {source_path}")
+            archive_lab_extractions[source_path] = _load_archive_lab_extraction(
+                raw_decision, validated, retained_file, member_name, expected_checksum, index
+            )
+            continue
         payload_key = (source_path, validated.category)
         if payload_key in payloads:
             raise ReprocessError(
@@ -593,6 +635,38 @@ def load_retained_history_decisions(
             for source_path, resolutions in lab_observation_resolutions.items()
         },
         lab_observation_resolution_checksums=lab_observation_resolution_checksums,
+        archive_lab_extractions=archive_lab_extractions,
+    )
+
+
+def _load_archive_lab_extraction(
+    decision: Mapping[str, Any],
+    extraction: InterpreterFactExtraction,
+    archive_path: Path,
+    member_name: str,
+    archive_checksum: str,
+    index: int,
+) -> ReviewedArchiveLabExtraction:
+    if not re.fullmatch(r"DOC\d+\.XML", Path(member_name).name, flags=re.IGNORECASE):
+        raise ReprocessError(f"retained decision {index} must target a replayable XML member")
+    member_checksum = _required_resolution_text(decision, "member_sha256", decision_index=index)
+    reviewed_by = _required_resolution_text(decision, "reviewed_by", decision_index=index)
+    reviewed_at = _required_resolution_text(decision, "reviewed_at", decision_index=index)
+    try:
+        timestamp = datetime.fromisoformat(reviewed_at)
+    except ValueError as exc:
+        raise ReprocessError(
+            f"retained decision {index} reviewed_at must be an ISO timestamp"
+        ) from exc
+    if timestamp.tzinfo is None:
+        raise ReprocessError(f"retained decision {index} reviewed_at must include a timezone")
+    with zipfile.ZipFile(archive_path) as archive:
+        if archive.namelist().count(member_name) != 1:
+            raise ReprocessError(f"retained decision {index} archive member identity is ambiguous")
+        if sha256(archive.read(member_name)).hexdigest() != member_checksum:
+            raise ReprocessError(f"retained decision {index} member checksum does not match")
+    return ReviewedArchiveLabExtraction(
+        extraction, archive_checksum, member_checksum, reviewed_by, reviewed_at
     )
 
 
@@ -639,17 +713,20 @@ def _replay_retained_history_archive(
     """Fail cleanly if reviewed archive evidence disappears before replay."""
     if not source_path.is_file():
         raise ReprocessError(f"retained history archive no longer exists: {source_path}")
-    return reprocess_retained_history_archive(
-        root=root,
-        vault_root=vault_root,
-        processed_root=processed_root,
-        conn=conn,
-        archive_path=source_path,
-        fact_interpreter=history_fact_interpreter,
-        lab_resolution_provider=decision_interpreter,
-        source_path_prefix=source_path_prefix,
-        refresh_reports=refresh_reports,
-    )
+    try:
+        return reprocess_retained_history_archive(
+            root=root,
+            vault_root=vault_root,
+            processed_root=processed_root,
+            conn=conn,
+            archive_path=source_path,
+            fact_interpreter=history_fact_interpreter,
+            lab_resolution_provider=decision_interpreter,
+            source_path_prefix=source_path_prefix,
+            refresh_reports=refresh_reports,
+        )
+    except HistorySyncError as exc:
+        raise ReprocessError(str(exc)) from exc
 
 
 def _replay_bounded_study_source(

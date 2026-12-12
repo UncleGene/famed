@@ -7,6 +7,7 @@ import sys
 import zipfile
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,7 @@ from famed.retained_replay import (
     RETAINED_SEMANTIC_DECISIONS_SCHEMA_V3,
     RETAINED_SEMANTIC_DECISIONS_SCHEMA_V4,
     RETAINED_SEMANTIC_DECISIONS_SCHEMA_V5,
+    RETAINED_SEMANTIC_DECISIONS_SCHEMA_V6,
     build_retained_reprocess_registry,
     copy_retained_sources,
     load_retained_history_decisions,
@@ -779,6 +781,199 @@ def _lab_decision_payload(person_id: str) -> dict[str, object]:
         "overall_confidence": 0.95,
         "document_date": "2099-01-02",
     }
+
+
+def _archive_narrative_decision(tmp_path: Path, archive_path: Path, source: str) -> Path:
+    from famed.source_paths import split_archive_source_path
+
+    _, member = split_archive_source_path(source)
+    assert member is not None
+    with zipfile.ZipFile(archive_path) as archive:
+        member_bytes = archive.read(member)
+    payload = _lab_decision_payload("dummy_person")
+    payload["facts"] = [
+        {
+            "test_name": "Synthetic Analyte",
+            "value": "12",
+            "unit": "mg/dL",
+            "confidence": 0.95,
+            "evidence_snippet": "Synthetic Analyte 12 mg/dL",
+        }
+    ]
+    payload["evidence"] = [
+        {
+            "field": "labs",
+            "snippet": "Synthetic Analyte 12 mg/dL",
+            "confidence": 0.95,
+        }
+    ]
+    target = tmp_path / "archive-narrative.json"
+    target.write_text(
+        json.dumps(
+            {
+                "schema_version": RETAINED_SEMANTIC_DECISIONS_SCHEMA_V6,
+                "decisions": [
+                    _lab_resolution_decision(archive_path=archive_path, canonical_source=source),
+                    {
+                        "source_path": source,
+                        "source_sha256": source_file_checksum(archive_path),
+                        "member_sha256": sha256(member_bytes).hexdigest(),
+                        "reviewed_by": "test-reviewer",
+                        "reviewed_at": "2099-01-03T12:00:00Z",
+                        "extraction": payload,
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return target
+
+
+def _set_archive_results_text(archive_path: Path, narrative: str) -> None:
+    with zipfile.ZipFile(archive_path) as archive:
+        members = {name: archive.read(name) for name in archive.namelist()}
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        for name, content in members.items():
+            archive.writestr(
+                name,
+                content.replace(
+                    b"<text>Synthetic result</text>", f"<text>{narrative}</text>".encode()
+                ),
+            )
+
+
+@pytest.mark.parametrize("invalid", [None, "checksum", "evidence", "conflict", "stale"])
+def test_archive_narrative_labs_replay_preserves_structured_rows(
+    tmp_path: Path, invalid: str | None
+) -> None:
+    from famed.history_sync import HistorySyncError, reprocess_retained_history_archive
+
+    conn, archive_path, source, vault, _ = _lab_review_fixture(tmp_path, member_count=2)
+    processed = tmp_path / "data" / "processed"
+    _set_archive_results_text(archive_path, "Synthetic Analyte 12 mg/dL")
+    decision_file = _archive_narrative_decision(tmp_path, archive_path, source)
+    if invalid in {"checksum", "evidence", "conflict"}:
+        raw = json.loads(decision_file.read_text(encoding="utf-8"))
+        narrative = raw["decisions"][1]
+        if invalid == "checksum":
+            narrative["member_sha256"] = "0" * 64
+        elif invalid == "evidence":
+            narrative["extraction"]["facts"][0]["evidence_snippet"] = "Absent reading"
+        else:
+            other = narrative["extraction"]["facts"][0].copy()
+            other["value"] = "13"
+            narrative["extraction"]["facts"].append(other)
+        decision_file.write_text(json.dumps(raw), encoding="utf-8")
+    if invalid == "checksum":
+        with pytest.raises(ReprocessError, match="member checksum does not match"):
+            load_retained_history_decisions(decision_file=decision_file, processed_root=processed)
+        return
+    decisions = load_retained_history_decisions(
+        decision_file=decision_file, processed_root=processed
+    )
+    if invalid == "stale":
+        with zipfile.ZipFile(archive_path, "a") as archive:
+            archive.comment = b"changed after review"
+
+    def replay(provider: Any = None) -> None:
+        reprocess_retained_history_archive(
+            root=tmp_path,
+            vault_root=vault,
+            processed_root=processed,
+            conn=conn,
+            archive_path=archive_path,
+            lab_resolution_provider=provider,
+            refresh_reports=False,
+        )
+
+    if invalid is not None:
+        message = {
+            "evidence": "evidence is missing",
+            "conflict": "conflicting reviewed",
+            "stale": "extraction is stale",
+        }[invalid]
+        with pytest.raises(HistorySyncError, match=message):
+            replay(decisions)
+        assert conn.execute("SELECT COUNT(*) FROM lab_results").fetchone() == (0,)
+        assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone() == (0,)
+        return
+
+    query = "SELECT test_name, value, value_text, source_path FROM lab_results ORDER BY test_name"
+    for _ in range(2):
+        replay(decisions)
+        rows = conn.execute(query).fetchall()
+        assert len(rows) == 2
+        assert rows[0][0:2] == ("Synthetic Analyte", 12.0)
+        assert rows[1][0] == "Synthetic Urine Culture"
+        assert {row[3] for row in rows} == {source}
+
+    with pytest.raises(HistorySyncError, match="requires its decision bundle"):
+        replay()
+    assert conn.execute(query).fetchall() == rows
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_additive_archive_lab_apply_keeps_existing_rows(tmp_path: Path, conflict: bool) -> None:
+    from famed.history_sync import apply_reviewed_archive_labs
+    from famed.lab_sync import LabSyncError
+
+    conn, archive, source, vault, _ = _lab_review_fixture(tmp_path)
+    _set_archive_results_text(
+        archive, "Synthetic Analyte 12 mg/dL. Synthetic Later Analyte 15 mg/dL."
+    )
+    decision_file = _archive_narrative_decision(tmp_path, archive, source)
+    raw = json.loads(decision_file.read_text(encoding="utf-8"))
+    facts = raw["decisions"][1]["extraction"]["facts"]
+    facts.append(
+        {
+            **facts[0],
+            "test_name": "Synthetic Later Analyte",
+            "value": "15",
+            "evidence_snippet": "Synthetic Later Analyte 15 mg/dL",
+        }
+    )
+    decision_file.write_text(json.dumps(raw), encoding="utf-8")
+    processed = tmp_path / "data" / "processed"
+    decisions = load_retained_history_decisions(
+        decision_file=decision_file, processed_root=processed
+    )
+    conn.execute(
+        "INSERT INTO lab_results (id, person_id, test_name, value, unit, observed_at, source_path) "
+        "VALUES ('existing', 'dummy_person', ?, 14, 'mg/dL', '2099-01-02T10:00:00', ?)",
+        ("Synthetic Later Analyte" if conflict else "Existing Analyte", source),
+    )
+    before = tuple(conn.execute("SELECT * FROM lab_results WHERE id = 'existing'").fetchone())
+
+    def apply() -> int:
+        return apply_reviewed_archive_labs(
+            root=tmp_path,
+            vault_root=vault,
+            processed_root=processed,
+            conn=conn,
+            archive_path=archive,
+            review_provider=decisions,
+        )
+
+    if conflict:
+        with pytest.raises(LabSyncError, match="conflicts with an existing reading"):
+            apply()
+        assert conn.execute("SELECT COUNT(*) FROM lab_results").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0
+    else:
+        assert apply() == 2
+        assert apply() == 0
+        assert conn.execute("SELECT COUNT(*) FROM lab_results").fetchone()[0] == 3
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM audit_events WHERE event_type = ?",
+                ("archive_lab_narrative_review_applied",),
+            ).fetchone()[0]
+            == 1
+        )
+    assert (
+        tuple(conn.execute("SELECT * FROM lab_results WHERE id = 'existing'").fetchone()) == before
+    )
 
 
 def _medication_decision_payload(person_id: str) -> dict[str, object]:

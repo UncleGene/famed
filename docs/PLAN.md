@@ -85,13 +85,12 @@ implementation.
    vault-sync code (the medical history summary and the writers still use
    notes); trim the ADRs ADR-045 lists, `SYSTEM.md`, `CORE.md`, `README.md` and the `AGENTS.md`
    invariants.
-   - **Restore lab facts lost to a shared archive key.** Lab rows from one
-     retained health-summary archive whose member panels shared the archive
-     path as their source (about 40: carotid ultrasound, ECG, RDW) are not in
-     `famed.db`. They are listed in the `record_note_retired` audit events and
-     in the retired notes' backup under `data/backups/`. Plain reprocessing
-     does not restore them (an isolated rebuild yields 2 of 40); they need
-     attended extraction from the archive members, bound to each member path.
+   - **Resolve the remaining readings lost to a shared archive key.**
+     Reconcile 12 ECG readings, four RDW results, and two visual-field
+     readings against the retained archive, especially the dates. Use the
+     `record_note_retired` audit events and the retired-note backup to locate
+     candidates. Apply only source-verified readings, bound to the exact
+     archive member.
      Before restoring other discrepancies flagged by the stricter retirement
      check, verify them against the retained sources and the note backup.
 2. **Storage reduction.** Retire processed files whose facts other retained

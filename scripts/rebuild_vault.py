@@ -70,8 +70,8 @@ def main() -> int:
         help=(
             "Apply a source-bound retained semantic decision bundle during replay "
             "(v1 History-only, v2 History+Labs, v3 retained-Medications decisions, "
-            "v4 visit-summary medication decisions, and v5 exact C-CDA lab "
-            "observation resolutions supported)."
+            "v4 visit-summary medication decisions, v5 exact C-CDA lab "
+            "observation resolutions, and v6 reviewed archive narrative labs)."
         ),
     )
     args = parser.parse_args()
@@ -94,6 +94,7 @@ def main() -> int:
     from famed.authority_replay import replay_authority_overlays
     from famed.dna_replay import replay_retained_dna_sources
     from famed.dna_sync import DnaSyncError
+    from famed.history_sync import HistorySyncError, require_archive_lab_review_coverage
     from famed.person_sync import PersonSyncError
     from famed.rebuild_compare import compare_rebuild, refresh_isolated_household
     from famed.rebuild_vault import (
@@ -150,10 +151,17 @@ def main() -> int:
                 source_root=source_processed,
                 target_root=target_processed,
             )
-            if retained_decisions is not None:
+            decisions = (
                 load_retained_history_decisions(
                     decision_file=retained_decisions,
                     processed_root=source_processed,
+                )
+                if retained_decisions is not None
+                else None
+            )
+            with sqlite3.connect(f"{source_db.as_uri()}?mode=ro", uri=True) as conn:
+                require_archive_lab_review_coverage(
+                    conn, set(decisions.archive_lab_extractions) if decisions is not None else set()
                 )
         if args.resume_medical:
             validate_existing_identity_layer(
@@ -179,7 +187,14 @@ def main() -> int:
             target_db=target_db,
             template_root=root / "vault-template",
         )
-    except (OSError, sqlite3.Error, PersonSyncError, RebuildError, ReprocessError) as exc:
+    except (
+        OSError,
+        sqlite3.Error,
+        HistorySyncError,
+        PersonSyncError,
+        RebuildError,
+        ReprocessError,
+    ) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 

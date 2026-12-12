@@ -3,21 +3,24 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import sqlite3
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
 import yaml
 
+from famed.annotation_cache import REFERENCE_DB_FILENAME
 from famed.clinical_interpreter import (
     CandidateHistoryFact,
     FactInterpreter,
@@ -32,6 +35,7 @@ from famed.dependent_reports import (
     refresh_lab_dependent_reports,
     refresh_medication_dependent_reports,
 )
+from famed.findings_ledger import FINDINGS_LEDGER_PATH
 from famed.import_labs import (
     display_source_file_name,
     retain_processed_source,
@@ -40,6 +44,7 @@ from famed.import_labs import (
 )
 from famed.lab_sync import (
     LabSyncError,
+    add_reviewed_lab_results,
     is_non_result_lab_row,
     lab_payload_from_mapping,
     log_ingestion_event,
@@ -54,13 +59,19 @@ from famed.person_sync import (
     load_person_display_name,
     load_person_from_note,
 )
-from famed.reprocess_sources import ReprocessResult, retained_source_reference
+from famed.reprocess_sources import (
+    ReprocessResult,
+    restore_person_vault_tree,
+    retained_source_reference,
+    snapshot_person_vault_tree,
+)
 from famed.source_paths import (
     archive_member_source_path,
     display_source_file_name_from_path,
     split_archive_source_path,
 )
 from famed.storage_contract import (
+    AUDIT_ARCHIVE_LAB_NARRATIVE_REVIEW_APPLIED,
     AUDIT_HISTORY_CANDIDATES_ACCEPTED,
     AUDIT_HISTORY_IMPORT_NEEDS_REVIEW,
     AUDIT_HISTORY_SOURCE_REPROCESSED,
@@ -136,6 +147,15 @@ class LabObservationResolution:
     reason: str
 
 
+@dataclass(frozen=True)
+class ReviewedArchiveLabExtraction:
+    extraction: InterpreterFactExtraction
+    archive_checksum: str
+    member_checksum: str
+    reviewed_by: str
+    reviewed_at: str
+
+
 class LabObservationResolutionProvider(Protocol):
     """Provide source-bound attended resolutions for one archive member."""
 
@@ -150,6 +170,10 @@ class LabObservationResolutionProvider(Protocol):
         source_sha256: str,
         member_source_paths: Sequence[str],
     ) -> None: ...
+
+    def reviewed_lab_extractions_for_archive(
+        self, archive_source_path: str
+    ) -> Mapping[str, ReviewedArchiveLabExtraction]: ...
 
 
 @dataclass(frozen=True)
@@ -3878,18 +3902,7 @@ def _apply_rejected_lab_observation_resolutions(
     for resolution, matched_indexes in matched_resolutions:
         if resolution.action == "accept_verbatim":
             for index in matched_indexes:
-                raw_mapping = rejected[index].get("raw_mapping")
-                if not isinstance(raw_mapping, dict):
-                    raise HistorySyncError(
-                        f"rejected observation source fields are unavailable in "
-                        f"{processed_source_path}"
-                    )
-                reviewed_mapping = dict(raw_mapping)
-                reviewed_mapping["value"] = None
-                reviewed_row = lab_payload_from_mapping(
-                    reviewed_mapping,
-                    f"{processed_source_path}:human_resolver",
-                )
+                reviewed_row = _accepted_rejected_lab_row(rejected[index], processed_source_path)
                 if reviewed_row not in accepted_rows:
                     accepted_rows.append(reviewed_row)
 
@@ -3923,6 +3936,13 @@ def _apply_rejected_lab_observation_resolutions(
             ),
         )
     return accepted_rows, claimed_indexes
+
+
+def _accepted_rejected_lab_row(rejected: dict[str, Any], source: str) -> dict[str, Any]:
+    raw = rejected.get("raw_mapping")
+    if not isinstance(raw, dict):
+        raise HistorySyncError(f"rejected observation source fields are unavailable in {source}")
+    return lab_payload_from_mapping({**raw, "value": None}, f"{source}:human_resolver")
 
 
 def reprocess_retained_history_source(
@@ -4166,6 +4186,217 @@ def reprocess_retained_history_source(
     return ReprocessResult(imported_rows=1, affected_person_ids={person_id})
 
 
+def require_archive_lab_review_coverage(
+    conn: sqlite3.Connection,
+    reviewed_source_paths: set[str],
+    *,
+    archive_source_path: str | None = None,
+) -> None:
+    """Protect accepted narrative labs before replacing or rebuilding source-owned rows."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'audit_events'").fetchone():
+        return
+    recorded = {
+        path
+        for (path,) in conn.execute(
+            "SELECT DISTINCT source_path FROM audit_events WHERE event_type = ?",
+            (AUDIT_ARCHIVE_LAB_NARRATIVE_REVIEW_APPLIED,),
+        )
+        if archive_source_path is None
+        or (path is not None and path.startswith(f"{archive_source_path}#"))
+    }
+    missing = recorded - reviewed_source_paths
+    if missing:
+        raise HistorySyncError(
+            "previously reviewed archive lab narrative requires its decision bundle"
+        )
+
+
+def _preflight_archive_lab_reviews(
+    members: Sequence[tuple[str, bytes]],
+    archive_source: str,
+    archive_checksum: str,
+    person_id: str,
+    reviews: Mapping[str, ReviewedArchiveLabExtraction],
+) -> dict[str, list[dict[str, Any]]]:
+    from famed.import_labs import canonicalize_candidate_lab_facts
+
+    if not reviews:
+        return {}
+    member_bytes = {
+        archive_member_source_path(archive_source, name): content for name, content in members
+    }
+    rows_by_source = {}
+    for source, review in reviews.items():
+        content = member_bytes.get(source)
+        if content is None or review.archive_checksum != archive_checksum:
+            raise HistorySyncError(f"reviewed archive lab extraction is stale: {source}")
+        if sha256(content).hexdigest() != review.member_checksum:
+            raise HistorySyncError(f"reviewed archive lab member checksum changed: {source}")
+        extraction = review.extraction
+        if extraction.person_id != person_id or extraction.category != "labs":
+            raise HistorySyncError(
+                f"reviewed archive lab extraction targets the wrong person or category: {source}"
+            )
+        if extraction.below_threshold() or not extraction.evidence:
+            raise HistorySyncError(
+                f"reviewed archive lab extraction lacks sufficient evidence or confidence: {source}"
+            )
+        try:
+            root = ET.fromstring(content)
+        except ET.ParseError as exc:
+            raise HistorySyncError(
+                f"reviewed archive lab member is not valid XML: {source}"
+            ) from exc
+        narrative = " ".join(
+            " ".join(text.itertext())
+            for section in _iter_ccda_section_elements(root)
+            if _is_ccda_results_section(section)
+            for text in section.findall("./hl7:text", _HL7_NS)
+        )
+        narrative = " ".join(narrative.split())
+        snippets = [evidence.snippet for evidence in extraction.evidence]
+        snippets.extend(fact.evidence_snippet or "" for fact in extraction.facts)
+        if any(
+            not snippet.strip()
+            or any(
+                " ".join(line.split()) not in narrative
+                for line in snippet.splitlines()
+                if line.strip()
+            )
+            for snippet in snippets
+        ):
+            raise HistorySyncError(
+                f"reviewed lab evidence is missing from the archive Results narrative: {source}"
+            )
+        try:
+            rows = canonicalize_candidate_lab_facts(extraction, source)
+        except LabSyncError as exc:
+            raise HistorySyncError(f"invalid reviewed archive lab extraction: {exc}") from exc
+        if any(row["value"] is None and not row["value_text"] for row in rows):
+            raise HistorySyncError(f"reviewed archive lab row has no reading: {source}")
+        rows_by_source[source] = rows
+    return rows_by_source
+
+
+def _merge_archive_narrative_labs(
+    structured: list[dict[str, Any]], narrative: list[dict[str, Any]], source: str
+) -> list[dict[str, Any]]:
+    def identity(row: dict[str, Any]) -> tuple[str, str]:
+        return row["test_name"].casefold(), row["observed_at"]
+
+    def reading(row: dict[str, Any]) -> tuple[Any, str]:
+        value = row["value"]
+        return (value if value is not None else row.get("value_text")), row.get("unit") or ""
+
+    observed: dict[tuple[str, str], set[tuple[Any, str]]] = {}
+    for row in structured:
+        observed.setdefault(identity(row), set()).add(reading(row))
+    additions = []
+    for row in narrative:
+        key = identity(row)
+        value = reading(row)
+        if key not in observed:
+            observed[key] = {value}
+            additions.append(row)
+        elif observed[key] != {value}:
+            raise HistorySyncError(
+                f"conflicting reviewed archive lab reading: {row['test_name']} in {source}"
+            )
+    return additions
+
+
+def _record_archive_lab_review(
+    conn: sqlite3.Connection, source_path: str, review: ReviewedArchiveLabExtraction
+) -> None:
+    log_audit_event(
+        conn,
+        event_type=AUDIT_ARCHIVE_LAB_NARRATIVE_REVIEW_APPLIED,
+        subject_type="lab_panel",
+        subject_id=review.extraction.person_id,
+        source_path=source_path,
+        status=STATE_PROCESSED,
+        message=json.dumps(
+            {
+                "source_sha256": review.archive_checksum,
+                "member_sha256": review.member_checksum,
+                "reviewed_by": review.reviewed_by,
+                "reviewed_at": review.reviewed_at,
+                "candidate_count": len(review.extraction.facts),
+            }
+        ),
+    )
+
+
+def apply_reviewed_archive_labs(
+    *,
+    root: Path,
+    vault_root: Path,
+    processed_root: Path,
+    conn: sqlite3.Connection,
+    archive_path: Path,
+    review_provider: LabObservationResolutionProvider,
+) -> int:
+    """Apply only the reviewed text results from one retained HealthSummary archive."""
+    from famed.import_labs import fill_loinc_codes
+    from famed.reference_cache import load_loinc_index
+
+    archive_path = archive_path.resolve()
+    try:
+        relative = archive_path.relative_to(processed_root.resolve())
+    except ValueError as exc:
+        raise HistorySyncError("reviewed archive must be under the processed root") from exc
+    if (
+        len(relative.parts) < 3
+        or relative.parts[1] != "HealthSummary"
+        or archive_path.suffix.lower() != ".zip"
+        or not archive_path.is_file()
+    ):
+        raise HistorySyncError("reviewed archive must be an existing retained HealthSummary ZIP")
+    archive_source = (PROCESSED_ROOT / relative).as_posix()
+    reviews = review_provider.reviewed_lab_extractions_for_archive(archive_source)
+    if not reviews:
+        raise HistorySyncError("decision bundle has no reviewed narrative labs for this archive")
+    person_id = relative.parts[0]
+    rows_by_source = _preflight_archive_lab_reviews(
+        list(_iter_history_archive_members(archive_path)),
+        archive_source,
+        source_file_checksum(archive_path),
+        person_id,
+        reviews,
+    )
+    if not conn.execute("SELECT 1 FROM persons WHERE id = ?", (person_id,)).fetchone():
+        raise HistorySyncError("reviewed archive person does not exist in the database")
+
+    loinc_index = load_loinc_index(root / "data" / "reference")
+    inserted = 0
+    vault_snapshot = None
+    conn.execute("SAVEPOINT apply_reviewed_archive_labs")
+    try:
+        for source, rows in rows_by_source.items():
+            fill_loinc_codes(rows, loinc_index)
+            added = add_reviewed_lab_results(conn, source, rows)
+            if added:
+                _record_archive_lab_review(conn, source, reviews[source])
+                inserted += added
+        if inserted:
+            vault_snapshot = snapshot_person_vault_tree(vault_root, person_id)
+            refresh_lab_dependent_reports(
+                conn,
+                vault_root,
+                person_id,
+                ref_db_path=root / "data" / "reference" / REFERENCE_DB_FILENAME,
+                findings_ledger_path=root / FINDINGS_LEDGER_PATH,
+            )
+        conn.execute("RELEASE apply_reviewed_archive_labs")
+    except BaseException:
+        conn.execute("ROLLBACK TO apply_reviewed_archive_labs")
+        conn.execute("RELEASE apply_reviewed_archive_labs")
+        if vault_snapshot is not None:
+            restore_person_vault_tree(vault_root, person_id, vault_snapshot)
+        raise
+    return inserted
+
+
 def reprocess_retained_history_archive(
     *,
     root: Path,
@@ -4238,6 +4469,17 @@ def reprocess_retained_history_archive(
     imported_rows = 0
     legacy_file_paths: set[Path] = set()
     members = list(_iter_history_archive_members(archive_path))
+    narrative_reviews = (
+        lab_resolution_provider.reviewed_lab_extractions_for_archive(archive_source_path)
+        if lab_resolution_provider is not None
+        else {}
+    )
+    require_archive_lab_review_coverage(
+        conn, set(narrative_reviews), archive_source_path=archive_source_path
+    )
+    narrative_rows = _preflight_archive_lab_reviews(
+        members, archive_source_path, archive_checksum, person_id, narrative_reviews
+    )
     validate_recorded_lab_archive_members(
         conn,
         archive_source=archive_source_path,
@@ -4283,7 +4525,7 @@ def reprocess_retained_history_archive(
             temp_path.write_bytes(xml_bytes)
             member_source = archive_member_source_path(archive_source_path, member_name)
             rejected: list[dict[str, Any]] = []
-            extract_ccda_lab_rows(temp_path, person_id, rejected=rejected)
+            structured_labs = extract_ccda_lab_rows(temp_path, person_id, rejected=rejected)
             archive_resolutions[member_source] = lab_resolutions_for_replay(
                 conn,
                 person_id=person_id,
@@ -4296,6 +4538,22 @@ def reprocess_retained_history_archive(
                     else ()
                 ),
             )
+            if member_source in narrative_rows:
+                accepted_resolutions = [
+                    _accepted_rejected_lab_row(rejected[index], member_source)
+                    for resolution, indexes in validate_rejected_lab_observation_resolutions(
+                        rejected=rejected,
+                        resolutions=archive_resolutions[member_source],
+                        source_label=member_source,
+                    )
+                    if resolution.action == "accept_verbatim"
+                    for index in indexes
+                ]
+                narrative_rows[member_source] = _merge_archive_narrative_labs(
+                    [*structured_labs, *accepted_resolutions],
+                    narrative_rows[member_source],
+                    member_source,
+                )
     remove_imported_medications_for_source_prefix(conn, f"{archive_source_path}#")
     for legacy_source_path in all_legacy_source_paths:
         replace_medications_for_source_path(conn, legacy_source_path, [])
@@ -4334,6 +4592,7 @@ def reprocess_retained_history_archive(
                     source_checksum=archive_checksum,
                 )
                 lab_rows.extend(resolved_rows)
+            lab_rows.extend(narrative_rows.get(processed_source_path, ()))
             _record_rejected_lab_observations(
                 conn,
                 person_id=person_id,
@@ -4346,7 +4605,6 @@ def reprocess_retained_history_archive(
             )
             for legacy_source_path in legacy_source_paths:
                 replace_lab_results_for_source_path(conn, legacy_source_path, [])
-            replace_lab_results_for_source_path(conn, processed_source_path, [])
             if lab_rows:
                 fill_loinc_codes(lab_rows, loinc_index)
                 persist_lab_rows(
@@ -4359,6 +4617,12 @@ def reprocess_retained_history_archive(
                     rows=lab_rows,
                     retained_source=True,
                     refresh_reports=False,
+                )
+            else:
+                replace_lab_results_for_source_path(conn, processed_source_path, [])
+            if processed_source_path in narrative_reviews:
+                _record_archive_lab_review(
+                    conn, processed_source_path, narrative_reviews[processed_source_path]
                 )
 
             medication_rows = extract_ccda_medication_rows(temp_path, person_id)

@@ -89,7 +89,10 @@ metadata:
    checksum/member/person/selector/count preflight. Verbatim acceptance
    reconstructs medical fields from retained XML and passes through the
    existing Lab Canonicalizer and Data Steward; reject/quarantine persists no
-   Lab row. `--history-decisions` remains a compatibility alias.
+   Lab row. V6 also accepts explicitly reviewed Results narrative tied to
+   a HealthSummary XML member and both checksums. The rebuild requires
+   reviewed bundles for all previously applied archive narrative extractions.
+   `--history-decisions` remains a compatibility alias.
 4. Verify the reported person/family-link counts, retained-source outcome counts, and foreign-key success.
 5. Triage every `failed`, `unsupported`, and `zero_fact` source. `imported` means rows were produced, while `redundant` means the source produced facts already represented canonically.
    A PDF retained under `Labs/` with a bounded radiology, ophthalmology, or

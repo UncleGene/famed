@@ -15,6 +15,7 @@ from famed.rebuild_vault import (
     validate_existing_identity_layer,
 )
 from famed.setup import initialize_database
+from famed.storage_contract import AUDIT_ARCHIVE_LAB_NARRATIVE_REVIEW_APPLIED, log_audit_event
 from famed.user_facts import user_update_source_key
 
 TEMPLATE_ROOT = Path(__file__).resolve().parents[1] / "vault-template"
@@ -339,6 +340,50 @@ def test_retained_decision_cli_keeps_history_decisions_alias(script_name: str) -
     assert result.returncode == 0
     assert "--retained-decisions" in result.stdout
     assert "--history-decisions" in result.stdout
+
+
+def test_medical_rebuild_requires_previously_applied_archive_lab_bundle(tmp_path: Path) -> None:
+    source_vault, source_db = _source(tmp_path)
+    source_processed = tmp_path / "source-processed"
+    source_processed.mkdir()
+    with sqlite3.connect(source_db) as conn:
+        log_audit_event(
+            conn,
+            event_type=AUDIT_ARCHIVE_LAB_NARRATIVE_REVIEW_APPLIED,
+            subject_type="lab_panel",
+            subject_id="dummy_alice",
+            source_path="data/processed/dummy_alice/HealthSummary/example.zip#DOC0001.XML",
+        )
+    target_vault = tmp_path / "target-vault"
+    target_db = tmp_path / "target.db"
+    target_processed = tmp_path / "target-processed"
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(TEMPLATE_ROOT.parent / "scripts" / "rebuild_vault.py"),
+            "--source-vault",
+            str(source_vault),
+            "--source-db",
+            str(source_db),
+            "--target-vault",
+            str(target_vault),
+            "--target-db",
+            str(target_db),
+            "--source-processed",
+            str(source_processed),
+            "--target-processed",
+            str(target_processed),
+            "--replay-medical",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 1
+    assert "previously reviewed archive lab narrative requires its decision bundle" in result.stderr
+    assert not any(path.exists() for path in (target_vault, target_db, target_processed))
 
 
 def test_fresh_cli_replay_copies_user_rows_from_the_source_db(

@@ -1041,6 +1041,10 @@ silently drop facts that were accepted earlier.
    the person, and holds at most one extraction per `(source_path, category)`:
    - `history` for retained History documents;
    - `labs` for a bounded domain-study PDF retained under `Labs/`;
+   - `labs` for reviewed narrative results in an exact HealthSummary XML
+     member (v6). The entry includes `member_sha256`, `reviewed_by`, and
+     timezone-aware `reviewed_at`. Each proposed row cites text in the
+     member's Results narrative;
    - `medications` for a retained Medications list (replacing, not merging with,
      the bounded supplement parser) or for a dated `visitSummary.pdf` under
      `History/`;
@@ -1064,6 +1068,16 @@ silently drop facts that were accepted earlier.
    matching vault notes. A source with facts accepted by the Clinical Interpreter
    requires a matching decision bundle; deterministic C-CDA facts reproduce
    without one. A failed preflight changes nothing.
+6. **Archive narrative lab replay.** Preflight checks both checksums, person,
+   confidence and evidence. Identical readings within the member converge
+   with structured rows. A conflicting same-member reading stops replay for
+   review. The Data Steward replaces that member's lab rows using both
+   structured and reviewed rows, and records the review. Reprocessing or
+   rebuilding a previously applied narrative extraction requires its bundle.
+7. **Additive application.** A reviewed v6 bundle may be applied to one
+   archive without replaying its other records. The steward adds absent
+   readings, keeps equivalent rows, and rolls back on an existing
+   conflicting reading. Subsequent full replay uses the same reviewed bundle.
 
 ### Consequences
 - Reprocessing can fail closed instead of downgrading accepted history.

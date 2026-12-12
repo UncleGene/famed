@@ -72,6 +72,13 @@ Authority: `user_correction / user_update > retained source > vault note > famed
 | Findings ledger | `ledger/findings.jsonl` | Append-only (ADR-027). |
 | Audit | `audit_events` view over `audit_event_rows` and `audit_texts` (each repeated text stored once; the view's triggers are the write path) | Append-only; never treated as current state (ADR-043). |
 
+HealthSummary replay combines structured results and reviewed narrative labs
+for each XML member before replacing its source-owned rows. Previously applied
+narrative reviews require their decision bundles during replay and isolated
+rebuild (ADR-039).
+The additive application mode imports reviewed narrative lab rows without
+replacing existing records and refreshes the lab report cascade.
+
 Provenance: every vault note and source-derived DB row carries the
 repo-relative retained `data/processed/...` path. A dated user update's rows
 carry `user_update:<person_id>/<date>/<category>` instead (ADR-005).
