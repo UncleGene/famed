@@ -85,12 +85,10 @@ implementation.
    vault-sync code (the medical history summary and the writers still use
    notes); trim the ADRs ADR-045 lists, `SYSTEM.md`, `CORE.md`, `README.md` and the `AGENTS.md`
    invariants.
-   - **Resolve the remaining readings lost to a shared archive key.**
-     Reconcile 12 ECG readings, four RDW results, and two visual-field
-     readings against the retained archive, especially the dates. Use the
-     `record_note_retired` audit events and the retired-note backup to locate
-     candidates. Apply only source-verified readings, bound to the exact
-     archive member.
+   - **Resolve four remaining RDW collection dates.** The retained archive PDF
+     confirms the values, units, and specimen receipt dates. Verify the
+     collection dates before applying the readings. Use the
+     `record_note_retired` audit events and note backup to locate the candidates.
      Before restoring other discrepancies flagged by the stricter retirement
      check, verify them against the retained sources and the note backup.
 2. **Storage reduction.** Retire processed files whose facts other retained

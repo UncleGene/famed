@@ -92,6 +92,8 @@ metadata:
    Lab row. V6 also accepts explicitly reviewed Results narrative tied to
    a HealthSummary XML member and both checksums. The rebuild requires
    reviewed bundles for all previously applied archive narrative extractions.
+   V7 also supports an exact HealthSummary PDF member. It validates quotes
+   on the cited pages before replaying those readings alongside the XML.
    `--history-decisions` remains a compatibility alias.
 4. Verify the reported person/family-link counts, retained-source outcome counts, and foreign-key success.
 5. Triage every `failed`, `unsupported`, and `zero_fact` source. `imported` means rows were produced, while `redundant` means the source produced facts already represented canonically.

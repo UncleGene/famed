@@ -27,6 +27,7 @@ from famed.retained_replay import (
     RETAINED_SEMANTIC_DECISIONS_SCHEMA_V4,
     RETAINED_SEMANTIC_DECISIONS_SCHEMA_V5,
     RETAINED_SEMANTIC_DECISIONS_SCHEMA_V6,
+    RETAINED_SEMANTIC_DECISIONS_SCHEMA_V7,
     build_retained_reprocess_registry,
     copy_retained_sources,
     load_retained_history_decisions,
@@ -974,6 +975,125 @@ def test_additive_archive_lab_apply_keeps_existing_rows(tmp_path: Path, conflict
     assert (
         tuple(conn.execute("SELECT * FROM lab_results WHERE id = 'existing'").fetchone()) == before
     )
+
+
+def _synthetic_result_pdf(line: str) -> bytes:
+    content = f"BT /F1 12 Tf 50 740 Td ({line}) Tj ET".encode("ascii")
+    objects = (
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        f"<< /Length {len(content)} >>\nstream\n".encode() + content + b"\nendstream",
+    )
+    document = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for index, obj in enumerate(objects, 1):
+        offsets.append(len(document))
+        document.extend(f"{index} 0 obj\n".encode() + obj + b"\nendobj\n")
+    xref = len(document)
+    document.extend(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode())
+    for offset in offsets:
+        document.extend(f"{offset:010d} 00000 n \n".encode())
+    document.extend(
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    )
+    return bytes(document)
+
+
+@pytest.mark.parametrize("invalid", [None, "version", "page-number", "page-text"])
+def test_reviewed_archive_pdf_labs_validate_and_replay(tmp_path: Path, invalid: str | None) -> None:
+    from famed.history_sync import (
+        HistorySyncError,
+        apply_reviewed_archive_labs,
+        reprocess_retained_history_archive,
+    )
+
+    conn, archive, source, vault, _ = _lab_review_fixture(tmp_path)
+    pdf_member = "summary/printout.PDF"
+    pdf_source = source.split("#", 1)[0] + "#" + pdf_member
+    snippet = "Synthetic Mean Deviation OD -1.25 dB"
+    pdf = _synthetic_result_pdf(snippet)
+    with zipfile.ZipFile(archive, "a") as bundle:
+        bundle.writestr(pdf_member, pdf)
+    payload = _lab_decision_payload("dummy_person")
+    payload["facts"] = [
+        {
+            "test_name": "Synthetic Mean Deviation OD",
+            "observed_at": "2099-01-02",
+            "value": "-1.25",
+            "unit": "dB",
+            "confidence": 0.95,
+            "evidence_snippet": "Absent reading" if invalid == "page-text" else snippet,
+        }
+    ]
+    bundle_file = tmp_path / "reviewed-pdf.json"
+    bundle_file.write_text(
+        json.dumps(
+            {
+                "schema_version": (
+                    RETAINED_SEMANTIC_DECISIONS_SCHEMA_V6
+                    if invalid == "version"
+                    else RETAINED_SEMANTIC_DECISIONS_SCHEMA_V7
+                ),
+                "decisions": [
+                    _lab_resolution_decision(archive_path=archive, canonical_source=source),
+                    {
+                        "source_path": pdf_source,
+                        "source_sha256": source_file_checksum(archive),
+                        "member_sha256": sha256(pdf).hexdigest(),
+                        "reviewed_by": "test-reviewer",
+                        "reviewed_at": "2099-01-03T12:00:00Z",
+                        "evidence_pages": [2] if invalid == "page-number" else [1],
+                        "extraction": payload,
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    processed = tmp_path / "data" / "processed"
+    if invalid == "version":
+        with pytest.raises(ReprocessError, match="archive PDF evidence requires schema v7"):
+            load_retained_history_decisions(decision_file=bundle_file, processed_root=processed)
+        return
+    reviews = load_retained_history_decisions(decision_file=bundle_file, processed_root=processed)
+    inputs: dict[str, Any] = {
+        "root": tmp_path,
+        "vault_root": vault,
+        "processed_root": processed,
+        "conn": conn,
+        "archive_path": archive,
+    }
+    if invalid is not None:
+        match = "page is out of range" if invalid == "page-number" else "evidence is missing"
+        with pytest.raises(HistorySyncError, match=match):
+            apply_reviewed_archive_labs(**inputs, review_provider=reviews)
+        assert conn.execute("SELECT COUNT(*) FROM lab_results").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 0
+        return
+
+    assert apply_reviewed_archive_labs(**inputs, review_provider=reviews) == 1
+    assert apply_reviewed_archive_labs(**inputs, review_provider=reviews) == 0
+    for _ in range(2):
+        reprocess_retained_history_archive(
+            **inputs, lab_resolution_provider=reviews, refresh_reports=False
+        )
+        assert [
+            tuple(row)
+            for row in conn.execute(
+                "SELECT test_name, value, source_path FROM lab_results ORDER BY test_name"
+            )
+        ] == [
+            ("Synthetic Mean Deviation OD", -1.25, pdf_source),
+            ("Synthetic Urine Culture", None, source),
+        ]
+    message = conn.execute(
+        "SELECT message FROM audit_events WHERE event_type = ? AND source_path = ?",
+        ("archive_lab_narrative_review_applied", pdf_source),
+    ).fetchone()[0]
+    assert json.loads(message)["evidence_pages"] == [1]
 
 
 def _medication_decision_payload(person_id: str) -> dict[str, object]:

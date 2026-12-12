@@ -1045,6 +1045,10 @@ silently drop facts that were accepted earlier.
      member (v6). The entry includes `member_sha256`, `reviewed_by`, and
      timezone-aware `reviewed_at`. Each proposed row cites text in the
      member's Results narrative;
+   - `labs` for a reviewed HealthSummary PDF member (v7), using the same
+     review fields and a list of 1-based `evidence_pages`. Preflight verifies
+     the quoted evidence on those pages. The readings belong to the PDF
+     member and replay alongside the XML members;
    - `medications` for a retained Medications list (replacing, not merging with,
      the bounded supplement parser) or for a dated `visitSummary.pdf` under
      `History/`;
@@ -1074,7 +1078,7 @@ silently drop facts that were accepted earlier.
    review. The Data Steward replaces that member's lab rows using both
    structured and reviewed rows, and records the review. Reprocessing or
    rebuilding a previously applied narrative extraction requires its bundle.
-7. **Additive application.** A reviewed v6 bundle may be applied to one
+7. **Additive application.** A reviewed archive Lab bundle may be applied to one
    archive without replaying its other records. The steward adds absent
    readings, keeps equivalent rows, and rolls back on an existing
    conflicting reading. Subsequent full replay uses the same reviewed bundle.

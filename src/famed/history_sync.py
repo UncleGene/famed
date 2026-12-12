@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -154,6 +155,7 @@ class ReviewedArchiveLabExtraction:
     member_checksum: str
     reviewed_by: str
     reviewed_at: str
+    evidence_pages: tuple[int, ...] = ()
 
 
 class LabObservationResolutionProvider(Protocol):
@@ -4212,6 +4214,7 @@ def require_archive_lab_review_coverage(
 
 
 def _preflight_archive_lab_reviews(
+    archive_path: Path,
     members: Sequence[tuple[str, bytes]],
     archive_source: str,
     archive_checksum: str,
@@ -4225,6 +4228,16 @@ def _preflight_archive_lab_reviews(
     member_bytes = {
         archive_member_source_path(archive_source, name): content for name, content in members
     }
+    pdf_sources = [source for source, review in reviews.items() if review.evidence_pages]
+    if pdf_sources:
+        with zipfile.ZipFile(archive_path) as archive:
+            for source in pdf_sources:
+                _, member_name = split_archive_source_path(source)
+                if not member_name or archive.namelist().count(member_name) != 1:
+                    raise HistorySyncError(
+                        f"reviewed archive PDF member is missing or ambiguous: {source}"
+                    )
+                member_bytes[source] = archive.read(member_name)
     rows_by_source = {}
     for source, review in reviews.items():
         content = member_bytes.get(source)
@@ -4241,32 +4254,20 @@ def _preflight_archive_lab_reviews(
             raise HistorySyncError(
                 f"reviewed archive lab extraction lacks sufficient evidence or confidence: {source}"
             )
-        try:
-            root = ET.fromstring(content)
-        except ET.ParseError as exc:
-            raise HistorySyncError(
-                f"reviewed archive lab member is not valid XML: {source}"
-            ) from exc
-        narrative = " ".join(
-            " ".join(text.itertext())
-            for section in _iter_ccda_section_elements(root)
-            if _is_ccda_results_section(section)
-            for text in section.findall("./hl7:text", _HL7_NS)
-        )
-        narrative = " ".join(narrative.split())
+        evidence_text = _archive_lab_evidence_text(content, review.evidence_pages, source)
         snippets = [evidence.snippet for evidence in extraction.evidence]
         snippets.extend(fact.evidence_snippet or "" for fact in extraction.facts)
         if any(
             not snippet.strip()
             or any(
-                " ".join(line.split()) not in narrative
+                not any(" ".join(line.split()) in text for text in evidence_text)
                 for line in snippet.splitlines()
                 if line.strip()
             )
             for snippet in snippets
         ):
             raise HistorySyncError(
-                f"reviewed lab evidence is missing from the archive Results narrative: {source}"
+                f"reviewed lab evidence is missing from the cited archive text: {source}"
             )
         try:
             rows = canonicalize_candidate_lab_facts(extraction, source)
@@ -4276,6 +4277,35 @@ def _preflight_archive_lab_reviews(
             raise HistorySyncError(f"reviewed archive lab row has no reading: {source}")
         rows_by_source[source] = rows
     return rows_by_source
+
+
+def _archive_lab_evidence_text(content: bytes, pages: tuple[int, ...], source: str) -> list[str]:
+    if pages:
+        from pypdf import PdfReader
+        from pypdf.errors import PdfReadError
+
+        try:
+            pdf = PdfReader(BytesIO(content))
+            if max(pages) > len(pdf.pages):
+                raise HistorySyncError(
+                    f"reviewed archive PDF evidence page is out of range: {source}"
+                )
+            return [" ".join((pdf.pages[page - 1].extract_text() or "").split()) for page in pages]
+        except HistorySyncError:
+            raise
+        except (PdfReadError, ValueError, KeyError) as exc:
+            raise HistorySyncError(f"cannot read cited archive PDF pages: {source}") from exc
+    try:
+        root = ET.fromstring(content)
+    except ET.ParseError as exc:
+        raise HistorySyncError(f"reviewed archive lab member is not valid XML: {source}") from exc
+    narrative = " ".join(
+        " ".join(text.itertext())
+        for section in _iter_ccda_section_elements(root)
+        if _is_ccda_results_section(section)
+        for text in section.findall("./hl7:text", _HL7_NS)
+    )
+    return [" ".join(narrative.split())]
 
 
 def _merge_archive_narrative_labs(
@@ -4322,6 +4352,7 @@ def _record_archive_lab_review(
                 "reviewed_by": review.reviewed_by,
                 "reviewed_at": review.reviewed_at,
                 "candidate_count": len(review.extraction.facts),
+                **({"evidence_pages": review.evidence_pages} if review.evidence_pages else {}),
             }
         ),
     )
@@ -4358,6 +4389,7 @@ def apply_reviewed_archive_labs(
         raise HistorySyncError("decision bundle has no reviewed narrative labs for this archive")
     person_id = relative.parts[0]
     rows_by_source = _preflight_archive_lab_reviews(
+        archive_path,
         list(_iter_history_archive_members(archive_path)),
         archive_source,
         source_file_checksum(archive_path),
@@ -4478,8 +4510,13 @@ def reprocess_retained_history_archive(
         conn, set(narrative_reviews), archive_source_path=archive_source_path
     )
     narrative_rows = _preflight_archive_lab_reviews(
-        members, archive_source_path, archive_checksum, person_id, narrative_reviews
+        archive_path, members, archive_source_path, archive_checksum, person_id, narrative_reviews
     )
+    pdf_rows = {
+        source: _merge_archive_narrative_labs([], narrative_rows[source], source)
+        for source, review in narrative_reviews.items()
+        if review.evidence_pages
+    }
     validate_recorded_lab_archive_members(
         conn,
         archive_source=archive_source_path,
@@ -4726,6 +4763,22 @@ def reprocess_retained_history_archive(
             )
             _ = note_path
             imported_rows += 1
+
+    for source, rows in pdf_rows.items():
+        fill_loinc_codes(rows, loinc_index)
+        persist_lab_rows(
+            conn=conn,
+            vault_root=vault_root,
+            person_id=person_id,
+            processed_source_path=source,
+            checksum=archive_checksum,
+            source_type="ai_extracted",
+            rows=rows,
+            retained_source=True,
+            refresh_reports=False,
+        )
+        _record_archive_lab_review(conn, source, narrative_reviews[source])
+        imported_rows += 1
 
     for candidate in legacy_file_paths:
         candidate.unlink(missing_ok=True)

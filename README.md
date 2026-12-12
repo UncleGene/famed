@@ -216,8 +216,9 @@ current medications and the other reports), History, and Genes.
   contains labs, medications, immunizations, and problems in structured form;
   import it before individual PDFs.
 - **Keep reviewed archive lab bundles.** If results were recovered from an
-  archive's narrative, retain the reviewed decision bundle alongside your
-  backup. Reprocessing and rebuilding need it to reproduce those readings.
+  archive's XML narrative or PDF pages, retain the reviewed decision bundle
+  alongside your backup. Reprocessing and rebuilding need it to reproduce
+  those readings.
   Use `fm-reprocess-source` to add just the reviewed readings to an existing
   vault.
 - **Disagreeing sources are expected.** When two documents disagree about a

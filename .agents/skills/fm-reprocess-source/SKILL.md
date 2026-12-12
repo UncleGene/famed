@@ -30,9 +30,9 @@ metadata:
   durable checksum/selector/count-bound decisions. Legacy summary-only audit
   records require the existing reviewed bundle; stale, missing, or malformed
   decision coverage stops archive replay before mutation (ADR-039).
-- Previously applied archive narrative Lab extractions require their reviewed
-  v6 bundle. Confirm the exact member, checksums, cited Results text, reviewer
-  and review timestamp before applying it (ADR-039).
+- Previously applied archive Lab extractions require their reviewed bundle.
+  Confirm the exact member, checksums, cited XML Results text or PDF pages,
+  reviewer and review timestamp before applying it (ADR-039).
 
 # Procedure
 1. Verify the source path exists under `data/processed/<person_id>/<Category>/` by direct filesystem check. When reprocessing an edit, confirm the edit is complete before proceeding.
@@ -40,7 +40,7 @@ metadata:
    When an explicitly reviewed bundle is present, add
    `--retained-decisions <bundle>`. Bundle validation must finish before replay
    mutation; do not fall back to an unbound or retyped value.
-   To apply only the reviewed v6 narrative readings for one HealthSummary
+   To apply only the reviewed readings for one HealthSummary
    archive, add `--apply-reviewed-archive-labs`. This mode leaves existing
    records in place and stops on a conflicting reading.
 3. Capture stdout/stderr. On non-zero exit, surface the error verbatim and stop.
@@ -70,8 +70,8 @@ metadata:
      bundle preserves accepted text and reject/quarantine dispositions. A
      missing canonical accepted result leaves current review only after the
      exact result is restored; quarantine remains visible.
-   - A reviewed v6 archive narrative extraction preserves the member's
-     structured results and records `archive_lab_narrative_review_applied`.
+   - A reviewed archive extraction preserves the structured results and records
+     `archive_lab_narrative_review_applied` with cited pages for PDF evidence.
      Replay without the reviewed bundle stops before replacing those rows.
    - An additive application adds only absent reviewed readings and refreshes
      affected lab reports. A retry adds no duplicate readings.

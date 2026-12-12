@@ -76,6 +76,8 @@ HealthSummary replay combines structured results and reviewed narrative labs
 for each XML member before replacing its source-owned rows. Previously applied
 narrative reviews require their decision bundles during replay and isolated
 rebuild (ADR-039).
+Reviewed PDF-member readings cite the exact member and pages, and replay after
+the XML members.
 The additive application mode imports reviewed narrative lab rows without
 replacing existing records and refreshes the lab report cascade.
 

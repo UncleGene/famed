@@ -71,7 +71,8 @@ def main() -> int:
             "Apply a source-bound retained semantic decision bundle during replay "
             "(v1 History-only, v2 History+Labs, v3 retained-Medications decisions, "
             "v4 visit-summary medication decisions, v5 exact C-CDA lab "
-            "observation resolutions, and v6 reviewed archive narrative labs)."
+            "observation resolutions, v6 reviewed archive XML labs, and v7 reviewed archive "
+            "PDF labs)."
         ),
     )
     args = parser.parse_args()

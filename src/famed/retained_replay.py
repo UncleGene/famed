@@ -75,6 +75,7 @@ RETAINED_SEMANTIC_DECISIONS_SCHEMA_V3 = "famed.retained-semantic-decisions.v3"
 RETAINED_SEMANTIC_DECISIONS_SCHEMA_V4 = "famed.retained-semantic-decisions.v4"
 RETAINED_SEMANTIC_DECISIONS_SCHEMA_V5 = "famed.retained-semantic-decisions.v5"
 RETAINED_SEMANTIC_DECISIONS_SCHEMA_V6 = "famed.retained-semantic-decisions.v6"
+RETAINED_SEMANTIC_DECISIONS_SCHEMA_V7 = "famed.retained-semantic-decisions.v7"
 _HISTORY_HANDLER_NAMES = frozenset({"history", "history_from_labs", "history_archive"})
 _LAB_PDF_DOCUMENT_PREFIXES = {
     "radiology": ("CT ", "XR ", "US "),
@@ -408,6 +409,7 @@ def load_retained_history_decisions(
         RETAINED_SEMANTIC_DECISIONS_SCHEMA_V4,
         RETAINED_SEMANTIC_DECISIONS_SCHEMA_V5,
         RETAINED_SEMANTIC_DECISIONS_SCHEMA_V6,
+        RETAINED_SEMANTIC_DECISIONS_SCHEMA_V7,
     }
     if not isinstance(raw, dict) or raw.get("schema_version") not in supported_schemas:
         raise ReprocessError(
@@ -423,6 +425,7 @@ def load_retained_history_decisions(
         RETAINED_SEMANTIC_DECISIONS_SCHEMA_V4,
         RETAINED_SEMANTIC_DECISIONS_SCHEMA_V5,
         RETAINED_SEMANTIC_DECISIONS_SCHEMA_V6,
+        RETAINED_SEMANTIC_DECISIONS_SCHEMA_V7,
     }:
         supported_categories.add("medications")
     decisions = raw.get("decisions")
@@ -454,6 +457,7 @@ def load_retained_history_decisions(
             RETAINED_SEMANTIC_DECISIONS_SCHEMA_V4,
             RETAINED_SEMANTIC_DECISIONS_SCHEMA_V5,
             RETAINED_SEMANTIC_DECISIONS_SCHEMA_V6,
+            RETAINED_SEMANTIC_DECISIONS_SCHEMA_V7,
         }:
             allowed_source_categories.add("Medications")
         if len(relative.parts) < 3 or relative.parts[1] not in allowed_source_categories:
@@ -490,6 +494,7 @@ def load_retained_history_decisions(
             if schema_version not in {
                 RETAINED_SEMANTIC_DECISIONS_SCHEMA_V5,
                 RETAINED_SEMANTIC_DECISIONS_SCHEMA_V6,
+                RETAINED_SEMANTIC_DECISIONS_SCHEMA_V7,
             }:
                 raise ReprocessError(
                     f"retained decision {index} observation resolutions require schema v5"
@@ -538,7 +543,11 @@ def load_retained_history_decisions(
                 f"retained decision {index} category {validated.category!r} is unsupported"
             )
         archive_lab_extraction = (
-            schema_version == RETAINED_SEMANTIC_DECISIONS_SCHEMA_V6
+            schema_version
+            in {
+                RETAINED_SEMANTIC_DECISIONS_SCHEMA_V6,
+                RETAINED_SEMANTIC_DECISIONS_SCHEMA_V7,
+            }
             and validated.category == "labs"
             and relative.parts[1] == "HealthSummary"
             and member_name is not None
@@ -557,6 +566,7 @@ def load_retained_history_decisions(
                     RETAINED_SEMANTIC_DECISIONS_SCHEMA_V4,
                     RETAINED_SEMANTIC_DECISIONS_SCHEMA_V5,
                     RETAINED_SEMANTIC_DECISIONS_SCHEMA_V6,
+                    RETAINED_SEMANTIC_DECISIONS_SCHEMA_V7,
                 }:
                     raise ReprocessError(
                         f"retained decision {index} medications extraction requires a retained "
@@ -594,7 +604,13 @@ def load_retained_history_decisions(
             if source_path in archive_lab_extractions:
                 raise ReprocessError(f"duplicate reviewed archive lab extraction: {source_path}")
             archive_lab_extractions[source_path] = _load_archive_lab_extraction(
-                raw_decision, validated, retained_file, member_name, expected_checksum, index
+                raw_decision,
+                validated,
+                retained_file,
+                member_name,
+                expected_checksum,
+                index,
+                allow_pdf=schema_version == RETAINED_SEMANTIC_DECISIONS_SCHEMA_V7,
             )
             continue
         payload_key = (source_path, validated.category)
@@ -646,8 +662,28 @@ def _load_archive_lab_extraction(
     member_name: str,
     archive_checksum: str,
     index: int,
+    *,
+    allow_pdf: bool,
 ) -> ReviewedArchiveLabExtraction:
-    if not re.fullmatch(r"DOC\d+\.XML", Path(member_name).name, flags=re.IGNORECASE):
+    member_is_pdf = Path(member_name).suffix.casefold() == ".pdf"
+    pages: tuple[int, ...] = ()
+    if member_is_pdf:
+        if not allow_pdf:
+            raise ReprocessError(
+                f"retained decision {index} archive PDF evidence requires schema v7"
+            )
+        raw_pages = decision.get("evidence_pages")
+        if (
+            not isinstance(raw_pages, list)
+            or not raw_pages
+            or any(type(page) is not int or page < 1 for page in raw_pages)
+            or len(set(raw_pages)) != len(raw_pages)
+        ):
+            raise ReprocessError(
+                f"retained decision {index} evidence_pages must be unique positive page numbers"
+            )
+        pages = tuple(raw_pages)
+    elif not re.fullmatch(r"DOC\d+\.XML", Path(member_name).name, flags=re.IGNORECASE):
         raise ReprocessError(f"retained decision {index} must target a replayable XML member")
     member_checksum = _required_resolution_text(decision, "member_sha256", decision_index=index)
     reviewed_by = _required_resolution_text(decision, "reviewed_by", decision_index=index)
@@ -666,7 +702,7 @@ def _load_archive_lab_extraction(
         if sha256(archive.read(member_name)).hexdigest() != member_checksum:
             raise ReprocessError(f"retained decision {index} member checksum does not match")
     return ReviewedArchiveLabExtraction(
-        extraction, archive_checksum, member_checksum, reviewed_by, reviewed_at
+        extraction, archive_checksum, member_checksum, reviewed_by, reviewed_at, pages
     )
 
 
