@@ -7,7 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from famed.record_tables import sync_household_record_tables, sync_person_record_tables
+from famed.record_tables import (
+    load_history_facts,
+    load_history_records,
+    sync_household_record_tables,
+    sync_person_record_tables,
+)
 from famed.user_facts import add_user_history_updates
 
 _HISTORY_NOTE = """---
@@ -159,6 +164,24 @@ def test_sync_is_idempotent_and_follows_note_edits(tmp_path: Path) -> None:
     assert conn.execute("SELECT COUNT(*) FROM history_records").fetchone() == (1,)
     assert conn.execute("SELECT COUNT(*) FROM history_facts").fetchone() == (3,)
     assert conn.execute("SELECT COUNT(*) FROM vitals").fetchone() == (0,)
+
+
+def test_read_only_history_loads_a_legacy_mirror(tmp_path: Path) -> None:
+    db_path = tmp_path / "records.db"
+    conn = sqlite3.connect(db_path)
+    sync_person_record_tables(conn, _vault(tmp_path), "dummy_alice")
+    conn.execute("ALTER TABLE history_records DROP COLUMN excluded_low_confidence_count")
+    conn.close()
+
+    legacy = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)
+    try:
+        facts = load_history_facts(legacy, "dummy_alice")
+        assert [fact["description"] for _, fact in facts] == ["Synthetic condition", "Weight"]
+        (record,) = load_history_records(legacy, "dummy_alice")
+        assert record["accepted_count"] == 2
+        assert record["excluded_low_confidence_count"] is None
+    finally:
+        legacy.close()
 
 
 def test_household_sync_drops_rows_of_removed_people_but_never_user_facts(

@@ -33,7 +33,8 @@ RECORD_TABLE_STATEMENTS: tuple[str, ...] = (
     source_path TEXT,
     source_file_name TEXT,
     verification_status TEXT,
-    extraction_mode TEXT
+    extraction_mode TEXT,
+    excluded_low_confidence_count INTEGER NOT NULL DEFAULT 0
 )""",
     "CREATE INDEX IF NOT EXISTS idx_history_records_person ON history_records(person_id)",
     # `value` has no declared type so a fact keeps its number or text form.
@@ -126,6 +127,7 @@ def _history_rows(
         _text(fm.get("source_file_name") or fm.get("source_document")),
         _text(fm.get("verification_status")),
         _text(fm.get("extraction_mode")),
+        int(fm.get("excluded_low_confidence_count") or 0),
     )
     facts: list[tuple[Any, ...]] = []
     for status, group in groups.items():
@@ -226,6 +228,12 @@ def sync_person_record_tables(conn: sqlite3.Connection, vault_root: Path, person
     ensure_record_tables(conn)
     conn.execute("SAVEPOINT record_tables_sync")
     try:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(history_records)")}
+        if "excluded_low_confidence_count" not in columns:
+            # A NULL count identifies a row mirrored before the warning was stored.
+            conn.execute(
+                "ALTER TABLE history_records ADD COLUMN excluded_low_confidence_count INTEGER"
+            )
         _replace_person_rows(conn, vault_root, person_id)
     except BaseException:
         conn.execute("ROLLBACK TO record_tables_sync")
@@ -249,7 +257,9 @@ def _replace_person_rows(conn: sqlite3.Connection, vault_root: Path, person_id: 
         if parsed is None:
             continue
         record, facts = parsed
-        conn.execute("INSERT INTO history_records VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", record)
+        conn.execute(
+            "INSERT INTO history_records VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", record
+        )
         conn.executemany(
             "INSERT INTO history_facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", facts
         )
@@ -324,4 +334,7 @@ def load_history_records(conn: sqlite3.Connection, person_id: str) -> list[dict[
         (person_id,),
     )
     columns = [d[0] for d in cursor.description]
-    return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
+    records = [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
+    for record in records:
+        record.setdefault("excluded_low_confidence_count", None)
+    return records

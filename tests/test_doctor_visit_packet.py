@@ -15,6 +15,7 @@ from famed.doctor_visit_packet import (
 from famed.history_sync import write_medical_history_summary_report
 from famed.lab_sync import write_category_index_note
 from famed.person_sync import validate_note_front_matter
+from famed.record_tables import sync_person_record_tables
 from famed.report_rendering import markdown_table_cell
 from famed.setup import SCHEMA_SQL
 
@@ -355,6 +356,7 @@ def test_top_level_reports_index_keeps_nested_packet_link_after_report_regenerat
     )
     conn = sqlite3.connect(":memory:")
     conn.executescript(SCHEMA_SQL)
+    sync_person_record_tables(conn, vault_root, person_id)
     write_medical_history_summary_report(conn, vault_root, person_id)
 
     top_index = reports_dir / "_index.md"

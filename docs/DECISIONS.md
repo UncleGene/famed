@@ -1295,9 +1295,9 @@ their DB tables mirror the notes.
   placeholders into `History/` before removing the folders. New medication
   review placeholders are written there.
 - The history facts and vitals tables exist as note mirrors, synced by every
-  History note write before reports refresh; report readers other than the
-  medical history summary already read them. The history extractor must
-  still write to them directly.
+  History note write before reports refresh. The medical history summary
+  reads them, including the mirrored count of excluded low-confidence
+  findings. The history extractor still writes History notes.
 - Most vault-sync code (`lab_sync.py`, `history_sync.py`, the vault/DB
   divergence rules) is removed when the migration finishes.
 

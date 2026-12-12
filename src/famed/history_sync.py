@@ -940,42 +940,33 @@ def remove_linked_category_placeholder_note(
             candidate.unlink(missing_ok=True)
 
 
-def _read_history_note_summary(note_path: Path) -> dict[str, Any] | None:
-    """Return relevant front-matter fields and facts from a history-review note.
+def _history_record_summaries(
+    conn: sqlite3.Connection, vault_root: Path, person_id: str
+) -> list[dict[str, Any]]:
+    from famed.record_tables import load_history_facts, load_history_records
 
-    Returns None when the note cannot be read or is not a history-review note
-    (``record_type: history``).
-    """
-    try:
-        text = note_path.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    if not text.startswith("---"):
-        return None
-    end = text.find("\n---", 3)
-    if end == -1:
-        return None
-    try:
-        fm = yaml.safe_load(text[3:end]) or {}
-    except yaml.YAMLError:
-        return None
-    if fm.get("record_type") != "history":
-        return None
+    records = load_history_records(conn, person_id)
+    if any(record["excluded_low_confidence_count"] is None for record in records):
+        sync_history_mirror(conn, vault_root, person_id)
+        records = load_history_records(conn, person_id)
 
-    raw_facts = fm.get("accepted_facts")
-    accepted_facts: list[dict[str, Any]] = raw_facts if isinstance(raw_facts, list) else []
-    excl = fm.get("excluded_low_confidence_count") or 0
-    return {
-        "record_type": "history",
-        "event_date": str(fm["event_date"]) if fm.get("event_date") else None,
-        "title": str(fm.get("title") or ""),
-        "source_file_name": str(fm.get("source_file_name") or fm.get("source_document") or ""),
-        "source_path": str(fm.get("source_path") or fm.get("source_document") or ""),
-        "note_stem": note_path.stem,
-        "verification_status": str(fm.get("verification_status") or "accepted"),
-        "accepted_facts": accepted_facts,
-        "excluded_low_confidence_count": int(excl) if excl else 0,
-    }
+    facts_by_note: dict[str, list[dict[str, Any]]] = {}
+    for record, fact in load_history_facts(conn, person_id):
+        facts_by_note.setdefault(record["note_path"], []).append(fact)
+
+    return [
+        {
+            "record_type": "history",
+            "event_date": record["event_date"] or None,
+            "title": record["title"] or "",
+            "source_path": record["source_path"] or "",
+            "note_stem": Path(record["note_path"]).stem,
+            "verification_status": record["verification_status"] or "accepted",
+            "accepted_facts": facts_by_note.get(record["note_path"], []),
+            "excluded_low_confidence_count": record["excluded_low_confidence_count"],
+        }
+        for record in records
+    ]
 
 
 def _user_history_update_summaries(
@@ -4810,21 +4801,14 @@ def write_medical_history_summary_report(
 ) -> int:
     """Generate medical-history-summary.md per ADR-014 report-refresh hook.
 
-    Returns the number of history entries included in the report: history-review
-    notes plus the user's dated history updates from famed.db.
+    Returns the number of mirrored history records and dated user updates
+    included in the report.
     Accepted facts are rendered as a medical-history view grouped by clinical
     content. Source visits are retained as provenance rather than used as the
     primary report structure.
     """
     entries = _user_history_update_summaries(conn, person_id)
-    history_dir = vault_root / "Records" / person_id / "History"
-    if history_dir.is_dir():
-        for note_path in sorted(history_dir.glob("*.md")):
-            if note_path.name == "_index.md":
-                continue
-            summary = _read_history_note_summary(note_path)
-            if summary is not None:
-                entries.append(summary)
+    entries.extend(_history_record_summaries(conn, vault_root, person_id))
 
     if not entries:
         return 0
@@ -4863,9 +4847,9 @@ def write_medical_history_summary_report(
 
 
 def backfill_history_reports(conn: sqlite3.Connection, vault_root: Path) -> dict[str, int]:
-    """Generate medical-history-summary.md for every person with history notes.
+    """Sync current record notes and regenerate each person's history summary.
 
-    Returns a mapping of person_id -> note count written.
+    Returns a mapping of person ID to report entry count.
     """
     records_dir = vault_root / "Records"
     results: dict[str, int] = {}
@@ -4875,6 +4859,7 @@ def backfill_history_reports(conn: sqlite3.Connection, vault_root: Path) -> dict
         if not person_dir.is_dir() or person_dir.name.startswith("_"):
             continue
         person_id = person_dir.name
+        sync_history_mirror(conn, vault_root, person_id)
         count = write_medical_history_summary_report(conn, vault_root, person_id)
         if count > 0:
             results[person_id] = count

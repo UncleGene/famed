@@ -38,7 +38,7 @@ from famed.history_sync import (
     remove_history_review_note_without_facts,
     write_medical_history_summary_report,
 )
-from famed.record_tables import ensure_record_tables
+from famed.record_tables import ensure_record_tables, sync_person_record_tables
 from famed.setup import SCHEMA_SQL
 from famed.storage_contract import AUDIT_EVENTS_SCHEMA_SQL
 
@@ -147,6 +147,84 @@ def _write_person_note(vault_root: Path, person_id: str = "dummy_alice") -> None
     )
 
 
+def test_medical_history_summary_reads_mirrored_records(tmp_path: Path) -> None:
+    conn = _schema_conn()
+    vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
+    accepted = _make_history_note(
+        history_dir,
+        "2099-01-15-visit.md",
+        event_date="2099-01-15",
+        title="Follow-up visit",
+        source_file_name="visit.pdf",
+        accepted_facts=[
+            {
+                "description": "Colon cancer screening",
+                "category": "screening",
+                "confidence": "medium",
+                "review_reason": "date inferred from context",
+            }
+        ],
+    )
+    accepted.write_text(
+        accepted.read_text(encoding="utf-8").replace(
+            "\n---\n\n#", "\nexcluded_low_confidence_count: 2\n---\n\n#"
+        ),
+        encoding="utf-8",
+    )
+    pending = _make_history_note(
+        history_dir,
+        "2099-01-16-pending.md",
+        event_date="2099-01-16",
+        title="Unreviewed visit",
+        source_file_name="pending.pdf",
+        verification_status="needs_review",
+    )
+    sync_person_record_tables(conn, vault_root, "dummy_alice")
+    accepted.unlink()
+    pending.unlink()
+
+    assert write_medical_history_summary_report(conn, vault_root, "dummy_alice") == 2
+    report = (history_dir.parent / "Reports" / "medical-history-summary.md").read_text(
+        encoding="utf-8"
+    )
+    assert "Colon cancer screening" in report
+    assert "needs source check: date inferred from context" in report
+    assert "2 low-confidence finding(s) were not included" in report
+    assert "2099-01-16: Unreviewed visit (needs_review; no accepted facts)" in report
+
+
+def test_medical_history_summary_upgrades_old_mirror_with_exclusion_counts(tmp_path: Path) -> None:
+    conn = _schema_conn()
+    vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
+    note = _make_history_note(
+        history_dir,
+        "2099-01-15-visit.md",
+        event_date="2099-01-15",
+        title="Follow-up visit",
+        source_file_name="visit.pdf",
+    )
+    note.write_text(
+        note.read_text(encoding="utf-8").replace(
+            "\n---\n\n#", "\nexcluded_low_confidence_count: 3\n---\n\n#"
+        ),
+        encoding="utf-8",
+    )
+    sync_person_record_tables(conn, vault_root, "dummy_alice")
+    conn.execute("ALTER TABLE history_records DROP COLUMN excluded_low_confidence_count")
+
+    assert write_medical_history_summary_report(conn, vault_root, "dummy_alice") == 1
+    assert conn.execute("SELECT excluded_low_confidence_count FROM history_records").fetchone() == (
+        3,
+    )
+
+
+def _write_summary_from_note_fixtures(
+    conn: sqlite3.Connection, vault_root: Path, person_id: str
+) -> int:
+    sync_person_record_tables(conn, vault_root, person_id)
+    return write_medical_history_summary_report(conn, vault_root, person_id)
+
+
 def test_write_medical_history_summary_report_creates_report() -> None:
     with tempfile.TemporaryDirectory() as td:
         tmp_path = Path(td)
@@ -159,7 +237,7 @@ def test_write_medical_history_summary_report_creates_report() -> None:
             source_file_name="visit.pdf",
         )
 
-        count = write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        count = _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
         assert report.exists()
@@ -198,7 +276,7 @@ def test_write_medical_history_summary_report_sorts_dated_before_undated() -> No
             source_file_name="j.pdf",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -222,7 +300,7 @@ def test_write_medical_history_summary_report_null_dates_shown_as_undated() -> N
             source_file_name="x.pdf",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -265,7 +343,7 @@ def test_history_summary_compacts_multiple_archive_members_to_archive_path() -> 
                 encoding="utf-8",
             )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -288,7 +366,7 @@ def test_write_medical_history_summary_report_registers_in_reports_index() -> No
             source_file_name="v.pdf",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         index = vault_root / "Records" / "dummy_alice" / "Reports" / "_index.md"
         assert index.exists()
@@ -308,8 +386,8 @@ def test_write_medical_history_summary_report_is_idempotent() -> None:
             source_file_name="v.pdf",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
         content = report.read_text(encoding="utf-8")
@@ -322,7 +400,7 @@ def test_write_medical_history_summary_report_returns_zero_for_no_notes() -> Non
         tmp_path = Path(td)
         vault_root, _ = _scaffold(tmp_path, "dummy_alice")
 
-        count = write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        count = _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         assert count == 0
         report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -356,7 +434,7 @@ def test_write_medical_history_summary_report_skips_index_and_non_history_notes(
             source_file_name="r.pdf",
         )
 
-        count = write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        count = _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         assert count == 1
         content = (
@@ -790,7 +868,7 @@ def test_write_medical_history_summary_report_shows_accepted_facts() -> None:
             encoding="utf-8",
         )
 
-        count = write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        count = _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         assert count == 1
         content = (
@@ -824,7 +902,7 @@ def test_summary_reads_user_history_updates_from_the_db_not_legacy_notes() -> No
             [{"description": "History of Synthetic user fact", "category": "diagnosis"}],
         )
 
-        assert write_medical_history_summary_report(conn, vault_root, "dummy_alice") == 1
+        assert _write_summary_from_note_fixtures(conn, vault_root, "dummy_alice") == 1
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -878,7 +956,7 @@ def test_write_medical_history_summary_report_groups_facts_by_medical_topic() ->
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
         content = report.read_text(encoding="utf-8")
@@ -940,7 +1018,7 @@ def test_write_medical_history_summary_report_renders_structured_digest() -> Non
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -988,7 +1066,7 @@ def test_write_medical_history_summary_report_digest_sorted_chronologically() ->
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1053,7 +1131,7 @@ def test_write_medical_history_summary_report_routes_psychiatric_injury_respirat
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1119,7 +1197,7 @@ def test_write_medical_history_summary_report_digest_shows_allowlist_fallback() 
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1162,7 +1240,7 @@ def test_write_medical_history_summary_report_deduplicates_same_grouped_fact_acr
                 encoding="utf-8",
             )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1202,7 +1280,7 @@ def test_write_medical_history_summary_report_deduplicates_same_dated_fact_acros
                 encoding="utf-8",
             )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1272,7 +1350,7 @@ def test_history_summary_deduplicates_same_day_mammogram_screening_aliases() -> 
                 encoding="utf-8",
             )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1314,7 +1392,7 @@ def test_history_summary_keeps_distinct_same_day_screenings() -> None:
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1364,7 +1442,7 @@ def test_history_summary_deduplicates_equivalent_follow_up_facts() -> None:
                 encoding="utf-8",
             )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1415,7 +1493,7 @@ def test_write_medical_history_summary_report_groups_related_knee_and_colonoscop
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1463,7 +1541,7 @@ def test_write_medical_history_summary_report_moves_history_entries_to_context()
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1520,7 +1598,7 @@ def test_write_medical_history_summary_report_hides_negative_boilerplate_facts()
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1608,7 +1686,7 @@ def test_write_medical_history_summary_report_routes_heartburn_and_preventive_it
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1701,7 +1779,7 @@ def test_write_medical_history_summary_report_suppresses_same_day_composite_fact
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1757,7 +1835,7 @@ def test_repeated_short_fragment_does_not_wrongly_mark_long_fact_as_composite() 
                 accepted_facts=[fragment_fact],
             )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1779,7 +1857,7 @@ def test_write_medical_history_summary_report_needs_review_no_facts_table() -> N
             verification_status="needs_review",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -1804,7 +1882,7 @@ def test_write_medical_history_summary_report_ignores_deleted_no_fact_notes() ->
         )
         note_path.unlink()
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
         assert not report.exists()
@@ -2109,7 +2187,7 @@ def test_write_medical_history_summary_report_shows_value_unit_confidence() -> N
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -2168,7 +2246,7 @@ def test_write_medical_history_summary_report_ignores_implausible_bmi_in_earlier
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -4970,7 +5048,7 @@ def test_write_medical_history_summary_report_hides_encounter_metadata() -> None
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5029,7 +5107,7 @@ def test_write_medical_history_summary_report_suppresses_subsumed_same_day_facts
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5081,7 +5159,7 @@ def test_write_medical_history_summary_report_shows_review_reason_marker() -> No
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5156,7 +5234,7 @@ def test_write_medical_history_summary_report_flags_questionable_diagnosis_suppo
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5215,7 +5293,7 @@ def test_write_medical_history_summary_report_omits_supported_hypertension_revie
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(conn, vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(conn, vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5328,7 +5406,7 @@ def test_history_summary_suppresses_procedure_order_when_later_result_exists() -
             ],
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5363,7 +5441,7 @@ def test_history_summary_keeps_procedure_order_without_later_result() -> None:
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5397,7 +5475,7 @@ def test_history_summary_suppresses_empty_body_chronic_issue_sections() -> None:
                 encoding="utf-8",
             )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5452,7 +5530,7 @@ def test_history_summary_keeps_chronic_section_with_meaningful_detail() -> None:
             ],
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5513,7 +5591,7 @@ def test_history_summary_rolls_up_repeated_chronic_mentions_in_multi_condition_i
             ],
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5554,7 +5632,7 @@ def test_history_summary_rolls_up_repeated_urinary_incontinence_mentions() -> No
                 ],
             )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5643,7 +5721,7 @@ def test_history_summary_keeps_single_chronic_mention_individually_dated() -> No
             ],
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5691,7 +5769,7 @@ def test_history_summary_suppresses_context_redundant_with_same_issue_event() ->
             ],
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5722,7 +5800,7 @@ def test_history_summary_keeps_context_when_sole_evidence_for_issue() -> None:
             ],
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5776,7 +5854,7 @@ def test_history_summary_suppresses_unchanged_medication_repeat() -> None:
             history_dir, "Omeprazole 20 mg daily — active", "Omeprazole 20 mg daily — continued"
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5802,7 +5880,7 @@ def test_history_summary_keeps_medication_dose_change() -> None:
             history_dir, "Omeprazole 20 mg daily — active", "Omeprazole 40 mg daily — active"
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5824,7 +5902,7 @@ def test_history_summary_keeps_medication_status_change() -> None:
             "Pepcid (famotidine) 20 mg — discontinued",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5890,7 +5968,7 @@ def test_history_summary_collapses_same_day_condition_aliases_to_preferred_label
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -5948,7 +6026,7 @@ def test_history_summary_prefers_natural_language_condition_name_over_coded_labe
             encoding="utf-8",
         )
 
-        write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         content = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
@@ -6243,7 +6321,7 @@ def test_identical_history_events_on_three_or_more_dates_roll_up(tmp_path: Path)
         [{"description": "Gross hematuria", "category": "diagnosis"}],
     )
 
-    write_medical_history_summary_report(_schema_conn(), vault_root, "dummy_alice")
+    _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
     content = (
         vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
     ).read_text(encoding="utf-8")

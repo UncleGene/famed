@@ -101,6 +101,7 @@ SEMANTIC_COLUMNS = {
         "source_file_name",
         "verification_status",
         "extraction_mode",
+        "excluded_low_confidence_count",
     ),
     "history_facts": (
         "fact_status",

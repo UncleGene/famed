@@ -79,17 +79,12 @@ implementation.
    refresh. User-authored facts already live only in the DB, with a backup
    before and a readable export after each write (`user_facts.py`). Question
    context, the health advisory, FHIR conditions, allergies, coronary-calcium
-   findings and pending review read the DB; the doctor-visit packet reads only
-   reports. Lab and medication notes are retired; their rows live only in the
-   DB. Remaining slice: retire History, Vitals and Immunizations notes and their
-   vault-sync code (the medical history summary and the writers still use
-   notes); trim the ADRs ADR-045 lists, `SYSTEM.md`, `CORE.md`, `README.md` and the `AGENTS.md`
-   invariants.
-   - **Resolve four remaining RDW collection dates.** The retained archive PDF
-     confirms the values, units, and specimen receipt dates. Verify the
-     collection dates before applying the readings. Use the
-     `record_note_retired` audit events and note backup to locate the candidates.
-     Before restoring other discrepancies flagged by the stricter retirement
+   findings, pending review and the medical history summary read the DB.
+   The doctor-visit packet reads reports. Lab and medication rows live only
+   in the DB. Next, move History and Vitals writes into the DB and verify
+   replay parity. Then retire History, Vitals and Immunizations record notes
+   and trim ADR-045's affected decisions and authority documentation.
+   - Before restoring other discrepancies flagged by the stricter retirement
      check, verify them against the retained sources and the note backup.
 2. **Storage reduction.** Retire processed files whose facts other retained
    files already cover; let a newer health-history export from the same network
