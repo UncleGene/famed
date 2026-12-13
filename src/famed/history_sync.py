@@ -2460,7 +2460,7 @@ def _history_support_context(
             conn,
             "SELECT vital_name, value, unit, observed_at FROM vitals WHERE person_id = ? "
             "AND LOWER(COALESCE(verification_status, '')) != 'needs_review' "
-            "ORDER BY note_path, ordinal",
+            "ORDER BY event_date IS NULL, event_date, source_path, ordinal",
             person_id,
         ),
     )
@@ -4095,7 +4095,6 @@ def reprocess_retained_history_source(
         if vital_rows:
             persist_vital_rows(
                 conn=conn,
-                vault_root=vault_root,
                 person_id=person_id,
                 source_file=source_path,
                 processed_source_path=processed_source_path,
@@ -4583,8 +4582,12 @@ def reprocess_retained_history_archive(
                     member_source,
                 )
     remove_imported_medications_for_source_prefix(conn, f"{archive_source_path}#")
+    from famed.record_tables import ensure_record_tables, replace_source_vitals
+
+    ensure_record_tables(conn)
     for legacy_source_path in all_legacy_source_paths:
         replace_medications_for_source_path(conn, legacy_source_path, [])
+        replace_source_vitals(conn, legacy_source_path, [])
 
     with tempfile.TemporaryDirectory(prefix="famed-history-archive-") as temp_dir:
         temp_root = Path(temp_dir)
@@ -4680,7 +4683,6 @@ def reprocess_retained_history_archive(
             if vital_rows:
                 persist_vital_rows(
                     conn=conn,
-                    vault_root=vault_root,
                     person_id=person_id,
                     source_file=temp_path,
                     processed_source_path=processed_source_path,

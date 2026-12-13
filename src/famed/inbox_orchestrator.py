@@ -2014,7 +2014,6 @@ def _process_history_review_source(
             if vital_rows:
                 persist_vital_rows(
                     conn=conn,
-                    vault_root=vault_root,
                     person_id=person_id,
                     source_file=source_file,
                     processed_source_path=processed_source_path,

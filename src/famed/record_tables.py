@@ -1,10 +1,11 @@
-"""DB tables for history and vitals records, kept in step with their vault notes.
+"""DB tables for history and vitals records (ADR-045).
 
-ADR-045 moves record facts into famed.db. Until the notes are retired, the notes
-stay authoritative and these tables mirror them: each sync replaces a person's
-rows with what that person's History and Vitals notes hold, so a sync is
-idempotent and a deleted or edited note never leaves a stale row behind.
-User-authored history facts are not mirrored: they live only in the
+Vitals live only in famed.db, keyed by retained source and row position; the
+vital importer writes them directly. History records still mirror the History
+notes, which stay authoritative until ADR-045 moves their writes: each sync
+replaces a person's history rows with what that person's History notes hold, so
+a sync is idempotent and a deleted or edited note never leaves a stale row
+behind. User-authored history facts are not mirrored: they live only in the
 ``famed.user_facts`` tables, which no sync touches.
 """
 
@@ -13,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from collections.abc import Iterable
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -53,10 +55,9 @@ RECORD_TABLE_STATEMENTS: tuple[str, ...] = (
     PRIMARY KEY (note_path, fact_status, ordinal)
 ) WITHOUT ROWID""",
     """CREATE TABLE IF NOT EXISTS vitals (
-    note_path TEXT NOT NULL,
+    source_path TEXT NOT NULL,
     ordinal INTEGER NOT NULL,
     person_id TEXT NOT NULL,
-    source_path TEXT,
     source_file_name TEXT,
     event_date TEXT,
     verification_status TEXT,
@@ -68,13 +69,19 @@ RECORD_TABLE_STATEMENTS: tuple[str, ...] = (
     observed_at TEXT,
     confidence TEXT,
     evidence_snippet TEXT,
-    PRIMARY KEY (note_path, ordinal)
+    PRIMARY KEY (source_path, ordinal)
 ) WITHOUT ROWID""",
     "CREATE INDEX IF NOT EXISTS idx_vitals_person ON vitals(person_id)",
 )
 
 _FACT_COLUMNS = ("description", "category", "icd_10_code", "recorded_date", "value", "unit")
-_VITAL_COLUMNS = (
+VITAL_COLUMNS = (
+    "source_path",
+    "ordinal",
+    "person_id",
+    "source_file_name",
+    "event_date",
+    "verification_status",
     "vital_name",
     "value",
     "unit",
@@ -86,9 +93,49 @@ _VITAL_COLUMNS = (
 )
 
 
+class RecordTablesError(RuntimeError):
+    """The record tables cannot be brought to the current schema safely."""
+
+
 def ensure_record_tables(conn: sqlite3.Connection) -> None:
+    if "note_path" in {row[1] for row in conn.execute("PRAGMA table_info(vitals)")}:
+        _rekey_note_mirrored_vitals(conn)
     for statement in RECORD_TABLE_STATEMENTS:
         conn.execute(statement)
+
+
+def replace_source_vitals(
+    conn: sqlite3.Connection, source_path: str, rows: Iterable[tuple[Any, ...]]
+) -> None:
+    """Replace every vitals row of one retained source with ``rows`` (``VITAL_COLUMNS`` order)."""
+    conn.execute("DELETE FROM vitals WHERE source_path = ?", (source_path,))
+    conn.executemany(
+        f"INSERT INTO vitals ({', '.join(VITAL_COLUMNS)}) "
+        f"VALUES ({', '.join('?' for _ in VITAL_COLUMNS)})",
+        rows,
+    )
+
+
+def _rekey_note_mirrored_vitals(conn: sqlite3.Connection) -> None:
+    """Re-key vitals mirrored from notes by source and row position, keeping every row."""
+    columns = ", ".join(VITAL_COLUMNS)
+    conn.execute("SAVEPOINT vitals_rekey")
+    try:
+        conn.execute("DROP INDEX IF EXISTS idx_vitals_person")
+        conn.execute("ALTER TABLE vitals RENAME TO vitals_note_mirror")
+        for statement in RECORD_TABLE_STATEMENTS:
+            conn.execute(statement)
+        conn.execute(f"INSERT INTO vitals ({columns}) SELECT {columns} FROM vitals_note_mirror")
+        conn.execute("DROP TABLE vitals_note_mirror")
+    except BaseException as error:
+        conn.execute("ROLLBACK TO vitals_rekey")
+        conn.execute("RELEASE vitals_rekey")
+        if isinstance(error, sqlite3.IntegrityError):
+            raise RecordTablesError(
+                f"vitals rows cannot be keyed by source and row position: {error}"
+            ) from error
+        raise
+    conn.execute("RELEASE vitals_rekey")
 
 
 def _front_matter(text: str) -> dict[str, Any] | None:
@@ -167,64 +214,17 @@ def _fact_value(value: Any) -> Any:
     return json.dumps(value, sort_keys=True, default=str)
 
 
-def _vital_table_rows(text: str) -> list[list[str | None]]:
-    rows: list[list[str | None]] = []
-    header: list[str] | None = None
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped.startswith("|"):
-            if header is not None:
-                break
-            continue
-        placeholder = "\x00"
-        cells = [
-            cell.strip().replace(placeholder, "|")
-            for cell in stripped.replace("\\|", placeholder).strip("|").split("|")
-        ]
-        if header is None:
-            if cells and cells[0] == "vital_name":
-                header = cells
-            continue
-        if set("".join(cells)) <= {"-", " "}:
-            continue
-        rows.append([cell or None for cell in cells])
-    return rows
-
-
-def _vital_rows(
-    note_path: str, person_id: str, text: str, fm: dict[str, Any]
-) -> list[tuple[Any, ...]]:
-    if fm.get("record_type") != "vitals":
-        return []
-    meta = (
-        person_id,
-        _text(fm.get("source_path")),
-        _text(fm.get("source_file_name")),
-        _text(fm.get("event_date")),
-        _text(fm.get("verification_status")),
-    )
-    rows: list[tuple[Any, ...]] = []
-    width = len(_VITAL_COLUMNS)
-    for ordinal, cells in enumerate(_vital_table_rows(text)):
-        if not cells[0]:
-            _LOG.warning("%s: skipped vitals row %d without a vital name", note_path, ordinal)
-            continue
-        rows.append((note_path, ordinal, *meta, *(cells + [None] * width)[:width]))
-    return rows
-
-
-def _read_note(path: Path, vault_root: Path) -> tuple[str, str, dict[str, Any]] | None:
-    text = path.read_text(encoding="utf-8")
+def _read_note(path: Path, vault_root: Path) -> tuple[str, dict[str, Any]] | None:
     try:
-        fm = _front_matter(text)
+        fm = _front_matter(path.read_text(encoding="utf-8"))
     except yaml.YAMLError as exc:
         _LOG.warning("%s: skipped note with unreadable front matter: %s", path, exc)
         return None
-    return (str(path.relative_to(vault_root)), text, fm) if fm is not None else None
+    return (str(path.relative_to(vault_root)), fm) if fm is not None else None
 
 
 def sync_person_record_tables(conn: sqlite3.Connection, vault_root: Path, person_id: str) -> None:
-    """Replace a person's history and vitals rows with what their notes hold."""
+    """Replace a person's history rows with what their History notes hold."""
     ensure_record_tables(conn)
     conn.execute("SAVEPOINT record_tables_sync")
     try:
@@ -249,11 +249,9 @@ def _replace_person_rows(conn: sqlite3.Connection, vault_root: Path, person_id: 
         (person_id,),
     )
     conn.execute("DELETE FROM history_records WHERE person_id = ?", (person_id,))
-    conn.execute("DELETE FROM vitals WHERE person_id = ?", (person_id,))
-    person_dir = vault_root / "Records" / person_id
-    for path in sorted((person_dir / "History").glob("*.md")):
+    for path in sorted((vault_root / "Records" / person_id / "History").glob("*.md")):
         note = _read_note(path, vault_root)
-        parsed = _history_rows(note[0], person_id, note[2]) if note else None
+        parsed = _history_rows(note[0], person_id, note[1]) if note else None
         if parsed is None:
             continue
         record, facts = parsed
@@ -263,18 +261,10 @@ def _replace_person_rows(conn: sqlite3.Connection, vault_root: Path, person_id: 
         conn.executemany(
             "INSERT INTO history_facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", facts
         )
-    for path in sorted((person_dir / "Vitals").glob("*.md")):
-        note = _read_note(path, vault_root)
-        if note is None:
-            continue
-        conn.executemany(
-            "INSERT INTO vitals VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            _vital_rows(note[0], person_id, note[1], note[2]),
-        )
 
 
 def sync_household_record_tables(conn: sqlite3.Connection, vault_root: Path) -> None:
-    """Sync every person folder in the vault, dropping rows of removed people."""
+    """Sync every person folder in the vault, dropping history rows of removed people."""
     ensure_record_tables(conn)
     person_ids = sorted(path.name for path in (vault_root / "Records").glob("*") if path.is_dir())
     placeholders = ", ".join("?" for _ in person_ids) or "''"
@@ -284,7 +274,6 @@ def sync_household_record_tables(conn: sqlite3.Connection, vault_root: Path) -> 
         person_ids,
     )
     conn.execute(f"DELETE FROM history_records WHERE person_id NOT IN ({placeholders})", person_ids)
-    conn.execute(f"DELETE FROM vitals WHERE person_id NOT IN ({placeholders})", person_ids)
     for person_id in person_ids:
         sync_person_record_tables(conn, vault_root, person_id)
 

@@ -1265,18 +1265,11 @@ def test_execute_routes_fans_out_mixed_ccda_into_labs_medications_vitals_and_imm
     ).exists()
     assert not (vault_root / "Records" / "dummy_alice" / "Medications").exists()
     assert not (vault_root / "Records" / "dummy_alice" / "Labs").exists()
-    vital_note = (
-        vault_root
-        / "Records"
-        / "dummy_alice"
-        / "Vitals"
-        / "2023-02-03-mixed-summary-vitals-review.md"
-    )
-    assert vital_note.exists()
-    vital_text = vital_note.read_text(encoding="utf-8")
-    assert "temperature" in vital_text
-    assert "pulse" in vital_text
-    assert f"source_path: {processed_source}" in vital_text
+    assert not (vault_root / "Records" / "dummy_alice" / "Vitals").exists()
+    with sqlite3.connect(data_dir / "famed.db") as conn:
+        vital_rows = conn.execute("SELECT vital_name, source_path FROM vitals").fetchall()
+    assert {name for name, _ in vital_rows} >= {"temperature", "pulse"}
+    assert {path for _, path in vital_rows} == {processed_source}
     immunization_note = (
         vault_root
         / "Records"
@@ -1413,11 +1406,9 @@ def test_execute_routes_processes_person_root_health_summary_archive(
         / "2023-02-03-doc0001-immunizations.md"
     )
     assert immunization_note.exists()
-    vital_note = (
-        vault_root / "Records" / "dummy_alice" / "Vitals" / "2023-02-03-doc0001-vitals-review.md"
-    )
-    assert vital_note.exists()
+    assert not (vault_root / "Records" / "dummy_alice" / "Vitals").exists()
     with sqlite3.connect(data_dir / "famed.db") as conn:
+        assert conn.execute("SELECT COUNT(*) FROM vitals").fetchone()[0] > 0
         lab_rows = conn.execute(
             "SELECT test_name, source_path FROM lab_results WHERE person_id = 'dummy_alice'"
         ).fetchall()

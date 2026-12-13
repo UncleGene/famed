@@ -2263,7 +2263,7 @@ def test_history_support_context_skips_needs_review_vitals() -> None:
         ("candidate.md", 0, "needs_review", "180"),
     ):
         conn.execute(
-            "INSERT INTO vitals (note_path, ordinal, person_id, verification_status, "
+            "INSERT INTO vitals (source_path, ordinal, person_id, verification_status, "
             "vital_name, value, unit, observed_at) VALUES (?, ?, 'dummy_alice', ?, "
             "'blood pressure systolic', ?, 'mm Hg', '2099-01-10')",
             (note, ordinal, status, value),
@@ -3844,14 +3844,12 @@ def test_reprocess_history_source_refreshes_fanned_out_categories() -> None:
         assert conn.execute(
             "SELECT medication_name, rxnorm_cui, start_date FROM medications"
         ).fetchall() == [("Omeprazole 20 mg capsule", "7646", "2019-10-31")]
-        vital_note = (
-            vault_root / "Records" / "dummy_alice" / "Vitals" / "2019-10-31-ccda-vitals-review.md"
-        )
-        assert vital_note.exists()
-        vital_text = vital_note.read_text(encoding="utf-8")
-        assert "temperature" in vital_text
-        assert "pulse" in vital_text
-        assert "source_path: processed/dummy_alice/History/2019-10-31-ccda.xml" in vital_text
+        assert not (vault_root / "Records" / "dummy_alice" / "Vitals").exists()
+        vital_rows = conn.execute("SELECT vital_name, source_path FROM vitals").fetchall()
+        assert {name for name, _ in vital_rows} >= {"temperature", "pulse"}
+        assert {path for _, path in vital_rows} == {
+            "processed/dummy_alice/History/2019-10-31-ccda.xml"
+        }
         immunization_note = (
             vault_root
             / "Records"

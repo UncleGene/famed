@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -243,3 +244,161 @@ def test_setup_reports_a_refused_retirement_without_a_traceback(
     assert "were not retired, nothing deleted" in output
     assert "Taken with food." in output
     assert note.exists()
+
+
+VITALS_SOURCE = f"data/processed/{PERSON}/History/2099-01-04-summary.zip#summary.xml"
+
+
+def _vitals_note(vault: Path, *, source_path: str = VITALS_SOURCE) -> Path:
+    vitals = vault / "Records" / PERSON / "Vitals"
+    vitals.mkdir(parents=True)
+    (vitals / "_index.md").write_text("# Vitals\n", encoding="utf-8")
+    note = vitals / "2099-01-04-summary-vitals-review.md"
+    note.write_text(
+        f"---\nperson_id: {PERSON}\nrecord_type: vitals\nsource_file_name: summary.xml\n"
+        f"source_path: {source_path}\nevent_date: 2099-01-04\nverification_status: needs_review\n"
+        "---\n\n# Vital Signs Review\n\n## Candidate Vital Signs\n\n"
+        "| vital_name | value | unit | ref_low | ref_high | observed_at | confidence | evidence |\n"
+        "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
+        "| Synthetic pulse | 70 | /min |  |  | 2099-01-04T10:00:00 | 1.0 | Rate: 70 \\| rest |\n"
+        "|  | 5 |  |  |  |  |  |  |\n"
+        "| Synthetic weight | 70.5 | kg |  |  | 2099-01-04 | 0.9 |  |\n\n"
+        "## Review\n\n- Verification status: needs_review\n",
+        encoding="utf-8",
+    )
+    return note
+
+
+def _vitals(conn: sqlite3.Connection) -> list[tuple[object, ...]]:
+    return conn.execute("SELECT * FROM vitals ORDER BY ordinal").fetchall()
+
+
+_MOVED_VITALS = [
+    (
+        VITALS_SOURCE,
+        0,
+        PERSON,
+        "summary.xml",
+        "2099-01-04",
+        "needs_review",
+        "Synthetic pulse",
+        "70",
+        "/min",
+        None,
+        None,
+        "2099-01-04T10:00:00",
+        "1.0",
+        "Rate: 70 | rest",
+    ),
+    (
+        VITALS_SOURCE,
+        2,
+        PERSON,
+        "summary.xml",
+        "2099-01-04",
+        "needs_review",
+        "Synthetic weight",
+        "70.5",
+        "kg",
+        None,
+        None,
+        "2099-01-04",
+        "0.9",
+        None,
+    ),
+]
+
+
+def test_retire_vitals_notes_moves_rows_famed_db_lacks_then_deletes(tmp_path: Path) -> None:
+    conn, vault = _store(tmp_path)
+    person_note = vault / "Persons" / f"{PERSON}.md"
+    legacy_link = f"- [[Records/{PERSON}/Vitals/_index|Vitals]]\n"
+    person_note.write_text(
+        person_note.read_text(encoding="utf-8").replace("\n## Notes", legacy_link + "\n## Notes"),
+        encoding="utf-8",
+    )
+    _vitals_note(vault)
+
+    summary = retire_record_notes(conn, vault, tmp_path / "backups")
+
+    assert (summary.notes, summary.moved_vital_rows, summary.unmatched_rows) == (3, 2, 1)
+    assert _vitals(conn) == _MOVED_VITALS
+    assert not (vault / "Records" / PERSON / "Vitals").exists()
+    assert summary.backup is not None
+    assert (summary.backup / "Records" / PERSON / "Vitals" / "_index.md").exists()
+    assert any("2 row(s) written to famed.db" in message for message in _audit_messages(conn))
+    assert "Vitals/_index" not in person_note.read_text(encoding="utf-8")
+
+    again = retire_record_notes(conn, vault, tmp_path / "backups")
+    assert (again.notes, again.removed_files) == (0, [])
+    assert _vitals(conn) == _MOVED_VITALS
+
+
+def _store_vitals(conn: sqlite3.Connection, rows: Sequence[tuple[object, ...]]) -> None:
+    conn.executemany("INSERT INTO vitals VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+
+
+def _vitals_message(conn: sqlite3.Connection) -> str:
+    (message,) = [m for m in _audit_messages(conn) if "Vitals" in m]
+    return message
+
+
+def test_retire_vitals_notes_leaves_rows_that_already_match(tmp_path: Path) -> None:
+    conn, vault = _store(tmp_path)
+    _store_vitals(conn, _MOVED_VITALS)
+    _vitals_note(vault)
+
+    summary = retire_record_notes(conn, vault, tmp_path / "backups")
+
+    assert summary.moved_vital_rows == 0
+    assert _vitals(conn) == _MOVED_VITALS
+    assert "written to famed.db" not in _vitals_message(conn)
+
+
+def test_retire_vitals_notes_applies_a_hand_edited_note_over_stored_rows(tmp_path: Path) -> None:
+    conn, vault = _store(tmp_path)
+    stale_weight = (*_MOVED_VITALS[1][:7], "71.0", *_MOVED_VITALS[1][8:])
+    rejected = (*_MOVED_VITALS[0][:1], 3, *_MOVED_VITALS[0][2:6], "Synthetic rejected", "9")
+    _store_vitals(conn, [_MOVED_VITALS[0], stale_weight, (*rejected, *([None] * 6))])
+    note = _vitals_note(vault)
+    note.write_text(
+        note.read_text(encoding="utf-8").replace(
+            "verification_status: needs_review\n---", "verification_status: accepted\n---"
+        ),
+        encoding="utf-8",
+    )
+
+    summary = retire_record_notes(conn, vault, tmp_path / "backups")
+
+    accepted = [(*row[:5], "accepted", *row[6:]) for row in _MOVED_VITALS]
+    assert summary.moved_vital_rows == 2
+    assert _vitals(conn) == accepted
+    message = _vitals_message(conn)
+    assert "3 stored row(s) replaced" in message
+    assert "vital_name=Synthetic weight, value=71.0" in message
+    assert "vital_name=Synthetic rejected, value=9" in message
+
+
+def test_retire_vitals_notes_refuses_a_note_filed_under_another_person(tmp_path: Path) -> None:
+    conn, vault = _store(tmp_path)
+    note = _vitals_note(vault)
+    note.write_text(
+        note.read_text(encoding="utf-8").replace(f"person_id: {PERSON}", "person_id: dummy_bob"),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(RecordNoteRetirementError, match="does not match its folder"):
+        retire_record_notes(conn, vault, tmp_path / "backups")
+    assert note.exists()
+    assert _vitals(conn) == []
+
+
+def test_retire_vitals_notes_refuses_a_note_without_source(tmp_path: Path) -> None:
+    conn, vault = _store(tmp_path)
+    note = _vitals_note(vault, source_path="''")
+
+    with pytest.raises(RecordNoteRetirementError, match="without source_path"):
+        retire_record_notes(conn, vault, tmp_path / "backups")
+    assert note.exists()
+    assert _vitals(conn) == []
+    assert _audit_messages(conn) == []

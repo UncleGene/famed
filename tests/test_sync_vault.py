@@ -269,12 +269,12 @@ def test_repair_navigation_backfills_person_links_and_category_indexes(
     repaired_persons, regenerated_indexes = repair_navigation(vault_root)
 
     assert repaired_persons == 1
-    assert regenerated_indexes == 6
+    assert regenerated_indexes == 5
     person_content = (persons_dir / "dummy_alice.md").read_text(encoding="utf-8")
     assert "record_type: person" in person_content
     assert "[[Records/dummy_alice/History/_index|History]]" in person_content
     assert "Labs/_index" not in person_content
-    assert "[[Records/dummy_alice/Vitals/_index|Vitals]]" in person_content
+    assert "Vitals/_index" not in person_content
     assert "Existing note." in person_content
 
     history_index = history_dir / "_index.md"
@@ -316,7 +316,7 @@ def test_repair_navigation_regenerates_category_indexes_idempotently(
     second_result = repair_navigation(vault_root)
     second_index_content = history_index.read_text(encoding="utf-8")
 
-    assert first_result == second_result == (1, 6)
+    assert first_result == second_result == (1, 5)
     assert second_index_content == first_index_content
     assert "stale-visit" not in second_index_content
     assert second_index_content.count("[[2023-04-20-visit]]") == 1

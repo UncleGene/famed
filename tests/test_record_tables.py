@@ -4,6 +4,7 @@ import json
 import logging
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -68,37 +69,14 @@ date: '2021-03-04'
 | Synthetic surgery | procedure | 2021-03-04 |  |
 """
 
-_VITALS_NOTE = """---
-person_id: dummy_alice
-record_type: vitals
-source_file_name: vitals.xml
-source_path: data/processed/dummy_alice/Vitals/2020-01-02-vitals.xml
-event_date: '2020-01-02'
-verification_status: needs_review
----
-
-# Vital Signs Review
-
-## Candidate Vital Signs
-
-| vital_name | value | unit | ref_low | ref_high | observed_at | confidence | evidence |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| pulse | 70 | /min |  |  | 2020-01-02T10:00:00 | 1.0 | Heart rate: 70 \\| resting |
-
-## Review
-"""
-
 
 def _vault(tmp_path: Path) -> Path:
     vault = tmp_path / "vault"
     history = vault / "Records" / "dummy_alice" / "History"
-    vitals = vault / "Records" / "dummy_alice" / "Vitals"
     history.mkdir(parents=True)
-    vitals.mkdir(parents=True)
     (history / "2020-01-02-summary-history-review.md").write_text(_HISTORY_NOTE)
     (history / "2021-03-04-history-update.md").write_text(_USER_UPDATE_NOTE)
     (history / "_index.md").write_text("---\nrecord_type: history_index\n---\n")
-    (vitals / "2020-01-02-vitals-review.md").write_text(_VITALS_NOTE)
     return vault
 
 
@@ -109,7 +87,7 @@ def _snapshot(conn: sqlite3.Connection) -> tuple[list[tuple[object, ...]], ...]:
     )
 
 
-def test_sync_mirrors_history_and_vitals_notes_but_not_legacy_user_updates(
+def test_sync_mirrors_history_notes_but_not_legacy_user_updates(
     tmp_path: Path,
 ) -> None:
     vault = _vault(tmp_path)
@@ -131,20 +109,6 @@ def test_sync_mirrors_history_and_vitals_notes_but_not_legacy_user_updates(
         ("accepted", "Weight", None, 70, "integer", json.dumps({"lot_number": "L-1"})),
         ("refuted", "Refuted condition", None, None, "null", None),
     ]
-    assert conn.execute(
-        "SELECT vital_name, value, unit, reference_range_low, observed_at, evidence_snippet, "
-        "verification_status FROM vitals"
-    ).fetchall() == [
-        (
-            "pulse",
-            "70",
-            "/min",
-            None,
-            "2020-01-02T10:00:00",
-            "Heart rate: 70 | resting",
-            "needs_review",
-        )
-    ]
 
 
 def test_sync_is_idempotent_and_follows_note_edits(tmp_path: Path) -> None:
@@ -158,12 +122,10 @@ def test_sync_is_idempotent_and_follows_note_edits(tmp_path: Path) -> None:
 
     history = vault / "Records" / "dummy_alice" / "History"
     (history / "2021-03-04-history-update.md").unlink()
-    (vault / "Records" / "dummy_alice" / "Vitals" / "2020-01-02-vitals-review.md").unlink()
     sync_person_record_tables(conn, vault, "dummy_alice")
 
     assert conn.execute("SELECT COUNT(*) FROM history_records").fetchone() == (1,)
     assert conn.execute("SELECT COUNT(*) FROM history_facts").fetchone() == (3,)
-    assert conn.execute("SELECT COUNT(*) FROM vitals").fetchone() == (0,)
 
 
 def test_read_only_history_loads_a_legacy_mirror(tmp_path: Path) -> None:
@@ -200,37 +162,155 @@ def test_household_sync_drops_rows_of_removed_people_but_never_user_facts(
     assert conn.execute("SELECT COUNT(*) FROM user_history_updates").fetchone() == (1,)
 
 
-def test_vital_import_writes_db_rows(tmp_path: Path) -> None:
-    from famed.setup import SCHEMA_SQL
+def _store_vitals(conn: sqlite3.Connection, tmp_path: Path, rows: list[dict[str, Any]]) -> None:
     from famed.vital_sync import persist_vital_rows
 
-    vault = tmp_path / "vault"
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
     persist_vital_rows(
         conn=conn,
-        vault_root=vault,
         person_id="dummy_alice",
         source_file=tmp_path / "vitals.xml",
-        processed_source_path="data/processed/dummy_alice/Vitals/2020-01-02-vitals.xml",
+        processed_source_path=_VITALS_SOURCE,
         checksum="0" * 64,
         source_type="vitals",
-        rows=[
-            {
-                "person_id": "dummy_alice",
-                "vital_name": "pulse",
-                "value": 70,
-                "unit": "/min",
-                "observed_at": "2020-01-02T10:00:00",
-                "confidence": 1.0,
-            }
-        ],
+        rows=[{"person_id": "dummy_alice", **row} for row in rows],
         document_date="2020-01-02",
     )
 
-    assert conn.execute("SELECT person_id, vital_name, value FROM vitals").fetchall() == [
-        ("dummy_alice", "pulse", "70")
+
+_VITALS_SOURCE = "data/processed/dummy_alice/Vitals/2020-01-02-vitals.xml"
+
+
+def _schema_conn() -> sqlite3.Connection:
+    from famed.setup import SCHEMA_SQL
+
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(SCHEMA_SQL)
+    return conn
+
+
+def test_vital_import_writes_db_rows_only_and_replaces_them_on_reimport(tmp_path: Path) -> None:
+    conn = _schema_conn()
+    pulse = {
+        "vital_name": "pulse",
+        "value": 70,
+        "unit": "/min",
+        "observed_at": "2020-01-02T10:00:00",
+        "confidence": 1.0,
+        "evidence_snippet": "Heart rate:\n70",
+    }
+    _store_vitals(conn, tmp_path, [pulse, {"vital_name": "weight", "value": 70.5, "unit": "kg"}])
+
+    assert conn.execute("SELECT * FROM vitals ORDER BY ordinal").fetchall() == [
+        (
+            _VITALS_SOURCE,
+            0,
+            "dummy_alice",
+            "vitals.xml",
+            "2020-01-02",
+            "needs_review",
+            "pulse",
+            "70",
+            "/min",
+            None,
+            None,
+            "2020-01-02T10:00:00",
+            "1.0",
+            "Heart rate: 70",
+        ),
+        (
+            _VITALS_SOURCE,
+            1,
+            "dummy_alice",
+            "vitals.xml",
+            "2020-01-02",
+            "needs_review",
+            "weight",
+            "70.5",
+            "kg",
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
     ]
+    assert list(tmp_path.iterdir()) == []
+
+    _store_vitals(conn, tmp_path, [pulse])
+    assert conn.execute("SELECT ordinal, vital_name FROM vitals").fetchall() == [(0, "pulse")]
+
+
+def test_history_sync_never_touches_db_authoritative_vitals(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    conn = _schema_conn()
+    _store_vitals(conn, tmp_path, [{"vital_name": "pulse", "value": 70}])
+
+    sync_person_record_tables(conn, vault, "dummy_alice")
+    (vault / "Records" / "dummy_alice").rename(tmp_path / "moved")
+    sync_household_record_tables(conn, vault)
+
+    assert conn.execute("SELECT vital_name FROM vitals").fetchall() == [("pulse",)]
+
+
+_NOTE_MIRROR_VITALS = """CREATE TABLE vitals (
+    note_path TEXT NOT NULL, ordinal INTEGER NOT NULL, person_id TEXT NOT NULL,
+    source_path TEXT, source_file_name TEXT, event_date TEXT, verification_status TEXT,
+    vital_name TEXT NOT NULL, value TEXT, unit TEXT, reference_range_low TEXT,
+    reference_range_high TEXT, observed_at TEXT, confidence TEXT, evidence_snippet TEXT,
+    PRIMARY KEY (note_path, ordinal)
+) WITHOUT ROWID"""
+
+
+def _note_mirror_row(note_path: str, source_path: str | None) -> tuple[object, ...]:
+    return (note_path, 0, "dummy_alice", source_path, "v.xml", "2020-01-02", "needs_review")
+
+
+def test_note_mirrored_vitals_are_rekeyed_by_source_without_losing_rows() -> None:
+    from famed.record_tables import ensure_record_tables
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute(_NOTE_MIRROR_VITALS)
+    conn.execute("CREATE INDEX idx_vitals_person ON vitals(person_id)")
+    conn.execute(
+        "INSERT INTO vitals VALUES (?, ?, ?, ?, ?, ?, ?, 'pulse', '70', '/min', "
+        "NULL, NULL, NULL, NULL, NULL)",
+        _note_mirror_row("Records/dummy_alice/Vitals/a.md", _VITALS_SOURCE),
+    )
+
+    ensure_record_tables(conn)
+    ensure_record_tables(conn)
+
+    assert [row[1] for row in conn.execute("PRAGMA table_info(vitals)")][:2] == [
+        "source_path",
+        "ordinal",
+    ]
+    assert conn.execute(
+        "SELECT source_path, ordinal, vital_name, value FROM vitals"
+    ).fetchall() == [(_VITALS_SOURCE, 0, "pulse", "70")]
+    assert conn.execute(
+        "SELECT name FROM sqlite_master WHERE tbl_name = 'vitals' AND type = 'index' "
+        "AND sql IS NOT NULL"
+    ).fetchall() == [("idx_vitals_person",)]
+
+
+@pytest.mark.parametrize("second_source", [_VITALS_SOURCE, None])
+def test_vitals_rekey_fails_closed_without_a_unique_source_key(second_source: str | None) -> None:
+    from famed.record_tables import RecordTablesError, ensure_record_tables
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute(_NOTE_MIRROR_VITALS)
+    for note, source in (("a.md", _VITALS_SOURCE), ("b.md", second_source)):
+        conn.execute(
+            "INSERT INTO vitals VALUES (?, ?, ?, ?, ?, ?, ?, 'pulse', '70', NULL, "
+            "NULL, NULL, NULL, NULL, NULL)",
+            _note_mirror_row(note, source),
+        )
+
+    with pytest.raises(RecordTablesError, match="source and row position"):
+        ensure_record_tables(conn)
+
+    assert conn.execute("SELECT COUNT(*) FROM vitals").fetchone() == (2,)
+    assert "note_path" in {row[1] for row in conn.execute("PRAGMA table_info(vitals)")}
 
 
 def test_sync_keeps_odd_facts_and_logs_unreadable_notes(
@@ -238,18 +318,12 @@ def test_sync_keeps_odd_facts_and_logs_unreadable_notes(
 ) -> None:
     vault = tmp_path / "vault"
     history = vault / "Records" / "dummy_alice" / "History"
-    vitals = vault / "Records" / "dummy_alice" / "Vitals"
     history.mkdir(parents=True)
-    vitals.mkdir(parents=True)
     (history / "a.md").write_text(
         "---\nrecord_type: history\naccepted_facts:\n"
         "- category: other\n  value: [1, 2]\n- plain text fact\n---\n"
     )
     (history / "b.md").write_text("---\nrecord_type: history\ntitle: [unclosed\n---\n")
-    (vitals / "c.md").write_text(
-        "---\nrecord_type: vitals\n---\n\n| vital_name | value |\n| --- | --- |\n"
-        "| pulse | 70 |\n|  | 5 |\n"
-    )
     conn = sqlite3.connect(":memory:")
 
     with caplog.at_level(logging.WARNING, logger="famed.record_tables"):
@@ -258,13 +332,9 @@ def test_sync_keeps_odd_facts_and_logs_unreadable_notes(
     assert conn.execute("SELECT description, value FROM history_facts").fetchall() == [
         (None, "[1, 2]")
     ]
-    assert conn.execute("SELECT vital_name, value, unit FROM vitals").fetchall() == [
-        ("pulse", "70", None)
-    ]
     messages = " ".join(record.getMessage() for record in caplog.records)
     assert "non-mapping accepted fact 1" in messages
     assert "unreadable front matter" in messages
-    assert "without a vital name" in messages
 
 
 def test_failed_sync_keeps_the_person_previous_rows(
@@ -280,7 +350,7 @@ def test_failed_sync_keeps_the_person_previous_rows(
     def fail(*_args: object) -> list[tuple[object, ...]]:
         raise RuntimeError("synthetic failure")
 
-    monkeypatch.setattr(record_tables, "_vital_rows", fail)
+    monkeypatch.setattr(record_tables, "_history_rows", fail)
     with pytest.raises(RuntimeError, match="synthetic failure"):
         sync_person_record_tables(conn, vault, "dummy_alice")
 

@@ -73,17 +73,18 @@ implementation.
 1. **DB-authoritative records (ADR-045).** Decided: record facts move into
    `famed.db`; the vault keeps reports and person pages. Slices, each reversible,
    audited and verified by replay comparison before any note is deleted:
-   History and vitals already have DB tables (`history_records`,
-   `history_facts`, `vitals`) that mirror their notes after every write
-   (`record_tables.py`), synced by each History note write before any report
-   refresh. User-authored facts already live only in the DB, with a backup
-   before and a readable export after each write (`user_facts.py`). Question
+   History already has DB tables (`history_records`, `history_facts`) that
+   mirror its notes, synced by each History note write before any report
+   refresh (`record_tables.py`). User-authored facts already live only in
+   the DB, with a backup before and a readable export after each write
+   (`user_facts.py`). Question
    context, the health advisory, FHIR conditions, allergies, coronary-calcium
    findings, pending review and the medical history summary read the DB.
-   The doctor-visit packet reads reports. Lab and medication rows live only
-   in the DB. Next, move History and Vitals writes into the DB and verify
-   replay parity. Then retire History, Vitals and Immunizations record notes
-   and trim ADR-045's affected decisions and authority documentation.
+   The doctor-visit packet reads reports. Lab, medication and vitals rows
+   live only in the DB. Next, move History writes, including its review queue
+   and retained narrative text, into the DB and verify replay parity. Then
+   retire History and Immunizations record notes and trim ADR-045's affected
+   decisions and authority documentation.
    - Before restoring other discrepancies flagged by the stricter retirement
      check, verify them against the retained sources and the note backup.
 2. **Storage reduction.** Retire processed files whose facts other retained
@@ -123,4 +124,6 @@ work starts.
 | Only the medication C-CDA extractor resolves UTC timestamps to the document's local date; lab, vital, immunization, and document-date paths still truncate. | Adopting `local_offsets` is one change per extractor, but labs already rely on the ±1-day matching guard. | Adopt per extractor when a concrete defect appears; verify against retained sources. |
 | Frequency normalization treats a titration instruction ("start ½ tablet daily, then increase…") as a frequency, and parses a tablet count as a dose. | Latent: both are excluded from contradiction comparison. | Fix with other frequency-normalization work. Do not rewrite provider text. |
 | `_medication_conflict_name_key` groups by the first parenthetical brand alias, so a brand-labeled and a generic-labeled entry for the same drug are compared separately. | No contradiction is lost today. | Decide between brand alias and ingredient as the key; check dedup impact first. |
+| Imported vitals stay `needs_review` with no step that confirms them, and the only vitals reader (diagnosis-support prompts) skips `needs_review` rows, so imported vitals reach no report. | Every stored vitals row is `needs_review`. | Decide whether source-structured C-CDA vitals are accepted on import or get a review step; check against REQ-010's latest-value snapshot. |
+| Some vitals and medication rows cite retained C-CDA visit summaries that `data/processed` no longer holds (only same-date PDFs), so replay cannot reproduce them. | Rows kept in `famed.db`; replay parity excludes them. | Trace where the XML sources went (backups, archive members) before restoring or retiring those rows. |
 | `lab_sync.py` and `history_sync.py` are very large modules. | No decomposition planned. | Revisit when one fix touches more than three unrelated concerns, or a bug is hard to isolate. |

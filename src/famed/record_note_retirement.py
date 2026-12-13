@@ -1,7 +1,8 @@
-"""One-time removal of the Labs and Medications record notes (ADR-045).
+"""One-time removal of the Labs, Medications and Vitals record notes (ADR-045).
 
 Lab and medication facts live in famed.db; their vault notes were side output.
-This migration checks every note before anything is deleted:
+Vitals notes were authoritative and famed.db mirrored them. This migration
+checks every note before anything is deleted:
 
 - A hand-written line under a lab note's ``## Notes`` moves into
   ``lab_source_remarks`` as a panel remark for that note's person and source.
@@ -9,6 +10,9 @@ This migration checks every note before anything is deleted:
   deleted.
 - Each table row is matched against famed.db. Unmatched rows are recorded in
   the audit log and preserved in the backup for source-backed recovery.
+- A vitals note wins over its stored rows: rows famed.db lacks or holds
+  differently are written from the note, and each replaced stored row is
+  recorded in the audit log.
 - Legacy medication review placeholders are moved into History unchanged.
 
 One audit event per note. After the transaction commits, the folders are
@@ -35,11 +39,23 @@ from famed.person_sync import (
     load_person_from_note,
     write_person_note_idempotent,
 )
+from famed.record_tables import VITAL_COLUMNS, ensure_record_tables, replace_source_vitals
 from famed.storage_contract import AUDIT_RECORD_NOTE_RETIRED, STATE_PROCESSED, log_audit_event
 from famed.user_fact_migration import _split, _table_rows
 from famed.user_facts import add_lab_source_remark
 
-RETIRED_FOLDERS = ("Labs", "Medications")
+RETIRED_FOLDERS = ("Labs", "Medications", "Vitals")
+# Vitals note table headers, in famed.db column order after the note metadata.
+_VITAL_NOTE_HEADERS = (
+    "vital_name",
+    "value",
+    "unit",
+    "ref_low",
+    "ref_high",
+    "observed_at",
+    "confidence",
+    "evidence",
+)
 # Generated ``## Notes`` lines (note writers and the old vault templates).
 _GENERATED_NOTE_LINES = (
     "Source file:",
@@ -58,6 +74,7 @@ class RecordNoteRetirementSummary:
     notes: int = 0
     unmatched_rows: int = 0
     moved_remarks: int = 0
+    moved_vital_rows: int = 0
     moved_placeholders: int = 0
     removed_files: list[Path] = field(default_factory=list)
     person_ids: set[str] = field(default_factory=set)
@@ -137,49 +154,118 @@ def _describe(row: dict[str, str]) -> str:
     return ", ".join(f"{name}={value}" for name, value in row.items() if value)
 
 
+def _check_vitals_note(
+    conn: sqlite3.Connection,
+    relative: str,
+    person_id: str,
+    front_matter: dict[str, Any],
+    note_rows: list[dict[str, str]],
+) -> tuple[int, list[str]]:
+    """Write a vitals note's rows into famed.db where they differ from the stored rows.
+
+    The note was the authority, so it wins: a source with no stored rows gets the
+    note's rows, and a source whose stored rows differ (an edited value or status,
+    or a row deleted to reject it) has them replaced. Returns (rows written,
+    descriptions of the stored rows replaced). Rows are compared by position; a
+    row without a vital name keeps its position but holds no reading.
+    """
+    source_path = str(front_matter.get("source_path") or "")
+    if not source_path:
+        raise RecordNoteRetirementError(f"{relative}: vitals note without source_path")
+    folder_person = Path(relative).parts[1]
+    if person_id != folder_person:
+        raise RecordNoteRetirementError(
+            f"{relative}: vitals note person_id {person_id!r} does not match its folder"
+        )
+    meta = tuple(
+        None if front_matter.get(key) is None else str(front_matter[key])
+        for key in ("source_file_name", "event_date", "verification_status")
+    )
+    expected = {
+        ordinal: (source_path, ordinal, person_id, *meta)
+        + tuple(row.get(header) or None for header in _VITAL_NOTE_HEADERS)
+        for ordinal, row in enumerate(note_rows)
+        if row.get("vital_name")
+    }
+    columns = ", ".join(VITAL_COLUMNS)
+    stored = {
+        row[1]: row
+        for row in conn.execute(
+            f"SELECT {columns} FROM vitals WHERE source_path = ?", (source_path,)
+        )
+    }
+    if stored == expected:
+        return 0, []
+    replaced = [
+        _describe(
+            dict(zip(VITAL_COLUMNS[1:2] + VITAL_COLUMNS[5:], (row[1], *row[5:]), strict=True))
+        )
+        for ordinal, row in sorted(stored.items())
+        if expected.get(ordinal) != row
+    ]
+    replace_source_vitals(conn, source_path, expected.values())
+    return len(expected), replaced
+
+
 def _check_note(
-    conn: sqlite3.Connection, relative: str, front_matter: dict[str, Any], body: str
-) -> tuple[str, int, int]:
-    """Return (person_id, unmatched row count, moved remark count) for one note."""
+    conn: sqlite3.Connection,
+    summary: RecordNoteRetirementSummary,
+    relative: str,
+    front_matter: dict[str, Any],
+    body: str,
+) -> None:
+    """Account for one note's rows in famed.db and record one audit event for it."""
     person_id = str(front_matter.get("person_id") or "")
     record_type = front_matter.get("record_type")
     source_path = str(front_matter.get("source_path") or "")
     lines = _hand_written_lines(body)
-    moved = 0
+    moved = moved_vitals = 0
+    descriptions: list[str] = []
+    replaced: list[str] = []
     if record_type == "lab_panel":
         moved = sum(add_lab_source_remark(conn, person_id, source_path, line) for line in lines)
         rows = _table_rows(body, "Results")
-        unmatched = [r for r in rows if not _lab_row_in_db(conn, person_id, r)]
+        descriptions = [_describe(r) for r in rows if not _lab_row_in_db(conn, person_id, r)]
     elif record_type == "medication":
         if lines:
             raise RecordNoteRetirementError(
                 f"{relative}: hand-written Notes lines on a medication note: " + "; ".join(lines)
             )
         rows = _table_rows(body, "Medications")
-        superseded = front_matter.get("projection_role") == "superseded_evidence"
-        unmatched = (
-            [] if superseded else [r for r in rows if not _medication_row_in_db(conn, person_id, r)]
-        )
+        if front_matter.get("projection_role") != "superseded_evidence":
+            descriptions = [
+                _describe(r) for r in rows if not _medication_row_in_db(conn, person_id, r)
+            ]
+    elif record_type == "vitals":
+        rows = _table_rows(body, "Candidate Vital Signs")
+        moved_vitals, replaced = _check_vitals_note(conn, relative, person_id, front_matter, rows)
     else:
         raise RecordNoteRetirementError(f"{relative}: unexpected record_type {record_type!r}")
 
     message = f"retired {relative} ({len(rows)} row(s))"
     if moved:
         message += f"; {moved} Notes line(s) moved to lab source remarks"
-    if unmatched:
-        message += f"; {len(unmatched)} row(s) only in this note: " + " | ".join(
-            _describe(row) for row in unmatched
-        )
+    if moved_vitals:
+        message += f"; {moved_vitals} row(s) written to famed.db from this note"
+    if replaced:
+        message += f"; {len(replaced)} stored row(s) replaced: " + " | ".join(replaced)
+    if descriptions:
+        message += f"; {len(descriptions)} row(s) only in this note: " + " | ".join(descriptions)
     log_audit_event(
         conn,
         event_type=AUDIT_RECORD_NOTE_RETIRED,
-        subject_type="lab_panel" if record_type == "lab_panel" else "medication",
+        subject_type=str(record_type),
         subject_id=person_id,
         source_path=source_path or relative,
         status=STATE_PROCESSED,
         message=message,
     )
-    return person_id, len(unmatched), moved
+    summary.notes += 1
+    summary.unmatched_rows += len(descriptions)
+    summary.moved_remarks += moved
+    summary.moved_vital_rows += moved_vitals
+    if record_type != "vitals":
+        summary.person_ids.add(person_id)
 
 
 def _medication_placeholder_destination(path: Path, vault_root: Path) -> Path:
@@ -200,7 +286,7 @@ def _medication_placeholder_destination(path: Path, vault_root: Path) -> Path:
 def retire_record_notes(
     conn: sqlite3.Connection, vault_root: Path, backup_dir: Path
 ) -> RecordNoteRetirementSummary:
-    """Delete the Labs and Medications folders once every note is accounted for.
+    """Delete the Labs, Medications and Vitals folders once every note is accounted for.
 
     All notes are checked before the transaction commits. Original folders
     are removed only once their backup and any History placeholders exist.
@@ -216,6 +302,7 @@ def retire_record_notes(
         return summary
 
     placeholders: dict[Path, Path] = {}
+    ensure_record_tables(conn)
     conn.execute("SAVEPOINT record_note_retirement")
     try:
         for folder in folders:
@@ -233,11 +320,7 @@ def retire_record_notes(
                 ):
                     placeholders[path] = _medication_placeholder_destination(path, vault_root)
                     continue
-                person_id, unmatched, moved = _check_note(conn, relative, front_matter, body)
-                summary.notes += 1
-                summary.unmatched_rows += unmatched
-                summary.moved_remarks += moved
-                summary.person_ids.add(person_id)
+                _check_note(conn, summary, relative, front_matter, body)
     except BaseException:
         conn.execute("ROLLBACK TO record_note_retirement")
         conn.execute("RELEASE record_note_retirement")

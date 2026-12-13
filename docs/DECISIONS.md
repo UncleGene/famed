@@ -300,7 +300,7 @@ slices land.
 famed-vault/
   Persons/<person_id>.md
   Records/<person_id>/
-    History/  Genes/  Immunizations/  Insights/  Reports/  Vitals/
+    History/  Genes/  Immunizations/  Insights/  Reports/
 ```
 
 - Person data stays under `Records/<person_id>/` and `Persons/<person_id>.md`.
@@ -1258,7 +1258,7 @@ The user reads only generated reports and never reads or edits record notes
 (Labs, History, Medications, Immunizations, Vitals). Each fact is kept twice,
 as a vault note and a DB row, and large sync modules keep the two consistent.
 Record notes hold about 2.5 MB of content, so the gain is simpler code and a single place
-to change a fact, not storage. History and vitals are authoritative only as vault notes;
+to change a fact, not storage. History facts are authoritative only as vault notes;
 their DB tables mirror the notes.
 
 ### Decision
@@ -1282,22 +1282,30 @@ their DB tables mirror the notes.
   takes a consistent backup (the five newest kept in `data/backups/`) and then
   refreshes a readable export, `data/exports/<person_id>-user-facts.md`.
 - Records can no longer be browsed in Obsidian.
-- Lab and medication notes are retired. `scripts/setup.py` runs a one-time
-  migration (`record_note_retirement.py`): it checks every note against
-  `famed.db`, moves hand-written lab note lines into lab source remarks,
-  and writes unmatched rows into each note's `record_note_retired` audit
-  event. Lab matching checks the analyte, reading, unit, date, and stated
-  reference bounds. Medication matching checks the name, type, dose,
-  frequency, status, and dates. Retirement stops before deleting notes if a
+- Lab, medication and vitals notes are retired. `scripts/setup.py` runs a
+  one-time migration (`record_note_retirement.py`): it checks every note
+  against `famed.db`, moves hand-written lab note lines into lab source
+  remarks, and writes unmatched rows into each note's `record_note_retired`
+  audit event. Lab matching checks the analyte, reading, unit, date, and
+  stated reference bounds. Medication matching checks the name, type, dose,
+  frequency, status, and dates. Vitals notes were authoritative, so a note
+  wins: where its rows differ from the stored rows for its source (matched by
+  row position on every column), the note's rows replace them and the
+  replaced rows go into the audit event. A vitals note filed under another
+  person's folder stops the migration. Retirement stops before deleting notes if a
   medication note contains hand-written remarks or a review placeholder
   conflicts with an existing History note. Setup backs up the original
   folders under `data/backups/` and moves legacy medication review
   placeholders into `History/` before removing the folders. New medication
   review placeholders are written there.
-- The history facts and vitals tables exist as note mirrors, synced by every
-  History note write before reports refresh. The medical history summary
-  reads them, including the mirrored count of excluded low-confidence
-  findings. The history extractor still writes History notes.
+- Vitals live only in `famed.db`, keyed by `source_path` and row position;
+  a re-import replaces its source's rows. Setup re-keys an older
+  note-mirrored table and stops, changing nothing, if two rows would share
+  a key.
+- The history tables exist as note mirrors, synced by every History note
+  write before reports refresh. The medical history summary reads them,
+  including the mirrored count of excluded low-confidence findings. The
+  history extractor still writes History notes.
 - Most vault-sync code (`lab_sync.py`, `history_sync.py`, the vault/DB
   divergence rules) is removed when the migration finishes.
 

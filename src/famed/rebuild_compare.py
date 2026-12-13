@@ -170,7 +170,7 @@ PROVENANCE_COLUMNS = {
     "genotypes": ("source_path",),
     "history_records": ("note_path", "source_path"),
     "history_facts": ("note_path", "ordinal"),
-    "vitals": ("note_path", "ordinal", "source_path"),
+    "vitals": ("source_path", "ordinal"),
 }
 VOLATILE_COLUMNS = frozenset(
     {

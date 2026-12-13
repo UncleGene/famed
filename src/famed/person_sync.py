@@ -33,7 +33,6 @@ PERSON_RECORD_SUBDIRS = [
     "Immunizations",
     "Insights",
     "Reports",
-    "Vitals",
 ]
 # Fields that are stored in both the vault note front matter and the DB row.
 SYNCED_PERSON_FIELDS: tuple[str, ...] = ("display_name", "birth_year", "sex")
