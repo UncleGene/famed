@@ -24,12 +24,23 @@ metadata:
   reads working accepted facts or persists directly.
 
 # Procedure
-1. Resolve the target. Use the explicit vault root in isolated rebuild mode;
-   otherwise use `famed-vault`. If a person_id is given, glob
-   `<vault_root>/Records/<person_id>/History/*.md` excluding `_index.md`. If a
-   note path is given, verify it exists. Filter to notes with
-   `verification_status: needs_review` in their YAML front matter.
-2. For each resolved note, read its YAML front matter to obtain `source_path`, `person_id`, `source_file_name`, and `event_date`.
+1. Resolve the target from the History records in `famed.db` (the database in
+   isolated rebuild mode; otherwise `data/famed.db`), whose `note_path` is
+   relative to the vault root (explicit in isolated rebuild mode; otherwise
+   `famed-vault`). If a person_id is given, list that person's records with
+   `verification_status` `needs_review`:
+   ```
+   python -c "
+   import sqlite3
+   from famed.record_tables import load_history_records
+   conn = sqlite3.connect('<db_path>')
+   for r in load_history_records(conn, '<person_id>'):
+       if r['verification_status'] == 'needs_review':
+           print(r['note_path'], r['source_path'], r['event_date'])
+   "
+   ```
+   If a note path is given, verify its record exists with that status.
+2. For each resolved record, take `source_path`, `person_id`, `source_file_name`, and `event_date` from the record.
 3. Read source text for extraction:
     - **Primary:** resolve canonical `data/processed/...` provenance beneath the
       explicit processed root in isolated rebuild mode; otherwise read

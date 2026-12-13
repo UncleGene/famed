@@ -355,3 +355,20 @@ def test_failed_sync_keeps_the_person_previous_rows(
         sync_person_record_tables(conn, vault, "dummy_alice")
 
     assert _snapshot(conn) == before
+
+
+def test_sync_skips_underscore_notes_and_reports_unreadable_ones(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    history = vault / "Records" / "dummy_alice" / "History"
+    (history / "_template.md").write_text(
+        "---\nperson_id: person_id\nrecord_type: history\nverification_status: needs_review\n---\n"
+    )
+    (history / "broken.md").write_text("no front matter\n")
+    conn = sqlite3.connect(":memory:")
+
+    unreadable = sync_person_record_tables(conn, vault, "dummy_alice")
+
+    assert unreadable == [history / "broken.md"]
+    assert [record["note_path"] for record in load_history_records(conn, "dummy_alice")] == [
+        "Records/dummy_alice/History/2020-01-02-summary-history-review.md"
+    ]

@@ -1303,9 +1303,13 @@ their DB tables mirror the notes.
   note-mirrored table and stops, changing nothing, if two rows would share
   a key.
 - The history tables exist as note mirrors, synced by every History note
-  write before reports refresh. The medical history summary reads them,
-  including the mirrored count of excluded low-confidence findings. The
-  history extractor still writes History notes.
+  write before reports refresh; `_`-prefixed notes (index, template) are not
+  mirrored. History lookups and queues use them: reports (including the mirrored
+  count of excluded low-confidence findings), the fact lookup behind
+  refutations, the auto-accept queue, the pending work the history extractor
+  takes, and the replay preflight. The preflight re-syncs first and still
+  fails closed on an unreadable note that names the replayed source. History
+  writes still go to the notes.
 - Most vault-sync code (`lab_sync.py`, `history_sync.py`, the vault/DB
   divergence rules) is removed when the migration finishes.
 

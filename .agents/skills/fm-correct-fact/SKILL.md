@@ -51,8 +51,9 @@ Do not use this skill for reprocessing a retained source file (use `fm-reprocess
 2. **Identify the current persisted value.** Query the DB or read the vault note to find:
    - Labs: the row for `(person_id, test_name, observed_at)` — show current value, unit, source_type
    - Medications: the row for `(person_id, medication_name, medication_type)` — show current dose, frequency, source_type
-   - History: every accepted fact in `Records/<person_id>/History/*.md` with the
-     same label and date — list each source note it appears in, plus any variant
+   - History: every accepted fact in the History records in `famed.db`
+     (`famed.record_tables.load_history_facts`) with the same label and date —
+     list each source note (`note_path`) it appears in, plus any variant
      labels for the same condition (each label needs its own refutation)
 
 3. **Present the proposed change to the user for confirmation.** Show:

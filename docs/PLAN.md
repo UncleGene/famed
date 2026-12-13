@@ -75,11 +75,12 @@ implementation.
    audited and verified by replay comparison before any note is deleted:
    History already has DB tables (`history_records`, `history_facts`) that
    mirror its notes, synced by each History note write before any report
-   refresh (`record_tables.py`). User-authored facts already live only in
-   the DB, with a backup before and a readable export after each write
-   (`user_facts.py`). Question
-   context, the health advisory, FHIR conditions, allergies, coronary-calcium
-   findings, pending review and the medical history summary read the DB.
+   refresh (`record_tables.py`); History lookups and queues (fact lookup,
+   auto-accept and extractor queues, replay preflight) read them. User-authored
+   facts already live only in the DB, with a backup before and a readable
+   export after each write (`user_facts.py`). Question context, the health
+   advisory, FHIR conditions, allergies, coronary-calcium findings, pending
+   review and the medical history summary read the DB.
    The doctor-visit packet reads reports. Lab, medication and vitals rows
    live only in the DB. Next, move History writes, including its review queue
    and retained narrative text, into the DB and verify replay parity. Then

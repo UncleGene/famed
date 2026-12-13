@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import yaml
@@ -1972,6 +1972,8 @@ def test_auto_accept_history_review_notes_refreshes_existing_accepted_notes_when
         )
         conn = _make_db()
 
+        sync_person_record_tables(conn, vault_root, "dummy_alice")
+
         accepted_notes, unresolved_notes = auto_accept_history_review_notes_for_source_prefix(
             conn=conn,
             vault_root=vault_root,
@@ -2040,6 +2042,8 @@ def test_auto_accept_history_review_notes_uses_ai_for_semantically_hard_notes_wh
                 )
             }
         )
+
+        sync_person_record_tables(conn, vault_root, "dummy_alice")
 
         accepted_notes, unresolved_notes = auto_accept_history_review_notes_for_source_prefix(
             conn=conn,
@@ -2116,6 +2120,8 @@ def test_auto_accept_history_routes_semantic_immunization_through_domain_steward
             fake_persist_immunization_rows,
         )
         conn = _make_db()
+
+        sync_person_record_tables(conn, vault_root, "dummy_alice")
 
         accepted_notes, unresolved_notes = auto_accept_history_review_notes_for_source_prefix(
             conn=conn,
@@ -6349,3 +6355,87 @@ def test_history_digest_chronic_label_matches_osteoporosis_diagnosis_not_screeni
         )
         is None
     )
+
+
+_REPLAY_SOURCE = "data/processed/dummy_alice/History/2099-01-02-summary.xml"
+
+
+def _accepted_history_note(history_dir: Path, name: str, *, extraction_mode: str = "") -> None:
+    mode = f"extraction_mode: {extraction_mode}\n" if extraction_mode else ""
+    (history_dir / name).write_text(
+        f"---\nperson_id: dummy_alice\nrecord_type: history\nsource_path: {_REPLAY_SOURCE}\n"
+        f"event_date: '2099-01-02'\nverification_status: accepted\n{mode}"
+        "accepted_facts:\n- description: Synthetic condition\n  category: diagnosis\n---\n",
+        encoding="utf-8",
+    )
+
+
+class _Decisions:
+    def __init__(self, *covered: str) -> None:
+        self.covered = set(covered)
+
+    def has_history_decision_for_source(self, source_path: str) -> bool:
+        return source_path in self.covered
+
+
+def _preflight(
+    conn: sqlite3.Connection, vault_root: Path, interpreter: object = None, **kwargs: Any
+) -> None:
+    from famed.history_sync import _require_semantic_replay_for_accepted_history
+
+    _require_semantic_replay_for_accepted_history(
+        conn=conn,
+        vault_root=vault_root,
+        person_id="dummy_alice",
+        source_path_prefix=_REPLAY_SOURCE,
+        fact_interpreter=cast(Any, interpreter),
+        **kwargs,
+    )
+
+
+def test_replay_preflight_protects_accepted_records_without_a_decision(tmp_path: Path) -> None:
+    vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
+    _accepted_history_note(history_dir, "2099-01-02-summary-history-review.md")
+    conn = _make_db()
+
+    with pytest.raises(HistorySyncError, match="would overwrite accepted facts in 2099-01-02"):
+        _preflight(conn, vault_root)
+    _preflight(conn, vault_root, _Decisions(_REPLAY_SOURCE))
+    _preflight(conn, vault_root, only_interpreted=True)
+
+    _accepted_history_note(
+        history_dir, "2099-01-02-summary-history-review.md", extraction_mode="clinical_interpreter"
+    )
+    with pytest.raises(HistorySyncError, match="would overwrite accepted facts"):
+        _preflight(conn, vault_root, only_interpreted=True)
+
+
+def test_replay_preflight_fails_closed_on_an_unreadable_note_naming_the_source(
+    tmp_path: Path,
+) -> None:
+    vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
+    broken = history_dir / "2099-01-02-summary-history-review.md"
+    broken.write_text(f"---\nsource_path: {_REPLAY_SOURCE}\ntitle: [unclosed\n---\n")
+    conn = _make_db()
+
+    with pytest.raises(HistorySyncError, match="could not validate matching retained history"):
+        _preflight(conn, vault_root)
+
+    broken.write_text("---\nsource_path: data/processed/other.xml\ntitle: [unclosed\n---\n")
+    _preflight(conn, vault_root)
+
+
+def test_history_fact_exists_ignores_records_not_yet_accepted(tmp_path: Path) -> None:
+    from famed.history_sync import history_fact_exists, history_refutation_key
+
+    vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
+    _accepted_history_note(history_dir, "2099-01-02-summary-history-review.md")
+    conn = _make_db()
+    sync_person_record_tables(conn, vault_root, "dummy_alice")
+    key = history_refutation_key("Synthetic condition", "2099-01-02")
+    assert history_fact_exists(conn, "dummy_alice", key)
+
+    note = history_dir / "2099-01-02-summary-history-review.md"
+    note.write_text(note.read_text(encoding="utf-8").replace("accepted\n", "needs_review\n", 1))
+    sync_person_record_tables(conn, vault_root, "dummy_alice")
+    assert not history_fact_exists(conn, "dummy_alice", key)

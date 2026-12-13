@@ -60,6 +60,13 @@ from famed.person_sync import (
     load_person_display_name,
     load_person_from_note,
 )
+from famed.record_tables import (
+    ensure_record_tables,
+    load_history_facts,
+    load_history_records,
+    replace_source_vitals,
+    sync_person_record_tables,
+)
 from famed.reprocess_sources import (
     ReprocessResult,
     restore_person_vault_tree,
@@ -943,8 +950,6 @@ def remove_linked_category_placeholder_note(
 def _history_record_summaries(
     conn: sqlite3.Connection, vault_root: Path, person_id: str
 ) -> list[dict[str, Any]]:
-    from famed.record_tables import load_history_facts, load_history_records
-
     records = load_history_records(conn, person_id)
     if any(record["excluded_low_confidence_count"] is None for record in records):
         sync_history_mirror(conn, vault_root, person_id)
@@ -1629,12 +1634,13 @@ def _accepted_history_review_notes(
             yield note_path, text, end, fm
 
 
-def history_fact_exists(vault_root: Path, person_id: str, key: tuple[str, str]) -> bool:
-    """Whether any accepted history-review note holds a fact with this refutation key."""
-    for _, _, _, fm in _accepted_history_review_notes(vault_root, person_id):
-        note_date = str(fm.get("event_date") or "")
-        for fact in [*(fm.get("accepted_facts") or []), *(fm.get("refuted_facts") or [])]:
-            fact_date = fact.get("recorded_date") or note_date
+def history_fact_exists(conn: sqlite3.Connection, person_id: str, key: tuple[str, str]) -> bool:
+    """Whether any accepted History record holds a fact with this refutation key."""
+    for status in ("accepted", "refuted"):
+        for record, fact in load_history_facts(conn, person_id, status=status):
+            if record["verification_status"] != "accepted":
+                continue
+            fact_date = fact.get("recorded_date") or record["event_date"] or ""
             if history_refutation_key(str(fact.get("description") or ""), fact_date) == key:
                 return True
     return False
@@ -1765,23 +1771,17 @@ def auto_accept_history_review_notes_for_source_prefix(
     accepted and ``refresh_reports`` is true, composites that read the history
     refresh once after the batch.
     """
-    history_dir = vault_root / "Records" / person_id / "History"
-    if not history_dir.is_dir():
-        return (0, 0)
-
+    statuses = {"needs_review", "accepted"} if refresh_existing else {"needs_review"}
+    queue = [
+        (vault_root / str(record["note_path"]), str(record["source_path"] or ""))
+        for record in load_history_records(conn, person_id)
+        if str(record["note_path"]).endswith("-history-review.md")
+        and record["verification_status"] in statuses
+        and str(record["source_path"] or "").startswith(source_path_prefix)
+    ]
     accepted_notes = 0
     unresolved_notes = 0
-    for note_path in sorted(history_dir.glob("*-history-review.md")):
-        _, _, fm = _read_history_review_front_matter(note_path)
-        verification_status = str(fm.get("verification_status") or "")
-        if verification_status != "needs_review" and not (
-            refresh_existing and verification_status == "accepted"
-        ):
-            continue
-        source_path = str(fm.get("source_path") or "")
-        if not source_path.startswith(source_path_prefix):
-            continue
-
+    for note_path, source_path in queue:
         accepted_rows, excluded_low_confidence, used_interpreter = _history_auto_accept_rows(
             note_path,
             fact_interpreter=fact_interpreter,
@@ -1922,8 +1922,6 @@ def sync_history_mirror(conn: sqlite3.Connection, vault_root: Path, person_id: s
     Report readers use the DB tables, so every History note write calls this
     before any report is refreshed (ADR-045).
     """
-    from famed.record_tables import sync_person_record_tables
-
     sync_person_record_tables(conn, vault_root, person_id)
 
 
@@ -1962,6 +1960,7 @@ def _read_history_review_front_matter(note_path: Path) -> tuple[str, int, dict[s
 
 def _require_semantic_replay_for_accepted_history(
     *,
+    conn: sqlite3.Connection,
     vault_root: Path,
     person_id: str,
     source_path_prefix: str,
@@ -1969,46 +1968,35 @@ def _require_semantic_replay_for_accepted_history(
     only_interpreted: bool = False,
     equivalent_source_paths: dict[str, str] | None = None,
 ) -> None:
-    """Prevent retained-source replay from silently discarding accepted facts."""
-    history_dir = vault_root / "Records" / person_id / "History"
-    if not history_dir.is_dir():
-        return
+    """Prevent retained-source replay from silently discarding accepted facts.
 
-    protected_notes: list[tuple[str, str]] = []
-    for note_path in sorted(history_dir.glob("*.md")):
-        if note_path.name == "_index.md":
-            continue
+    Reads the History records after a fresh mirror sync. A History note whose
+    front matter cannot be read fails the check when its text names the source
+    being replayed, since it may hold accepted facts the mirror could not see.
+    """
+    equivalents = equivalent_source_paths or {}
+    for note_path in sync_person_record_tables(conn, vault_root, person_id):
         try:
-            _, _, front_matter = _read_history_review_front_matter(note_path)
+            raw_note = note_path.read_text(encoding="utf-8")
         except OSError as exc:
             raise HistorySyncError(
                 f"could not preflight retained history note: {note_path}"
             ) from exc
-        except HistorySyncError as exc:
-            try:
-                raw_note = note_path.read_text(encoding="utf-8")
-            except OSError as read_exc:
-                raise HistorySyncError(
-                    f"could not preflight retained history note: {note_path}"
-                ) from read_exc
-            if source_path_prefix in raw_note or any(
-                source_path in raw_note for source_path in (equivalent_source_paths or {})
-            ):
-                raise HistorySyncError(
-                    f"could not validate matching retained history note: {note_path}"
-                ) from exc
-            continue
-        source_path = str(front_matter.get("source_path") or "")
-        replay_source_path = (equivalent_source_paths or {}).get(source_path, source_path)
-        accepted_facts = front_matter.get("accepted_facts")
+        if source_path_prefix in raw_note or any(path in raw_note for path in equivalents):
+            raise HistorySyncError(
+                f"could not validate matching retained history note: {note_path}"
+            )
+
+    protected_notes: list[tuple[str, str]] = []
+    for record in load_history_records(conn, person_id):
+        source_path = str(record["source_path"] or "")
+        replay_source_path = equivalents.get(source_path, source_path)
         source_matches = replay_source_path == source_path_prefix or (
             source_path_prefix.endswith("#") and replay_source_path.startswith(source_path_prefix)
         )
-        is_protected = not only_interpreted or front_matter.get("extraction_mode") == (
-            "clinical_interpreter"
-        )
-        if source_matches and is_protected and isinstance(accepted_facts, list) and accepted_facts:
-            protected_notes.append((note_path.name, replay_source_path))
+        is_protected = not only_interpreted or record["extraction_mode"] == "clinical_interpreter"
+        if source_matches and is_protected and record["accepted_count"]:
+            protected_notes.append((Path(str(record["note_path"])).name, replay_source_path))
 
     if not protected_notes:
         return
@@ -2409,8 +2397,6 @@ def _numeric_prefix(value: str | None) -> float | None:
 
 
 def _support_rows(conn: sqlite3.Connection, query: str, person_id: str) -> list[dict[str, str]]:
-    from famed.record_tables import ensure_record_tables
-
     ensure_record_tables(conn)
     cursor = conn.execute(query, (person_id,))
     columns = [column[0] for column in cursor.description]
@@ -4001,6 +3987,7 @@ def reprocess_retained_history_source(
         source_path_prefix=source_path_prefix,
     )
     _require_semantic_replay_for_accepted_history(
+        conn=conn,
         vault_root=vault_root,
         person_id=person_id,
         source_path_prefix=processed_source_path,
@@ -4528,6 +4515,7 @@ def reprocess_retained_history_archive(
                 archive_source_path, member_name
             )
     _require_semantic_replay_for_accepted_history(
+        conn=conn,
         vault_root=vault_root,
         person_id=person_id,
         source_path_prefix=f"{archive_source_path}#",
@@ -4582,8 +4570,6 @@ def reprocess_retained_history_archive(
                     member_source,
                 )
     remove_imported_medications_for_source_prefix(conn, f"{archive_source_path}#")
-    from famed.record_tables import ensure_record_tables, replace_source_vitals
-
     ensure_record_tables(conn)
     for legacy_source_path in all_legacy_source_paths:
         replace_medications_for_source_path(conn, legacy_source_path, [])

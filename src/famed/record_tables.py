@@ -223,8 +223,15 @@ def _read_note(path: Path, vault_root: Path) -> tuple[str, dict[str, Any]] | Non
     return (str(path.relative_to(vault_root)), fm) if fm is not None else None
 
 
-def sync_person_record_tables(conn: sqlite3.Connection, vault_root: Path, person_id: str) -> None:
-    """Replace a person's history rows with what their History notes hold."""
+def sync_person_record_tables(
+    conn: sqlite3.Connection, vault_root: Path, person_id: str
+) -> list[Path]:
+    """Replace a person's history rows with what their History notes hold.
+
+    Notes whose names start with ``_`` (index, template) are not records.
+    Returns the History notes skipped because their front matter is missing or
+    unreadable, so a caller that must not miss a record can check them.
+    """
     ensure_record_tables(conn)
     conn.execute("SAVEPOINT record_tables_sync")
     try:
@@ -234,24 +241,31 @@ def sync_person_record_tables(conn: sqlite3.Connection, vault_root: Path, person
             conn.execute(
                 "ALTER TABLE history_records ADD COLUMN excluded_low_confidence_count INTEGER"
             )
-        _replace_person_rows(conn, vault_root, person_id)
+        unreadable = _replace_person_rows(conn, vault_root, person_id)
     except BaseException:
         conn.execute("ROLLBACK TO record_tables_sync")
         conn.execute("RELEASE record_tables_sync")
         raise
     conn.execute("RELEASE record_tables_sync")
+    return unreadable
 
 
-def _replace_person_rows(conn: sqlite3.Connection, vault_root: Path, person_id: str) -> None:
+def _replace_person_rows(conn: sqlite3.Connection, vault_root: Path, person_id: str) -> list[Path]:
     conn.execute(
         "DELETE FROM history_facts WHERE note_path IN "
         "(SELECT note_path FROM history_records WHERE person_id = ?)",
         (person_id,),
     )
     conn.execute("DELETE FROM history_records WHERE person_id = ?", (person_id,))
+    unreadable: list[Path] = []
     for path in sorted((vault_root / "Records" / person_id / "History").glob("*.md")):
+        if path.name.startswith("_"):
+            continue
         note = _read_note(path, vault_root)
-        parsed = _history_rows(note[0], person_id, note[1]) if note else None
+        if note is None:
+            unreadable.append(path)
+            continue
+        parsed = _history_rows(note[0], person_id, note[1])
         if parsed is None:
             continue
         record, facts = parsed
@@ -261,6 +275,7 @@ def _replace_person_rows(conn: sqlite3.Connection, vault_root: Path, person_id: 
         conn.executemany(
             "INSERT INTO history_facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", facts
         )
+    return unreadable
 
 
 def sync_household_record_tables(conn: sqlite3.Connection, vault_root: Path) -> None:

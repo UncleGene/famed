@@ -25,6 +25,7 @@ from famed.medication_sync import (
 )
 from famed.pending_review import refresh_pending_review_report_if_configured
 from famed.person_sync import validate_vault_notes
+from famed.record_tables import sync_person_record_tables
 from famed.setup import SCHEMA_SQL
 from famed.storage_contract import (
     AUDIT_USER_CORRECTION_REVOKED,
@@ -1202,7 +1203,10 @@ def test_corrected_medication_no_longer_blocks_reimport_after_revoke(tmp_path: P
 # ---------------------------------------------------------------------------
 
 
-def _write_history_review(vault_root: Path, name: str, source_path: str, facts: str) -> Path:
+def _write_history_review(
+    conn: sqlite3.Connection, vault_root: Path, name: str, source_path: str, facts: str
+) -> Path:
+    """Write an accepted History note and mirror it, as every History note write does."""
     note = vault_root / "Records" / "dummy_alice" / "History" / f"{name}.md"
     note.parent.mkdir(parents=True, exist_ok=True)
     note.write_text(
@@ -1211,6 +1215,7 @@ def _write_history_review(vault_root: Path, name: str, source_path: str, facts: 
         f"verification_status: accepted\naccepted_facts:\n{facts}---\n\n# History Review\n",
         encoding="utf-8",
     )
+    sync_person_record_tables(conn, vault_root, "dummy_alice")
     return note
 
 
@@ -1234,6 +1239,7 @@ def test_history_refutation_hides_label_and_date_across_sources_until_revoked(
     conn = _make_db()
     _write_person_note(tmp_path)
     visit = _write_history_review(
+        conn,
         tmp_path,
         "visit",
         "data/processed/a.xml",
@@ -1241,6 +1247,7 @@ def test_history_refutation_hides_label_and_date_across_sources_until_revoked(
         + _fact("Other synthetic condition", "2099-02-01"),
     )
     summary = _write_history_review(
+        conn,
         tmp_path,
         "summary",
         "data/processed/b.xml",
@@ -1316,7 +1323,7 @@ def test_history_refutation_hides_label_and_date_across_sources_until_revoked(
 def test_history_refutation_rejects_unknown_fact(tmp_path: Path) -> None:
     conn = _make_db()
     _write_history_review(
-        tmp_path, "visit", "data/processed/a.xml", _fact("Synthetic condition", "2099-02-01")
+        conn, tmp_path, "visit", "data/processed/a.xml", _fact("Synthetic condition", "2099-02-01")
     )
 
     with pytest.raises(CorrectFactError, match="no history fact"):
@@ -1335,7 +1342,7 @@ def test_reimported_history_respects_refutation(tmp_path: Path) -> None:
     conn = _make_db()
     _write_person_note(tmp_path)
     note = _write_history_review(
-        tmp_path, "visit", "data/processed/a.xml", _fact("Synthetic condition", "2099-02-01")
+        conn, tmp_path, "visit", "data/processed/a.xml", _fact("Synthetic condition", "2099-02-01")
     )
     apply_history_refutation(
         conn, tmp_path, "dummy_alice", "Synthetic condition", "2099-02-01", reason="unsupported"

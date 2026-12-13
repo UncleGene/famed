@@ -636,7 +636,7 @@ def apply_history_refutation(
     later reprocess or rebuild, until revoked. Retained sources are untouched.
     """
     key = history_refutation_key(description, recorded_date)
-    if not history_fact_exists(vault_root, person_id, key):
+    if not history_fact_exists(conn, person_id, key):
         raise CorrectFactError(
             f"no history fact {description!r} dated {recorded_date} for person {person_id!r}"
         )
