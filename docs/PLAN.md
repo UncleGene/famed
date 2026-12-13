@@ -70,7 +70,20 @@ Guardrails every importer and report must honor.
 In order. Each item still goes through scoping and user confirmation before
 implementation.
 
-1. **DB-authoritative records (ADR-045).** Decided: record facts move into
+1. **Replayable History decisions.** 36 standalone retained History sources
+   (scans, imaging reports, visit PDFs and XML) have facts the Clinical
+   Interpreter accepted but no source-bound retained decision, so History
+   replay and isolated rebuild fail closed on them and cannot reproduce their
+   facts; those facts now exist only in `famed.db`. Propose each source's facts
+   in decision-bundle mode (`fm-history-extract`, which reads no stored facts),
+   replay the bundle on a scratch copy, compare the result with the stored
+   records, resolve differences with the user, and keep the reviewed
+   `famed.history-extraction-decisions.v1` bundle with the other retained
+   decisions, documenting where it is kept. Done when a full History replay on
+   a scratch copy covers every retained History source with no fail-closed
+   source and leaves the stored records equal, or differs only where the user
+   accepted it.
+2. **DB-authoritative records (ADR-045).** Decided: record facts move into
    `famed.db`; the vault keeps reports and person pages. Slices, each reversible,
    audited and verified by replay comparison before any note is deleted.
    Lab, medication, vitals and History records and user-authored facts live
@@ -80,7 +93,7 @@ implementation.
    and authority documentation.
    - Before restoring other discrepancies flagged by the stricter retirement
      check, verify them against the retained sources and the note backup.
-2. **Storage reduction.** Retire processed files whose facts other retained
+3. **Storage reduction.** Retire processed files whose facts other retained
    files already cover; let a newer health-history export from the same network
    replace the older one; replace re-downloadable DNA sources with a textual
    reference to what to re-download from the vendor; sweep data the vault and DB
@@ -88,7 +101,7 @@ implementation.
    audited removal (ADR-006); likely amends ADR-017 and ADR-044.
    - **Further lossless DB compaction.** Remaining candidate: `genotype_calls`
      (about 94 MB: text rsIDs and allele pairs).
-3. **iPhone companion app.** Read access on the phone to the generated data and
+4. **iPhone companion app.** Read access on the phone to the generated data and
    reports. Needs a decision on transport and sync (local-first, no conflicting
    editable state) before design.
 
