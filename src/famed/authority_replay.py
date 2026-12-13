@@ -21,7 +21,7 @@ from famed.dependent_reports import (
     refresh_medication_dependent_reports,
 )
 from famed.history_sync import (
-    apply_history_refutations_to_notes,
+    apply_history_refutations,
     write_medical_history_summary_report,
 )
 from famed.medication_sync import (
@@ -32,7 +32,6 @@ from famed.medication_sync import (
     write_current_medications_report,
     write_medication_conflicts_report,
 )
-from famed.record_tables import sync_person_record_tables
 from famed.reprocess_sources import (
     ReprocessError,
     restore_person_vault_tree,
@@ -238,7 +237,7 @@ def replay_authority_overlays(
                 )
 
         for person_id in sorted(refutation_person_ids):
-            apply_history_refutations_to_notes(conn, target_vault, person_id)
+            apply_history_refutations(conn, person_id)
         for person_id in sorted(lab_person_ids):
             refresh_lab_dependent_reports(conn, target_vault, person_id)
         for person_id in sorted(medication_person_ids):
@@ -249,7 +248,6 @@ def replay_authority_overlays(
                 refresh_fhir_dependent_export(conn, target_vault, person_id)
         for person_id in sorted(history_person_ids | refutation_person_ids):
             write_medical_history_summary_report(conn, target_vault, person_id)
-            sync_person_record_tables(conn, target_vault, person_id)
     except Exception:
         conn.execute("ROLLBACK TO authority_overlay")
         conn.execute("RELEASE authority_overlay")

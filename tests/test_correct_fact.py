@@ -24,8 +24,7 @@ from famed.medication_sync import (
     write_medication_conflicts_report,
 )
 from famed.pending_review import refresh_pending_review_report_if_configured
-from famed.person_sync import validate_vault_notes
-from famed.record_tables import sync_person_record_tables
+from famed.record_tables import load_history_record, replace_history_record
 from famed.setup import SCHEMA_SQL
 from famed.storage_contract import (
     AUDIT_USER_CORRECTION_REVOKED,
@@ -1204,33 +1203,30 @@ def test_corrected_medication_no_longer_blocks_reimport_after_revoke(tmp_path: P
 
 
 def _write_history_review(
-    conn: sqlite3.Connection, vault_root: Path, name: str, source_path: str, facts: str
-) -> Path:
-    """Write an accepted History note and mirror it, as every History note write does."""
-    note = vault_root / "Records" / "dummy_alice" / "History" / f"{name}.md"
-    note.parent.mkdir(parents=True, exist_ok=True)
-    note.write_text(
-        "---\nperson_id: dummy_alice\nrecord_type: history\n"
-        f"source_path: {source_path}\nevent_date: '2099-03-01'\n"
-        f"verification_status: accepted\naccepted_facts:\n{facts}---\n\n# History Review\n",
-        encoding="utf-8",
+    conn: sqlite3.Connection, source_path: str, facts: list[dict[str, Any]]
+) -> str:
+    """Store an accepted History record and return its retained source path."""
+    replace_history_record(
+        conn,
+        {
+            "source_path": source_path,
+            "event_date": "2099-03-01",
+            "person_id": "dummy_alice",
+            "verification_status": "accepted",
+        },
+        accepted=facts,
     )
-    sync_person_record_tables(conn, vault_root, "dummy_alice")
-    return note
+    return source_path
 
 
-def _fact(description: str, recorded_date: str) -> str:
-    return (
-        f"- description: {description}\n  category: diagnosis\n  recorded_date: '{recorded_date}'\n"
-    )
+def _fact(description: str, recorded_date: str) -> list[dict[str, Any]]:
+    return [{"description": description, "category": "diagnosis", "recorded_date": recorded_date}]
 
 
-def _accepted_descriptions(note: Path) -> list[str]:
-    import yaml
-
-    text = note.read_text(encoding="utf-8")
-    fm = yaml.safe_load(text[3 : text.find("\n---", 3)])
-    return [fact["description"] for fact in fm["accepted_facts"]]
+def _facts(conn: sqlite3.Connection, source_path: str, status: str = "accepted") -> list[str]:
+    record = load_history_record(conn, source_path, "2099-03-01")
+    assert record is not None
+    return [fact["description"] for fact in record[f"{status}_facts"]]
 
 
 def test_history_refutation_hides_label_and_date_across_sources_until_revoked(
@@ -1240,16 +1236,12 @@ def test_history_refutation_hides_label_and_date_across_sources_until_revoked(
     _write_person_note(tmp_path)
     visit = _write_history_review(
         conn,
-        tmp_path,
-        "visit",
         "data/processed/a.xml",
         _fact("Synthetic condition, unspecified", "2099-02-01")
         + _fact("Other synthetic condition", "2099-02-01"),
     )
     summary = _write_history_review(
         conn,
-        tmp_path,
-        "summary",
         "data/processed/b.xml",
         _fact("synthetic   condition, UNSPECIFIED", "2099-02-01")
         + _fact("Synthetic condition, unspecified", "2099-09-09"),
@@ -1264,12 +1256,10 @@ def test_history_refutation_hides_label_and_date_across_sources_until_revoked(
         reason="no supporting evidence",
     )
 
-    assert result["changed_notes"] == 2
-    assert _accepted_descriptions(visit) == ["Other synthetic condition"]
-    assert _accepted_descriptions(summary) == ["Synthetic condition, unspecified"]
-    assert "## Refuted by User" in visit.read_text(encoding="utf-8")
-    touched = {"visit.md", "summary.md"}
-    assert [issue for issue in validate_vault_notes(tmp_path) if issue.path.name in touched] == []
+    assert result["changed_records"] == 2
+    assert _facts(conn, visit) == ["Other synthetic condition"]
+    assert _facts(conn, summary) == ["Synthetic condition, unspecified"]
+    assert _facts(conn, visit, "refuted") == ["Synthetic condition, unspecified"]
     assert conn.execute(
         "SELECT description, recorded_date FROM history_refutations"
     ).fetchall() == [("Synthetic condition, unspecified", "2099-02-01")]
@@ -1294,7 +1284,7 @@ def test_history_refutation_hides_label_and_date_across_sources_until_revoked(
         "2099-02-01",
         reason="again",
     )
-    assert repeat["changed_notes"] == 0
+    assert repeat["changed_records"] == 0
     assert conn.execute(
         "SELECT COUNT(*) FROM audit_events WHERE subject_type = 'history'"
     ).fetchone() == (1,)
@@ -1308,11 +1298,11 @@ def test_history_refutation_hides_label_and_date_across_sources_until_revoked(
         reason="new evidence",
     )
 
-    assert sorted(_accepted_descriptions(visit)) == [
+    assert sorted(_facts(conn, visit)) == [
         "Other synthetic condition",
         "Synthetic condition, unspecified",
     ]
-    assert "## Refuted by User" not in visit.read_text(encoding="utf-8")
+    assert _facts(conn, visit, "refuted") == []
     assert conn.execute("SELECT COUNT(*) FROM history_refutations").fetchone() == (0,)
     last_event = conn.execute(
         "SELECT event_type FROM audit_events WHERE subject_type = 'history' ORDER BY rowid DESC"
@@ -1322,9 +1312,7 @@ def test_history_refutation_hides_label_and_date_across_sources_until_revoked(
 
 def test_history_refutation_rejects_unknown_fact(tmp_path: Path) -> None:
     conn = _make_db()
-    _write_history_review(
-        conn, tmp_path, "visit", "data/processed/a.xml", _fact("Synthetic condition", "2099-02-01")
-    )
+    _write_history_review(conn, "data/processed/a.xml", _fact("Synthetic condition", "2099-02-01"))
 
     with pytest.raises(CorrectFactError, match="no history fact"):
         apply_history_refutation(
@@ -1341,8 +1329,8 @@ def test_reimported_history_respects_refutation(tmp_path: Path) -> None:
 
     conn = _make_db()
     _write_person_note(tmp_path)
-    note = _write_history_review(
-        conn, tmp_path, "visit", "data/processed/a.xml", _fact("Synthetic condition", "2099-02-01")
+    source = _write_history_review(
+        conn, "data/processed/a.xml", _fact("Synthetic condition", "2099-02-01")
     )
     apply_history_refutation(
         conn, tmp_path, "dummy_alice", "Synthetic condition", "2099-02-01", reason="unsupported"
@@ -1351,14 +1339,14 @@ def test_reimported_history_respects_refutation(tmp_path: Path) -> None:
     accept_history_candidates(
         conn=conn,
         vault_root=tmp_path,
-        note_path=note,
+        person_id="dummy_alice",
+        source_path=source,
+        event_date="2099-03-01",
         accepted_rows=[
             {"description": "Synthetic condition", "recorded_date": "2099-02-01"},
             {"description": "Synthetic finding", "category": "finding"},
         ],
-        person_id="dummy_alice",
-        source_path="data/processed/a.xml",
     )
 
-    assert _accepted_descriptions(note) == ["Synthetic finding"]
-    assert "Synthetic condition (2099-02-01)" in note.read_text(encoding="utf-8")
+    assert _facts(conn, source) == ["Synthetic finding"]
+    assert _facts(conn, source, "refuted") == ["Synthetic condition"]

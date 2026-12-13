@@ -42,7 +42,7 @@ Files dropped into data/inbox/ → fm-ingest-inbox
   Unresolved shared files are resolved by the user (CLI arguments or a TSV
   resolution table).
 - Health-summary archives fan out into labs, medications, vitals, immunizations,
-  and history review notes; the ZIP is the retained source (ADR-017).
+  and History review records; the ZIP is the retained source (ADR-017).
 - Medication contradictions are persisted and then raised for resolution
   (ADR-042).
 
@@ -58,14 +58,14 @@ Files dropped into data/inbox/ → fm-ingest-inbox
 
 ## Storage Model
 
-Authority: `user_correction / user_update > retained source > vault note > famed.db` (ADR-003).
+Authority: `user_correction / user_update > retained source > vault note > famed.db` (ADR-003); only Immunization notes remain as record notes, and every other record lives only in `famed.db` (ADR-045).
 
 | Surface | Location | Notes |
 |---|---|---|
 | Retained sources | `data/processed/<person_id>/<Category>/` | Untracked. Archive members referenced as `archive.zip#member.xml`. |
 | Vault | `famed-vault/` | Human-readable record (ADR-009, ADR-010). |
-| Index | `data/famed.db` | The only store of lab, medication and vitals records (`lab_results`, `medications`, `vitals`; ADR-038, ADR-045) and of user-authored facts; other source-derived tables are rebuildable from higher layers. |
-| History and vitals tables | `history_records`, `history_facts`, `vitals` in `famed.db` | History tables mirror each person's History notes (not `_`-prefixed index or template notes) before affected reports refresh and at the start of a household refresh (`record_tables.py`); History lookups, queues and reports use them, while History notes remain authoritative until ADR-045 moves their writes into the DB. Vitals live only in the DB, one row per source row keyed by `source_path` and position, written by `vital_sync.py`. The medical history summary and question context read these tables. |
+| Index | `data/famed.db` | The only store of lab, medication, vitals and History records (`lab_results`, `medications`, `vitals`, `history_records`, `history_facts`; ADR-038, ADR-045) and of user-authored facts; other source-derived tables are rebuildable from higher layers. |
+| History and vitals tables | `history_records`, `history_facts`, `vitals` in `famed.db` (`record_tables.py`) | One History record per retained `source_path` and `event_date` (`''` when undated) with its accepted and refuted facts, written by `history_sync.py`. A record awaiting review stores no document text: extraction re-reads the retained source and fails closed when it is unavailable. Vitals are one row per source row keyed by `source_path` and position, written by `vital_sync.py`. The medical history summary, pending review and question context read these tables. |
 | User-authored facts | `famed.db` only: `user_update`/`user_correction` rows in `lab_results` and `medications`, plus `user_history_updates`, `history_refutations` and `lab_source_remarks` (`user_facts.py`) | No note or retained copy (ADR-045). Each user write backs up the DB to `data/backups/` (five newest kept) and refreshes `data/exports/<person_id>-user-facts.md`; `scripts/setup.py` refreshes every export. |
 | Medication review placeholders | `Records/<person_id>/History/` | Setup relocates legacy placeholders from `Medications/` and regenerates the History index (ADR-045). |
 | Reference cache | `data/reference/`, `famed-reference.db` | RxNorm, LOINC, CPIC, ClinVar, GenCC, targeted gnomAD (ADR-011). |
@@ -81,7 +81,7 @@ the XML members.
 The additive application mode imports reviewed narrative lab rows without
 replacing existing records and refreshes the lab report cascade.
 
-Provenance: every vault note and source-derived DB row carries the
+Provenance: every record note and source-derived DB row carries the
 repo-relative retained `data/processed/...` path. A dated user update's rows
 carry `user_update:<person_id>/<date>/<category>` instead (ADR-005).
 
@@ -91,7 +91,7 @@ carry `user_update:<person_id>/<date>/<category>` instead (ADR-005).
 famed-vault/
   Persons/<person_id>.md
   Records/<person_id>/
-    History/        history review notes, review placeholders + index
+    History/        review placeholders + index
     Genes/          DNA source notes
     Immunizations/  canonical immunization notes + index
     Insights/

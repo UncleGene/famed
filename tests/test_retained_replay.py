@@ -1148,18 +1148,10 @@ def test_history_decisions_are_bound_to_canonical_source_and_checksum(tmp_path: 
         decision_file=decision_file,
         processed_root=processed_root,
     )
-    note = tmp_path / "visit-history-review.md"
-    note.write_text(
-        "---\n"
-        "person_id: dummy_person\n"
-        "record_type: history\n"
-        f"source_path: {canonical_source}\n"
-        "verification_status: needs_review\n"
-        "---\n",
-        encoding="utf-8",
+    assert interpreter.extract_facts(Path(canonical_source)) == _history_decision_payload(
+        "dummy_person"
     )
-
-    assert interpreter.extract_facts(note) == _history_decision_payload("dummy_person")
+    assert interpreter.extract_facts(Path("data/processed/dummy_person/History/other.pdf")) == {}
 
 
 def test_retained_semantic_decisions_allow_one_history_and_lab_extraction_per_source(

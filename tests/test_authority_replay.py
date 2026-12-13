@@ -4,10 +4,10 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-import yaml
 
 from famed.authority_replay import replay_authority_overlays
 from famed.medication_sync import upsert_medication
+from famed.record_tables import load_history_record, replace_history_record
 from famed.reprocess_sources import ReprocessError
 from famed.setup import initialize_database
 from famed.user_facts import add_history_refutation, user_update_source_key
@@ -232,7 +232,7 @@ def test_overlay_rolls_back_db_and_vault_together(
     assert not (target_vault / "Records" / PERSON / "Reports" / "partial.md").exists()
 
 
-def test_overlay_applies_history_refutations_to_rebuilt_notes(
+def test_overlay_applies_history_refutations_to_rebuilt_records(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _disable_reports(monkeypatch)
@@ -240,28 +240,29 @@ def test_overlay_applies_history_refutations_to_rebuilt_notes(
     target_db = _database(tmp_path / "target.db")
     target_vault = tmp_path / "target-vault"
     _write_person(target_vault)
-    rebuilt_note = target_vault / f"Records/{PERSON}/History/visit-history-review.md"
-    rebuilt_note.parent.mkdir(parents=True, exist_ok=True)
-    rebuilt_note.write_text(
-        f"---\nperson_id: {PERSON}\nrecord_type: history\nevent_date: '2099-02-01'\n"
-        "verification_status: accepted\naccepted_facts:\n"
-        "- description: Synthetic condition\n  category: diagnosis\n"
-        "- description: Synthetic finding\n  category: finding\n---\n\n# History Review\n",
-        encoding="utf-8",
-    )
+    source_path = f"data/processed/{PERSON}/History/visit.pdf"
 
     with sqlite3.connect(target_db) as conn:
+        replace_history_record(
+            conn,
+            {
+                "source_path": source_path,
+                "event_date": "2099-02-01",
+                "person_id": PERSON,
+                "verification_status": "accepted",
+            },
+            accepted=[
+                {"description": "Synthetic condition", "category": "diagnosis"},
+                {"description": "Synthetic finding", "category": "finding"},
+            ],
+        )
         replay_authority_overlays(source_db=source_db, target_vault=target_vault, conn=conn)
-        mirrored = conn.execute(
-            "SELECT fact_status, description FROM history_facts ORDER BY fact_status"
-        ).fetchall()
+        record = load_history_record(conn, source_path, "2099-02-01")
 
-    text = rebuilt_note.read_text(encoding="utf-8")
-    fm = yaml.safe_load(text[3 : text.find("\n---", 3)])
-    assert [fact["description"] for fact in fm["accepted_facts"]] == ["Synthetic finding"]
-    assert [fact["description"] for fact in fm["refuted_facts"]] == ["Synthetic condition"]
-    assert mirrored == [("accepted", "Synthetic finding"), ("refuted", "Synthetic condition")]
-    assert not (target_vault / f"Records/{PERSON}/History/history-corrections.md").exists()
+    assert record is not None
+    assert [fact["description"] for fact in record["accepted_facts"]] == ["Synthetic finding"]
+    assert [fact["description"] for fact in record["refuted_facts"]] == ["Synthetic condition"]
+    assert not (target_vault / f"Records/{PERSON}/History").exists()
 
 
 def test_overlay_refuses_a_source_that_still_cites_legacy_notes(tmp_path: Path) -> None:

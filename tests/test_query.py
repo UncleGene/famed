@@ -15,7 +15,7 @@ from famed.query import (
     format_query_context,
     list_person_ids,
 )
-from famed.record_tables import sync_person_record_tables
+from famed.record_tables import replace_history_record
 from famed.setup import initialize_database
 
 
@@ -62,18 +62,16 @@ def _db(tmp_path: Path) -> sqlite3.Connection:
     return conn
 
 
-def _history_note(vault: Path, name: str, status: str, description: str) -> None:
-    p = _make_person_dirs(vault, "dummy_alice", "History")
-    _write_note(
-        p / "History" / name,
+def _history_record(conn: sqlite3.Connection, name: str, status: str, description: str) -> None:
+    replace_history_record(
+        conn,
         {
-            "person_id": "dummy_alice",
-            "record_type": "history",
+            "source_path": f"data/processed/dummy_alice/History/{name}",
             "event_date": "2024-02-01",
-            "source_path": f"data/processed/dummy_alice/History/{name}.pdf",
+            "person_id": "dummy_alice",
             "verification_status": status,
-            "accepted_facts": [{"description": description, "category": "diagnosis"}],
         },
+        accepted=[{"description": description, "category": "diagnosis"}],
     )
 
 
@@ -110,10 +108,9 @@ class TestCollectPersonContext:
 
     def test_history_facts_split_by_review_status(self, tmp_path: Path) -> None:
         vault = tmp_path / "vault"
-        _history_note(vault, "2024-02-01-a.md", "accepted", "Synthetic condition")
-        _history_note(vault, "2024-02-02-b.md", "needs_review", "Unreviewed condition")
         conn = _db(tmp_path)
-        sync_person_record_tables(conn, vault, "dummy_alice")
+        _history_record(conn, "a.pdf", "accepted", "Synthetic condition")
+        _history_record(conn, "b.pdf", "needs_review", "Unreviewed condition")
 
         blocks = collect_person_context(conn, vault, "dummy_alice")
 
@@ -122,7 +119,7 @@ class TestCollectPersonContext:
             ("History/history_facts (needs review)", False),
         ]
         assert "Synthetic condition" in blocks[0].content
-        assert "data/processed/dummy_alice/History/2024-02-01-a.md.pdf" in blocks[0].content
+        assert "data/processed/dummy_alice/History/a.pdf" in blocks[0].content
 
     def test_person_without_records_has_no_blocks(self, tmp_path: Path) -> None:
         assert collect_person_context(_db(tmp_path), tmp_path / "vault", "dummy_alice") == []

@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
 from famed import import_labs
 from famed.import_labs import (
@@ -80,7 +79,7 @@ from famed.lab_sync import (
     write_flagged_for_discussion_report,
     write_lab_conflicts_report,
 )
-from famed.record_tables import sync_person_record_tables
+from famed.record_tables import replace_history_record
 from famed.setup import SCHEMA_SQL, initialize_database
 from famed.storage_contract import AUDIT_EVENTS_SCHEMA_SQL
 
@@ -5415,8 +5414,7 @@ def test_render_flagged_includes_coronary_calcium_section_when_present() -> None
         "dummy_alice",
         [],
         coronary_calcium_findings=[
-            "- 2022-03-10 — CAC score 51.9 Agatston."
-            " Source: [[Records/dummy_alice/History/example|example]]"
+            "- 2022-03-10 — CAC score 51.9 Agatston. Source: 2022-03-10-scan.pdf"
         ],
     )
     assert "## Coronary Calcium" in report
@@ -5448,10 +5446,20 @@ def test_render_flagged_tables_show_latest_date(tmp_path: Path) -> None:
     assert "10:20:58" not in out_of_range_section  # datetime trimmed to date
 
 
+def _store_history(conn: sqlite3.Connection, front_matter: dict[str, Any]) -> None:
+    replace_history_record(
+        conn,
+        {
+            "source_path": "data/processed/dummy_alice/History/2022-03-10-scan.pdf",
+            "event_date": "2022-03-10",
+            "source_file_name": "2022-03-10-scan.pdf",
+            **front_matter,
+        },
+        accepted=front_matter["accepted_facts"],
+    )
+
+
 def test_extract_coronary_calcium_appends_value_and_unit(tmp_path: Path) -> None:
-    vault = tmp_path / "vault"
-    history_dir = vault / "Records" / "dummy_alice" / "History"
-    history_dir.mkdir(parents=True)
     front_matter = {
         "person_id": "dummy_alice",
         "record_type": "history",
@@ -5472,20 +5480,14 @@ def test_extract_coronary_calcium_appends_value_and_unit(tmp_path: Path) -> None
             },
         ],
     }
-    yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
-    (history_dir / "2022-03-10-history-review.md").write_text(
-        f"---\n{yaml_block}\n---\n\n# History Review\n",
-        encoding="utf-8",
-    )
-
     conn = sqlite3.connect(":memory:")
-    sync_person_record_tables(conn, vault, "dummy_alice")
+    _store_history(conn, front_matter)
     findings = _extract_coronary_calcium_findings(conn, "dummy_alice")
     joined = "\n".join(findings)
     # Value-bearing fact renders the number and unit.
     assert "Observed Agatston coronary calcium score: 51.9 Agatston score." in joined
     # Null-value fact renders no measure, just the description.
-    assert "Coronary calcium scoring ordered. Source:" in joined
+    assert "Coronary calcium scoring ordered. Source: 2022-03-10-scan.pdf" in joined
 
 
 # ---------------------------------------------------------------------------
@@ -5755,9 +5757,7 @@ def test_write_flagged_idempotent(tmp_path: Path) -> None:
 def test_write_flagged_includes_coronary_calcium_findings_from_history(tmp_path: Path) -> None:
     conn = _trends_conn({"test_name": "Glucose", "value": 90.0, "observed_at": "2021-07-01"})
     vault = tmp_path / "vault"
-    history_dir = vault / "Records" / "dummy_alice" / "History"
     (vault / "Records" / "dummy_alice" / "Reports").mkdir(parents=True)
-    history_dir.mkdir(parents=True)
     front_matter = {
         "person_id": "dummy_alice",
         "record_type": "history",
@@ -5775,13 +5775,7 @@ def test_write_flagged_includes_coronary_calcium_findings_from_history(tmp_path:
             },
         ],
     }
-    yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
-    (history_dir / "2022-03-10-history-review.md").write_text(
-        f"---\n{yaml_block}\n---\n\n# History Review\n",
-        encoding="utf-8",
-    )
-
-    sync_person_record_tables(conn, vault, "dummy_alice")
+    _store_history(conn, front_matter)
     report_path, _ = write_flagged_for_discussion_report(conn, vault, "dummy_alice")
     assert report_path is not None
     report = report_path.read_text(encoding="utf-8")

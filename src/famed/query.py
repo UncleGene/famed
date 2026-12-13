@@ -110,7 +110,7 @@ def _record_blocks(conn: sqlite3.Connection, person_id: str) -> list[ContextBloc
                 fact.get("category"),
                 fact.get("recorded_date") or record["event_date"],
                 fact.get("confidence"),
-                record["source_path"] or record["note_path"],
+                record["source_path"],
             )
         )
     headers = ("Fact", "Category", "Date", "Confidence", "Source")

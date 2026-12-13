@@ -93,7 +93,6 @@ SEMANTIC_COLUMNS = {
     ),
     "history_records": (
         "person_id",
-        "record_type",
         "event_date",
         "title",
         "provider",
@@ -104,6 +103,7 @@ SEMANTIC_COLUMNS = {
         "excluded_low_confidence_count",
     ),
     "history_facts": (
+        "event_date",
         "fact_status",
         "description",
         "category",
@@ -168,8 +168,8 @@ PROVENANCE_COLUMNS = {
     ),
     "dna_imports": ("id", "source_path"),
     "genotypes": ("source_path",),
-    "history_records": ("note_path", "source_path"),
-    "history_facts": ("note_path", "ordinal"),
+    "history_records": ("source_path",),
+    "history_facts": ("source_path", "ordinal"),
     "vitals": ("source_path", "ordinal"),
 }
 VOLATILE_COLUMNS = frozenset(

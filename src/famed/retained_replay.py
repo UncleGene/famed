@@ -15,8 +15,6 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, Literal
 
-import yaml
-
 from famed.clinical_interpreter import (
     FactInterpreter,
     InterpreterContractError,
@@ -54,8 +52,6 @@ from famed.medication_sync import (
     write_current_medications_report,
     write_medication_conflicts_report,
 )
-from famed.person_sync import PersonSyncError, parse_front_matter
-from famed.record_tables import sync_person_record_tables
 from famed.reference_cache import load_loinc_index, load_rxnorm_index
 from famed.reprocess_sources import (
     ReprocessError,
@@ -146,22 +142,25 @@ class RetainedHistoryDecisionInterpreter:
     )
 
     def extract_facts(self, source_path: Path) -> Mapping[str, Any]:
-        """Return the History extraction expected by the History reprocessor."""
-        try:
-            text = source_path.read_text(encoding="utf-8")
-            front_matter = parse_front_matter(text)
-        except (OSError, PersonSyncError, yaml.YAMLError) as exc:
-            raise ReprocessError(
-                f"could not read History decision target front matter: {source_path}"
-            ) from exc
-        retained_source = str(front_matter.get("source_path") or "")
+        """Return the History extraction for a retained source reference.
+
+        ``source_path`` is the History record's canonical reference
+        (``data/processed/<person_id>/...``, ``#member`` for an archive member);
+        a decision for another person fails closed.
+        """
+        retained_source = source_path.as_posix()
         payload = self.payloads.get((retained_source, "history"))
         if payload is None:
             return {}
-        validated = validate_fact_extraction(payload)
-        if validated.person_id != str(front_matter.get("person_id") or ""):
+        try:
+            person_id = source_path.relative_to(PROCESSED_ROOT).parts[0]
+        except (ValueError, IndexError) as exc:
             raise ReprocessError(
-                f"History decision person does not match generated note: {retained_source}"
+                f"History decision source is outside {PROCESSED_ROOT}: {retained_source}"
+            ) from exc
+        if validate_fact_extraction(payload).person_id != person_id:
+            raise ReprocessError(
+                f"History decision person does not match retained source: {retained_source}"
             )
         return payload
 
@@ -1222,7 +1221,6 @@ def replay_retained_medical_sources(
                 refresh_fhir_dependent_export(conn, vault_root, person_id)
         for person_id in sorted(history_person_ids):
             write_medical_history_summary_report(conn, vault_root, person_id)
-            sync_person_record_tables(conn, vault_root, person_id)
     except Exception:
         conn.execute("ROLLBACK TO retained_replay_reports")
         conn.execute("RELEASE retained_replay_reports")

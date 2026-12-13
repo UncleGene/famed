@@ -6,7 +6,6 @@ import json
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 import pytest
 import yaml
@@ -22,16 +21,8 @@ from famed.health_advisory import (
 from famed.lab_sync import write_category_index_note
 from famed.persist_synthesized_insights import main as persist_insights_main
 from famed.person_sync import validate_note_front_matter
-from famed.record_tables import sync_household_record_tables
+from famed.record_tables import replace_history_record
 from famed.setup import SCHEMA_SQL
-
-
-def _advisory(vault_root: Path, person_id: str, **kwargs: Any) -> tuple[Path, int]:
-    """Generate the advisory after mirroring History notes, as every note write does."""
-    conn = kwargs.get("conn")
-    if conn is not None:
-        sync_household_record_tables(conn, vault_root)
-    return write_health_advisory(vault_root, person_id, **kwargs)
 
 
 def _user_conn() -> sqlite3.Connection:
@@ -716,7 +707,7 @@ def test_write_health_advisory_creates_report_with_valid_front_matter(tmp_path: 
     conn = _user_conn()
     _insert_genotype(conn, "dummy_alice", "rs123", "A", "T")
 
-    report_path, flag_count = _advisory(
+    report_path, flag_count = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -768,7 +759,7 @@ def test_write_health_advisory_discussion_prompts_skip_low_value_clinvar_noise(
     _insert_genotype(conn, "dummy_alice", "rs-good", "A", "T")
     _insert_genotype(conn, "dummy_alice", "rs-bad", "A", "G")
 
-    report_path, flag_count = _advisory(
+    report_path, flag_count = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -801,7 +792,7 @@ def test_write_health_advisory_explains_filtered_conflicting_candidate(tmp_path:
     conn = _user_conn()
     _insert_genotype(conn, "dummy_alice", "rs-conflict", "A", "G")
 
-    report_path, flag_count = _advisory(
+    report_path, flag_count = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -836,7 +827,7 @@ def test_write_health_advisory_accounts_for_eligible_matches_beyond_limit(
         )
         _insert_genotype(conn, "dummy_alice", rsid, "A", "T")
 
-    report_path, flag_count = _advisory(
+    report_path, flag_count = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -855,7 +846,7 @@ def test_write_health_advisory_includes_disclaimer(tmp_path: Path) -> None:
     _scaffold_reports(vault_root)
     conn = _user_conn()
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -886,7 +877,7 @@ def test_write_health_advisory_renders_flag_table_with_evidence_tier(tmp_path: P
     conn = _user_conn()
     _insert_genotype(conn, "dummy_alice", "rs456", "A", "G")
 
-    report_path, flag_count = _advisory(
+    report_path, flag_count = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -918,7 +909,7 @@ def test_write_health_advisory_renders_zygosity_and_clinvar_id(tmp_path: Path) -
     conn = _user_conn()
     _insert_genotype(conn, "dummy_alice", "rs456", "A", "G")  # heterozygous
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -957,7 +948,7 @@ def test_write_health_advisory_renders_exact_local_gnomad_frequency(
         raise AssertionError("report rendering must not query gnomAD")
 
     monkeypatch.setattr("urllib.request.urlopen", fail_network)
-    report_path, flag_count = _advisory(
+    report_path, flag_count = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1009,7 +1000,7 @@ def test_write_health_advisory_labels_non_interpretable_gnomad_frequency(
     conn = _user_conn()
     _insert_genotype(conn, "dummy_alice", "rs456", "A", "T")
 
-    report_path, flag_count = _advisory(
+    report_path, flag_count = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1096,7 +1087,7 @@ def test_write_health_advisory_renders_inheritance_refined_gencc_evidence(
     conn = _user_conn()
     _insert_genotype(conn, "dummy_alice", "rs456", allele1, allele2)
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1117,7 +1108,7 @@ def test_write_health_advisory_no_flags_message_when_no_genotype(tmp_path: Path)
     _insert_clinvar(ref_db, rsid="rs123", gene="BRCA1", alternate_allele="T")
     conn = _user_conn()  # no genotype rows
 
-    report_path, flag_count = _advisory(
+    report_path, flag_count = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1146,7 +1137,7 @@ def test_write_health_advisory_marks_missing_reference_as_not_evaluated(
     if empty_cache:
         open_annotation_db(ref_db).close()
 
-    report_path, flag_count = _advisory(
+    report_path, flag_count = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1167,7 +1158,7 @@ def test_write_health_advisory_renders_age_appropriate_uspstf_screening(tmp_path
     _scaffold_reports(vault_root, birth_year=1970)
     conn = _user_conn()
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1187,10 +1178,11 @@ def test_write_health_advisory_renders_age_appropriate_uspstf_screening(tmp_path
 
 
 def test_colorectal_screening_annotated_current_from_explicit_followup(tmp_path: Path) -> None:
+    conn = _user_conn()
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root, birth_year=1970)
-    _write_history_note(
-        vault_root,
+    _write_history_record(
+        conn,
         "dummy_alice",
         [
             {
@@ -1205,11 +1197,10 @@ def test_colorectal_screening_annotated_current_from_explicit_followup(tmp_path:
                 "recorded_date": "2023-03-20",
             },
         ],
-        filename="2023-03-20-colonoscopy-history-review.md",
+        filename="2023-03-20-colonoscopy-history.pdf",
     )
-    conn = _user_conn()
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1225,10 +1216,11 @@ def test_colorectal_screening_annotated_current_from_explicit_followup(tmp_path:
 def test_colorectal_screening_annotated_current_from_default_interval_with_polyp(
     tmp_path: Path,
 ) -> None:
+    conn = _user_conn()
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root, birth_year=1970)
-    _write_history_note(
-        vault_root,
+    _write_history_record(
+        conn,
         "dummy_alice",
         [
             {
@@ -1237,11 +1229,10 @@ def test_colorectal_screening_annotated_current_from_default_interval_with_polyp
                 "recorded_date": "2021-01-15",
             },
         ],
-        filename="2021-01-15-colonoscopy-history-review.md",
+        filename="2021-01-15-colonoscopy-history.pdf",
     )
-    conn = _user_conn()
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1258,10 +1249,11 @@ def test_colorectal_screening_annotated_current_from_default_interval_with_polyp
 def test_colorectal_screening_annotated_current_from_default_interval_without_polyp(
     tmp_path: Path,
 ) -> None:
+    conn = _user_conn()
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root, birth_year=1970)
-    _write_history_note(
-        vault_root,
+    _write_history_record(
+        conn,
         "dummy_alice",
         [
             {
@@ -1275,11 +1267,10 @@ def test_colorectal_screening_annotated_current_from_default_interval_without_po
                 "recorded_date": "2019-12-20",
             },
         ],
-        filename="2019-12-20-colonoscopy-history-review.md",
+        filename="2019-12-20-colonoscopy-history.pdf",
     )
-    conn = _user_conn()
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1296,10 +1287,11 @@ def test_colorectal_screening_annotated_current_from_default_interval_without_po
 def test_colorectal_screening_not_annotated_when_followup_interval_elapsed(
     tmp_path: Path,
 ) -> None:
+    conn = _user_conn()
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root, birth_year=1970)
-    _write_history_note(
-        vault_root,
+    _write_history_record(
+        conn,
         "dummy_alice",
         [
             {
@@ -1313,11 +1305,10 @@ def test_colorectal_screening_not_annotated_when_followup_interval_elapsed(
                 "recorded_date": "2017-01-10",
             },
         ],
-        filename="2017-01-10-colonoscopy-history-review.md",
+        filename="2017-01-10-colonoscopy-history.pdf",
     )
-    conn = _user_conn()
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1335,7 +1326,7 @@ def test_lipid_screening_annotated_current_from_recent_lab(tmp_path: Path) -> No
     conn = _user_conn()
     _insert_lab_result(conn, "dummy_alice", "Cholesterol", "2020-01-01")
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1354,7 +1345,7 @@ def test_diabetes_screening_not_annotated_when_lab_interval_elapsed(tmp_path: Pa
     conn = _user_conn()
     _insert_lab_result(conn, "dummy_alice", "Hemoglobin A1c", "2017-12-31")
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1372,7 +1363,7 @@ def test_hepatitis_c_screening_annotated_already_done(tmp_path: Path) -> None:
     conn = _user_conn()
     _insert_lab_result(conn, "dummy_alice", "Hepatitis C Ab", "2018-07-21")
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1424,7 +1415,7 @@ def test_write_health_advisory_renders_out_of_range_lab_observations(tmp_path: P
     )
     conn.commit()
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1459,7 +1450,7 @@ def test_write_health_advisory_omits_lab_section_when_no_flagged_labs(tmp_path: 
     )
     conn = _user_conn()  # empty DB — no lab rows
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1482,7 +1473,7 @@ def test_write_health_advisory_is_idempotent(tmp_path: Path) -> None:
     conn = _user_conn()
     ts = datetime(2023, 5, 21, 12, 0, 0, tzinfo=UTC)
 
-    path1, _ = _advisory(
+    path1, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1491,7 +1482,7 @@ def test_write_health_advisory_is_idempotent(tmp_path: Path) -> None:
     )
     content1 = path1.read_text(encoding="utf-8")
 
-    path2, _ = _advisory(
+    path2, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1508,7 +1499,7 @@ def test_write_health_advisory_registers_reports_index(tmp_path: Path) -> None:
     reports_dir = _scaffold_reports(vault_root)
     conn = _user_conn()
 
-    _advisory(
+    write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1525,7 +1516,7 @@ def test_write_health_advisory_still_generates_without_source_reports(tmp_path: 
     _write_person_note(vault_root)  # person note only, no reports directory
     conn = _user_conn()
 
-    report_path, flag_count = _advisory(
+    report_path, flag_count = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1613,38 +1604,36 @@ def _insert_family_link(
     )
 
 
-def _write_history_note(
-    vault_root: Path,
+def _write_history_record(
+    conn: sqlite3.Connection,
     person_id: str,
     accepted_facts: list[dict[str, str]],
     *,
-    filename: str = "2017-01-01-history-review.md",
+    filename: str = "2017-01-01-history.pdf",
 ) -> None:
-    history_dir = vault_root / "Records" / person_id / "History"
-    history_dir.mkdir(parents=True, exist_ok=True)
-    front_matter = {
-        "person_id": person_id,
-        "record_type": "history",
-        "verification_status": "accepted",
-        "accepted_facts": accepted_facts,
-    }
-    yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
-    (history_dir / filename).write_text(
-        f"---\n{yaml_block}\n---\n\n## History Review\n", encoding="utf-8"
+    replace_history_record(
+        conn,
+        {
+            "source_path": f"data/processed/{person_id}/History/{filename}",
+            "event_date": None,
+            "person_id": person_id,
+            "verification_status": "accepted",
+        },
+        accepted=accepted_facts,
     )
 
 
 def test_family_history_section_rendered_when_relative_has_conditions(tmp_path: Path) -> None:
+    conn = _user_conn()
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
-    _write_history_note(
-        vault_root, "dummy_bob", [{"description": "Type 2 diabetes", "category": "diagnosis"}]
+    _write_history_record(
+        conn, "dummy_bob", [{"description": "Type 2 diabetes", "category": "diagnosis"}]
     )
-    conn = _user_conn()
     _insert_family_link(conn, "dummy_alice", "dummy_bob", "parent")
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1663,7 +1652,7 @@ def test_family_history_section_omitted_when_no_family_links(tmp_path: Path) -> 
     _scaffold_reports(vault_root)
     conn = _user_conn()  # no family_links rows
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1685,7 +1674,7 @@ def test_family_history_section_omitted_when_relative_has_no_accepted_facts(tmp_
     conn = _user_conn()
     _insert_family_link(conn, "dummy_alice", "dummy_bob", "parent")
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1698,26 +1687,26 @@ def test_family_history_section_omitted_when_relative_has_no_accepted_facts(tmp_
 
 
 def test_family_history_section_includes_multiple_relatives(tmp_path: Path) -> None:
+    conn = _user_conn()
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
     _write_person_note(vault_root, "dummy_carol", birth_year=1972)
-    _write_history_note(
-        vault_root,
+    _write_history_record(
+        conn,
         "dummy_bob",
         [{"description": "Coronary artery disease", "category": "diagnosis"}],
     )
-    _write_history_note(
-        vault_root,
+    _write_history_record(
+        conn,
         "dummy_carol",
         [{"description": "Asthma", "category": "diagnosis"}],
-        filename="2015-06-01-history-review.md",
+        filename="2015-06-01-history.pdf",
     )
-    conn = _user_conn()
     _insert_family_link(conn, "dummy_alice", "dummy_bob", "parent")
     _insert_family_link(conn, "dummy_alice", "dummy_carol", "sibling")
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1736,16 +1725,16 @@ def test_family_history_section_includes_multiple_relatives(tmp_path: Path) -> N
 def test_write_health_advisory_records_family_history_sources_in_front_matter(
     tmp_path: Path,
 ) -> None:
+    conn = _user_conn()
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
-    _write_history_note(
-        vault_root, "dummy_bob", [{"description": "Type 2 diabetes", "category": "diagnosis"}]
+    _write_history_record(
+        conn, "dummy_bob", [{"description": "Type 2 diabetes", "category": "diagnosis"}]
     )
-    conn = _user_conn()
     _insert_family_link(conn, "dummy_alice", "dummy_bob", "parent")
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1757,7 +1746,7 @@ def test_write_health_advisory_records_family_history_sources_in_front_matter(
     content = report_path.read_text(encoding="utf-8")
     front_matter = yaml.safe_load(content.split("---\n", 2)[1])
     assert front_matter["family_history_sources"] == [
-        "Records/dummy_bob/History/2017-01-01-history-review.md"
+        "data/processed/dummy_bob/History/2017-01-01-history.pdf"
     ]
 
 
@@ -1768,7 +1757,7 @@ def test_write_health_advisory_family_history_sources_empty_without_family_links
     _scaffold_reports(vault_root)
     conn = _user_conn()  # no family_links rows
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1782,18 +1771,18 @@ def test_write_health_advisory_family_history_sources_empty_without_family_links
 
 
 def test_family_history_excludes_placeholder_non_issue(tmp_path: Path) -> None:
+    conn = _user_conn()
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
-    _write_history_note(
-        vault_root,
+    _write_history_record(
+        conn,
         "dummy_bob",
         [{"description": "No active problems documented", "category": "diagnosis"}],
     )
-    conn = _user_conn()
     _insert_family_link(conn, "dummy_alice", "dummy_bob", "parent")
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1807,18 +1796,18 @@ def test_family_history_excludes_placeholder_non_issue(tmp_path: Path) -> None:
 
 
 def test_family_history_excludes_non_chronic_non_heritable_issue(tmp_path: Path) -> None:
+    conn = _user_conn()
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
-    _write_history_note(
-        vault_root,
+    _write_history_record(
+        conn,
         "dummy_bob",
         [{"description": "Appendectomy", "category": "diagnosis"}],
     )
-    conn = _user_conn()
     _insert_family_link(conn, "dummy_alice", "dummy_bob", "parent")
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1834,19 +1823,19 @@ def test_family_history_excludes_non_chronic_non_heritable_issue(tmp_path: Path)
 def test_family_history_excludes_female_specific_issue_for_male_subject(
     tmp_path: Path,
 ) -> None:
+    conn = _user_conn()
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     _write_person_note(vault_root, "dummy_alice", sex="male")
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
-    _write_history_note(
-        vault_root,
+    _write_history_record(
+        conn,
         "dummy_bob",
         [{"description": "Abnormal uterine bleeding", "category": "diagnosis"}],
     )
-    conn = _user_conn()
     _insert_family_link(conn, "dummy_alice", "dummy_bob", "parent")
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1862,19 +1851,19 @@ def test_family_history_excludes_female_specific_issue_for_male_subject(
 def test_family_history_excludes_female_specific_issue_for_abbreviated_male_sex(
     tmp_path: Path,
 ) -> None:
+    conn = _user_conn()
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     _write_person_note(vault_root, "dummy_alice", sex="m")
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
-    _write_history_note(
-        vault_root,
+    _write_history_record(
+        conn,
         "dummy_bob",
         [{"description": "Intramural and submucous leiomyoma of uterus", "category": "diagnosis"}],
     )
-    conn = _user_conn()
     _insert_family_link(conn, "dummy_alice", "dummy_bob", "parent")
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1890,11 +1879,12 @@ def test_family_history_excludes_female_specific_issue_for_abbreviated_male_sex(
 def test_family_history_excludes_symptoms_encounters_and_injuries(
     tmp_path: Path,
 ) -> None:
+    conn = _user_conn()
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
-    _write_history_note(
-        vault_root,
+    _write_history_record(
+        conn,
         "dummy_bob",
         [
             {"description": "Pain in left wrist", "category": "diagnosis"},
@@ -1907,10 +1897,9 @@ def test_family_history_excludes_symptoms_encounters_and_injuries(
             {"description": "Injury of right clavicle, initial encounter", "category": "diagnosis"},
         ],
     )
-    conn = _user_conn()
     _insert_family_link(conn, "dummy_alice", "dummy_bob", "parent")
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1928,11 +1917,12 @@ def test_family_history_excludes_symptoms_encounters_and_injuries(
 def test_family_history_keeps_only_explicit_heritable_signal_from_mixed_history(
     tmp_path: Path,
 ) -> None:
+    conn = _user_conn()
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
-    _write_history_note(
-        vault_root,
+    _write_history_record(
+        conn,
         "dummy_bob",
         [
             {
@@ -1952,10 +1942,9 @@ def test_family_history_keeps_only_explicit_heritable_signal_from_mixed_history(
             {"description": "Mixed hyperlipidemia", "category": "diagnosis"},
         ],
     )
-    conn = _user_conn()
     _insert_family_link(conn, "dummy_alice", "dummy_bob", "parent")
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -1979,11 +1968,12 @@ def test_family_history_keeps_only_explicit_heritable_signal_from_mixed_history(
 def test_family_history_dedupes_semantically_equivalent_conditions(
     tmp_path: Path,
 ) -> None:
+    conn = _user_conn()
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
-    _write_history_note(
-        vault_root,
+    _write_history_record(
+        conn,
         "dummy_bob",
         [
             {"description": "Familial hypercholesterolemia", "category": "diagnosis"},
@@ -2008,10 +1998,9 @@ def test_family_history_dedupes_semantically_equivalent_conditions(
             },
         ],
     )
-    conn = _user_conn()
     _insert_family_link(conn, "dummy_alice", "dummy_bob", "parent")
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2036,11 +2025,12 @@ def test_family_history_dedupes_semantically_equivalent_conditions(
 def test_family_history_excludes_questionable_diagnosis_support_reviews(
     tmp_path: Path,
 ) -> None:
+    conn = _user_conn()
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
-    _write_history_note(
-        vault_root,
+    _write_history_record(
+        conn,
         "dummy_bob",
         [
             {"description": "Coronary artery disease", "category": "diagnosis"},
@@ -2068,10 +2058,9 @@ def test_family_history_excludes_questionable_diagnosis_support_reviews(
         ),
         encoding="utf-8",
     )
-    conn = _user_conn()
     _insert_family_link(conn, "dummy_alice", "dummy_bob", "parent")
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2089,12 +2078,13 @@ def test_family_history_excludes_questionable_diagnosis_support_reviews(
 def test_family_history_keeps_heritable_issue_when_other_facts_filtered(
     tmp_path: Path,
 ) -> None:
+    conn = _user_conn()
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     _write_person_note(vault_root, "dummy_alice", sex="male")
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
-    _write_history_note(
-        vault_root,
+    _write_history_record(
+        conn,
         "dummy_bob",
         [
             {"description": "No active problems documented", "category": "diagnosis"},
@@ -2102,10 +2092,9 @@ def test_family_history_keeps_heritable_issue_when_other_facts_filtered(
             {"description": "Abnormal uterine bleeding", "category": "diagnosis"},
         ],
     )
-    conn = _user_conn()
     _insert_family_link(conn, "dummy_alice", "dummy_bob", "parent")
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2121,18 +2110,18 @@ def test_family_history_keeps_heritable_issue_when_other_facts_filtered(
 
 
 def test_family_history_excludes_spouse_conditions(tmp_path: Path) -> None:
+    conn = _user_conn()
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     _write_person_note(vault_root, "dummy_bob", birth_year=1970)
-    _write_history_note(
-        vault_root,
+    _write_history_record(
+        conn,
         "dummy_bob",
         [{"description": "Spouse-only condition XYZ-test", "category": "diagnosis"}],
     )
-    conn = _user_conn()
     _insert_family_link(conn, "dummy_alice", "dummy_bob", "spouse")
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2146,18 +2135,18 @@ def test_family_history_excludes_spouse_conditions(tmp_path: Path) -> None:
 
 
 def test_family_history_excludes_child_conditions(tmp_path: Path) -> None:
+    conn = _user_conn()
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     _write_person_note(vault_root, "dummy_charlie", birth_year=2000)
-    _write_history_note(
-        vault_root,
+    _write_history_record(
+        conn,
         "dummy_charlie",
         [{"description": "Child-only condition XYZ-test", "category": "diagnosis"}],
     )
-    conn = _user_conn()
     _insert_family_link(conn, "dummy_alice", "dummy_charlie", "child")
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2224,7 +2213,7 @@ def test_persist_synthesized_insights_accepts_valid_candidate(tmp_path: Path) ->
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     conn = _user_conn()
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2254,7 +2243,7 @@ def test_persist_synthesized_insights_drops_invalid_without_failing_others(
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     conn = _user_conn()
-    _advisory(
+    write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2282,7 +2271,7 @@ def test_persist_synthesized_insights_rejects_malformed_candidate_without_failin
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     conn = _user_conn()
-    _advisory(
+    write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2304,7 +2293,7 @@ def test_persist_synthesized_insights_replaces_rather_than_duplicates(tmp_path: 
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     conn = _user_conn()
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2329,7 +2318,7 @@ def test_persist_synthesized_insights_updates_front_matter(tmp_path: Path) -> No
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     conn = _user_conn()
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2363,7 +2352,7 @@ def test_persist_synthesized_insights_empty_candidates_renders_placeholder(
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     conn = _user_conn()
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2385,7 +2374,7 @@ def test_write_health_advisory_carries_over_synthesis_as_stale(
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     conn = _user_conn()
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2396,7 +2385,7 @@ def test_write_health_advisory_carries_over_synthesis_as_stale(
         vault_root, "dummy_alice", [_valid_candidate()], generated_at="2023-06-24T00:00:00Z"
     )
 
-    _advisory(
+    write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2421,7 +2410,7 @@ def test_write_health_advisory_no_prior_synthesis_renders_normally(
     _scaffold_reports(vault_root)
     conn = _user_conn()
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2441,7 +2430,7 @@ def test_write_health_advisory_idempotent_when_already_stale(
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     conn = _user_conn()
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2452,7 +2441,7 @@ def test_write_health_advisory_idempotent_when_already_stale(
         vault_root, "dummy_alice", [_valid_candidate()], generated_at="2023-06-24T00:00:00Z"
     )
 
-    _advisory(
+    write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2460,7 +2449,7 @@ def test_write_health_advisory_idempotent_when_already_stale(
         generated_at=datetime(2023, 6, 25, tzinfo=UTC),
     )
     content_after_first_unattended = report_path.read_text(encoding="utf-8")
-    _advisory(
+    write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2484,7 +2473,7 @@ def test_write_health_advisory_carries_over_empty_insights_placeholder(
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     conn = _user_conn()
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2493,7 +2482,7 @@ def test_write_health_advisory_carries_over_empty_insights_placeholder(
     )
     persist_synthesized_insights(vault_root, "dummy_alice", [], generated_at="2023-06-24T00:00:00Z")
 
-    _advisory(
+    write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2516,7 +2505,7 @@ def test_persist_synthesized_insights_helper_reports_acceptance(
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     conn = _user_conn()
-    _advisory(
+    write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2560,7 +2549,7 @@ def test_doctor_prompts_include_out_of_range_labs_without_genetic_flags(tmp_path
         conn, "dummy_alice", "Analyte X", "2023-05-01", value=9.0, ref_low=1.0, ref_high=5.0
     )
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2586,7 +2575,7 @@ def test_screening_skipped_for_condition_already_in_digest(tmp_path: Path) -> No
     )
     conn = _user_conn()
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2606,7 +2595,7 @@ def test_synthesis_older_than_30_days_gets_dated_warning_banner(tmp_path: Path) 
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     conn = _user_conn()
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2618,7 +2607,7 @@ def test_synthesis_older_than_30_days_gets_dated_warning_banner(tmp_path: Path) 
     )
 
     for regenerated in (datetime(2023, 8, 1, tzinfo=UTC), datetime(2023, 8, 2, tzinfo=UTC)):
-        _advisory(
+        write_health_advisory(
             vault_root,
             "dummy_alice",
             conn=conn,
@@ -2638,7 +2627,7 @@ def test_carried_over_synthesis_citations_follow_replaced_reports(tmp_path: Path
     vault_root = tmp_path / "vault"
     _scaffold_reports(vault_root)
     conn = _user_conn()
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2658,7 +2647,7 @@ def test_carried_over_synthesis_citations_follow_replaced_reports(tmp_path: Path
     )
     report_path.write_text(text, encoding="utf-8")
 
-    _advisory(
+    write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,
@@ -2684,7 +2673,7 @@ def test_osteoporosis_screening_skipped_when_osteoporosis_in_digest(tmp_path: Pa
     )
     conn = _user_conn()
 
-    report_path, _ = _advisory(
+    report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
         conn=conn,

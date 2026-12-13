@@ -1,8 +1,8 @@
-"""One-time removal of the Labs, Medications and Vitals record notes (ADR-045).
+"""One-time removal of the Labs, Medications, Vitals and History record notes (ADR-045).
 
 Lab and medication facts live in famed.db; their vault notes were side output.
-Vitals notes were authoritative and famed.db mirrored them. This migration
-checks every note before anything is deleted:
+Vitals and History notes were authoritative and famed.db mirrored them. This
+migration checks every note before anything is deleted:
 
 - A hand-written line under a lab note's ``## Notes`` moves into
   ``lab_source_remarks`` as a panel remark for that note's person and source.
@@ -13,11 +13,18 @@ checks every note before anything is deleted:
 - A vitals note wins over its stored rows: rows famed.db lacks or holds
   differently are written from the note, and each replaced stored row is
   recorded in the audit log.
+- A History note likewise wins over its stored record, keyed by retained
+  source and event date. Body text the note writers did not generate (such as
+  a legacy ``## History`` table) is recorded in the audit log. A History note
+  without a source, filed under another person's folder, or sharing its key
+  with another note stops the migration.
 - Legacy medication review placeholders are moved into History unchanged.
 
 One audit event per note. After the transaction commits, the folders are
-copied under the backup directory and deleted, and the person pages and lab
-and medication reports are regenerated. Re-running it finds nothing to do.
+copied under the backup directory, the Labs, Medications and Vitals folders
+and the History record notes are deleted (History keeps its index and review
+placeholders), and the person pages and record reports are regenerated.
+Re-running it finds nothing to do.
 """
 
 from __future__ import annotations
@@ -29,7 +36,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from famed.dependent_reports import refresh_lab_dependent_reports
+from famed.dependent_reports import (
+    refresh_history_dependent_reports,
+    refresh_lab_dependent_reports,
+)
+from famed.history_sync import write_medical_history_summary_report
 from famed.lab_sync import write_category_index_note
 from famed.medication_sync import write_current_medications_report
 from famed.person_sync import (
@@ -39,12 +50,32 @@ from famed.person_sync import (
     load_person_from_note,
     write_person_note_idempotent,
 )
-from famed.record_tables import VITAL_COLUMNS, ensure_record_tables, replace_source_vitals
+from famed.record_tables import (
+    VITAL_COLUMNS,
+    ensure_record_tables,
+    history_record_rows,
+    replace_history_record,
+    replace_source_vitals,
+    stored_history_record_rows,
+)
 from famed.storage_contract import AUDIT_RECORD_NOTE_RETIRED, STATE_PROCESSED, log_audit_event
 from famed.user_fact_migration import _split, _table_rows
 from famed.user_facts import add_lab_source_remark
 
 RETIRED_FOLDERS = ("Labs", "Medications", "Vitals")
+HISTORY_TEMPLATE = Path("Records/_person_id/History/_template.md")
+# History note body sections the note writers generated from front matter or the source.
+_GENERATED_HISTORY_SECTIONS = frozenset(
+    {
+        "Source Patient",
+        "Narrative Sections",
+        "Extracted Text",
+        "Candidate Facts",
+        "Review",
+        "Accepted Structured Facts",
+        "Refuted by User",
+    }
+)
 # Vitals note table headers, in famed.db column order after the note metadata.
 _VITAL_NOTE_HEADERS = (
     "vital_name",
@@ -76,8 +107,10 @@ class RecordNoteRetirementSummary:
     moved_remarks: int = 0
     moved_vital_rows: int = 0
     moved_placeholders: int = 0
+    moved_history_records: int = 0
     removed_files: list[Path] = field(default_factory=list)
     person_ids: set[str] = field(default_factory=set)
+    history_person_ids: set[str] = field(default_factory=set)
     backup: Path | None = None
 
 
@@ -207,12 +240,83 @@ def _check_vitals_note(
     return len(expected), replaced
 
 
+def _history_note_extra_lines(body: str) -> list[str]:
+    """Lines under ``##`` sections the History note writers did not generate."""
+    lines: list[str] = []
+    keep = False
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            keep = stripped[3:].strip() not in _GENERATED_HISTORY_SECTIONS
+            continue
+        if keep and stripped and not set(stripped) <= {"|", "-", ":", " "}:
+            lines.append(" ".join(stripped.split()))
+    return lines
+
+
+def _check_history_note(
+    conn: sqlite3.Connection,
+    relative: str,
+    front_matter: dict[str, Any],
+    seen: dict[tuple[str, str], str],
+) -> tuple[int, list[str], list[str]]:
+    """Write a History note's record into famed.db where it differs from the stored one.
+
+    Returns (facts written, stored rows replaced, unusable fact entries).
+    """
+    person_id = str(front_matter.get("person_id") or "")
+    if person_id != Path(relative).parts[1]:
+        raise RecordNoteRetirementError(
+            f"{relative}: History note person_id {person_id!r} does not match its folder"
+        )
+    source_path = str(front_matter.get("source_path") or front_matter.get("source_document") or "")
+    if not source_path:
+        raise RecordNoteRetirementError(f"{relative}: History note without source_path")
+    event_date = front_matter.get("event_date")
+    key = (source_path, "" if event_date is None else str(event_date))
+    if key in seen:
+        raise RecordNoteRetirementError(
+            f"{relative}: same source and date as {seen[key]}: {source_path} {key[1]!r}"
+        )
+    seen[key] = relative
+    record = {
+        "source_path": source_path,
+        "event_date": event_date,
+        "person_id": person_id,
+        "title": front_matter.get("title"),
+        "provider": front_matter.get("provider"),
+        "summary": front_matter.get("summary"),
+        "source_file_name": front_matter.get("source_file_name")
+        or front_matter.get("source_document"),
+        "verification_status": front_matter.get("verification_status"),
+        "extraction_mode": front_matter.get("extraction_mode"),
+        "excluded_low_confidence_count": front_matter.get("excluded_low_confidence_count"),
+    }
+    facts: dict[str, list[dict[str, Any]]] = {}
+    unusable: list[str] = []
+    for status in ("accepted", "refuted"):
+        entries = front_matter.get(f"{status}_facts") or []
+        facts[status] = [entry for entry in entries if isinstance(entry, dict)]
+        unusable.extend(
+            f"{status} fact {entry!r}" for entry in entries if not isinstance(entry, dict)
+        )
+    expected = history_record_rows(record, facts["accepted"], facts["refuted"])
+    stored = stored_history_record_rows(conn, source_path, event_date)
+    if stored == expected:
+        return 0, [], unusable
+    replaced = [] if stored[0] is None else [repr(stored[0])]
+    replaced.extend(repr(row) for row in stored[1] if row not in expected[1])
+    replace_history_record(conn, record, accepted=facts["accepted"], refuted=facts["refuted"])
+    return len(expected[1]), replaced, unusable
+
+
 def _check_note(
     conn: sqlite3.Connection,
     summary: RecordNoteRetirementSummary,
     relative: str,
     front_matter: dict[str, Any],
     body: str,
+    history_keys: dict[tuple[str, str], str],
 ) -> None:
     """Account for one note's rows in famed.db and record one audit event for it."""
     person_id = str(front_matter.get("person_id") or "")
@@ -222,6 +326,7 @@ def _check_note(
     moved = moved_vitals = 0
     descriptions: list[str] = []
     replaced: list[str] = []
+    message_extra = ""
     if record_type == "lab_panel":
         moved = sum(add_lab_source_remark(conn, person_id, source_path, line) for line in lines)
         rows = _table_rows(body, "Results")
@@ -239,6 +344,16 @@ def _check_note(
     elif record_type == "vitals":
         rows = _table_rows(body, "Candidate Vital Signs")
         moved_vitals, replaced = _check_vitals_note(conn, relative, person_id, front_matter, rows)
+    elif record_type == "history":
+        moved_history, replaced, unusable = _check_history_note(
+            conn, relative, front_matter, history_keys
+        )
+        rows = front_matter.get("accepted_facts") or []
+        descriptions = [*unusable, *_history_note_extra_lines(body)]
+        if moved_history:
+            summary.moved_history_records += 1
+            message_extra = f"; {moved_history} fact row(s) written to famed.db from this note"
+        summary.history_person_ids.add(person_id)
     else:
         raise RecordNoteRetirementError(f"{relative}: unexpected record_type {record_type!r}")
 
@@ -247,6 +362,7 @@ def _check_note(
         message += f"; {moved} Notes line(s) moved to lab source remarks"
     if moved_vitals:
         message += f"; {moved_vitals} row(s) written to famed.db from this note"
+    message += message_extra
     if replaced:
         message += f"; {len(replaced)} stored row(s) replaced: " + " | ".join(replaced)
     if descriptions:
@@ -264,7 +380,7 @@ def _check_note(
     summary.unmatched_rows += len(descriptions)
     summary.moved_remarks += moved
     summary.moved_vital_rows += moved_vitals
-    if record_type != "vitals":
+    if record_type not in {"vitals", "history"}:
         summary.person_ids.add(person_id)
 
 
@@ -286,41 +402,50 @@ def _medication_placeholder_destination(path: Path, vault_root: Path) -> Path:
 def retire_record_notes(
     conn: sqlite3.Connection, vault_root: Path, backup_dir: Path
 ) -> RecordNoteRetirementSummary:
-    """Delete the Labs, Medications and Vitals folders once every note is accounted for.
+    """Delete the record notes once every note is accounted for in famed.db.
 
-    All notes are checked before the transaction commits. Original folders
-    are removed only once their backup and any History placeholders exist.
+    Removes the Labs, Medications and Vitals folders and the History record
+    notes. All notes are checked before the transaction commits. Files are
+    removed only once their backup and any History placeholders exist.
     """
     summary = RecordNoteRetirementSummary()
+    records_root = vault_root / "Records"
     folders = sorted(
         folder
         for name in RETIRED_FOLDERS
-        for folder in (vault_root / "Records").glob(f"*/{name}")
+        for folder in records_root.glob(f"*/{name}")
         if folder.is_dir()
     )
-    if not folders:
+    history_notes = sorted(
+        path
+        for path in records_root.glob("*/History/*.md")
+        if not path.name.startswith("_") and not path.parts[-3].startswith("_")
+    )
+    template = vault_root / HISTORY_TEMPLATE
+    if not folders and not history_notes and not template.is_file():
         return summary
 
     placeholders: dict[Path, Path] = {}
+    retired_history: list[Path] = []
+    history_keys: dict[tuple[str, str], str] = {}
     ensure_record_tables(conn)
     conn.execute("SAVEPOINT record_note_retirement")
     try:
-        for folder in folders:
-            for path in sorted(folder.glob("*.md")):
-                if path.name.startswith("_"):
-                    continue
-                relative = path.relative_to(vault_root).as_posix()
-                parsed = _split(path.read_text(encoding="utf-8"))
-                if parsed is None:
-                    raise RecordNoteRetirementError(f"{relative}: no front matter")
-                front_matter, body = parsed
-                if (
-                    folder.name == "Medications"
-                    and front_matter.get("record_type") == "category_placeholder"
-                ):
+        for path in [*(p for f in folders for p in sorted(f.glob("*.md"))), *history_notes]:
+            if path.name.startswith("_"):
+                continue
+            relative = path.relative_to(vault_root).as_posix()
+            parsed = _split(path.read_text(encoding="utf-8"))
+            if parsed is None:
+                raise RecordNoteRetirementError(f"{relative}: no front matter")
+            front_matter, body = parsed
+            if front_matter.get("record_type") == "category_placeholder":
+                if path.parent.name == "Medications":
                     placeholders[path] = _medication_placeholder_destination(path, vault_root)
-                    continue
-                _check_note(conn, summary, relative, front_matter, body)
+                continue  # a History placeholder stays where it is
+            _check_note(conn, summary, relative, front_matter, body, history_keys)
+            if path.parent.name == "History":
+                retired_history.append(path)
     except BaseException:
         conn.execute("ROLLBACK TO record_note_retirement")
         conn.execute("RELEASE record_note_retirement")
@@ -332,20 +457,17 @@ def retire_record_notes(
     summary.backup = backup_dir / f"retired-record-notes-{stamp}"
     for folder in folders:
         shutil.copytree(folder, summary.backup / folder.relative_to(vault_root))
+    retired_files = [*retired_history, *([template] if template.is_file() else [])]
+    for path in retired_files:
+        destination = summary.backup / path.relative_to(vault_root)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, destination)
     for source, destination in placeholders.items():
         destination.parent.mkdir(parents=True, exist_ok=True)
         try:
             destination.hardlink_to(source)
         except FileExistsError:
             _medication_placeholder_destination(source, vault_root)
-    for history_dir in sorted({destination.parent for destination in placeholders.values()}):
-        person_id = history_dir.parent.name
-        write_category_index_note(
-            history_dir,
-            person_id,
-            "History",
-            display_name=load_person_display_name(vault_root, person_id),
-        )
     summary.moved_placeholders = len(placeholders)
     for folder in folders:
         for path in sorted(folder.rglob("*"), reverse=True):
@@ -355,12 +477,30 @@ def retire_record_notes(
                 path.unlink()
                 summary.removed_files.append(path)
         folder.rmdir()
-    _refresh_navigation_and_reports(conn, vault_root, summary.person_ids)
+    for path in retired_files:
+        path.unlink()
+        summary.removed_files.append(path)
+    history_dirs = {destination.parent for destination in placeholders.values()}
+    history_dirs.update(path.parent for path in retired_history)
+    for history_dir in sorted(history_dirs):
+        person_id = history_dir.parent.name
+        write_category_index_note(
+            history_dir,
+            person_id,
+            "History",
+            display_name=load_person_display_name(vault_root, person_id),
+        )
+    _refresh_navigation_and_reports(
+        conn, vault_root, summary.person_ids, summary.history_person_ids
+    )
     return summary
 
 
 def _refresh_navigation_and_reports(
-    conn: sqlite3.Connection, vault_root: Path, person_ids: set[str]
+    conn: sqlite3.Connection,
+    vault_root: Path,
+    person_ids: set[str],
+    history_person_ids: set[str],
 ) -> None:
     for person_note in sorted((vault_root / "Persons").glob("*.md")):
         if person_note.name.startswith("_"):
@@ -370,7 +510,10 @@ def _refresh_navigation_and_reports(
         except PersonSyncError:
             continue  # vault validation reports an invalid person note
         write_person_note_idempotent(person_note, person)
-    for person_id in sorted(person_ids):
+    for person_id in sorted(person_ids | history_person_ids):
         refresh_lab_dependent_reports(conn, vault_root, person_id)
         write_current_medications_report(vault_root, person_id, conn)
+    for person_id in sorted(history_person_ids):
+        write_medical_history_summary_report(conn, vault_root, person_id)
+        refresh_history_dependent_reports(conn, vault_root, person_id)
     conn.commit()

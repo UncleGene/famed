@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Free-form history candidate note persistence helpers."""
+"""History record persistence, retained-source replay, and the medical history report."""
 
 from __future__ import annotations
 
@@ -40,7 +40,6 @@ from famed.findings_ledger import FINDINGS_LEDGER_PATH
 from famed.import_labs import (
     display_source_file_name,
     retain_processed_source,
-    slugify_filename,
     source_stem_without_redundant_date_prefix,
 )
 from famed.lab_sync import (
@@ -61,11 +60,13 @@ from famed.person_sync import (
     load_person_from_note,
 )
 from famed.record_tables import (
+    delete_history_record,
     ensure_record_tables,
     load_history_facts,
+    load_history_record,
     load_history_records,
+    replace_history_record,
     replace_source_vitals,
-    sync_person_record_tables,
 )
 from famed.reprocess_sources import (
     ReprocessResult,
@@ -479,382 +480,11 @@ def retain_history_source_for_import(
     return checksum, str(processed_source.relative_to(root))
 
 
-def render_history_review_note(
-    rows: list[dict[str, Any]],
-    *,
-    source_file_name: str,
-    source_path: str,
-    document_date: str | None,
-) -> str:
-    if not rows:
-        raise HistorySyncError("at least one history item is required to render a note")
-    person_ids = {row["person_id"] for row in rows}
-    if len(person_ids) != 1:
-        raise HistorySyncError("all history items in one note must belong to one person_id")
-
-    front_matter: dict[str, Any] = {
-        "person_id": rows[0]["person_id"],
-        "record_type": "history",
-        "source_file_name": source_file_name,
-        "source_path": source_path,
-        "event_date": document_date,
-        "title": rows[0]["description"],
-        "provider": None,
-        "icd10_codes": [row["icd_10_code"] for row in rows if row.get("icd_10_code")],
-        "summary": rows[0]["description"],
-        "verification_status": "needs_review",
-    }
-    yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
-
-    table_rows = [
-        "| description | category | icd10 | recorded_date | confidence | evidence |",
-        "| --- | --- | --- | --- | --- | --- |",
-    ]
-    for row in rows:
-        table_rows.append(
-            "| "
-            + " | ".join(
-                [
-                    _markdown_table_cell(row.get("description")),
-                    _markdown_table_cell(row.get("category")),
-                    _markdown_table_cell(row.get("icd_10_code")),
-                    _markdown_table_cell(row.get("recorded_date")),
-                    _markdown_table_cell(row.get("confidence")),
-                    _markdown_table_cell(row.get("evidence_snippet")),
-                ]
-            )
-            + " |"
-        )
-
-    return (
-        f"---\n{yaml_block}\n---\n\n"
-        "# History Review\n\n"
-        "[[_index|← History]]\n\n"
-        "## Candidate Facts\n\n"
-        f"{chr(10).join(table_rows)}\n\n"
-        "## Review\n\n"
-        "- Verification status: needs_review\n"
-        f"- Source file: {source_file_name}\n"
-        "- Confirm, edit, or reject candidate facts before treating them as authoritative.\n"
-    )
-
-
-def render_history_document_review_note(
-    document: HistoryReviewDocument,
-    *,
-    person_id: str,
-    source_file_name: str,
-    source_path: str,
-    document_kind: str,
-) -> str:
-    front_matter: dict[str, Any] = {
-        "person_id": person_id,
-        "record_type": "history",
-        "source_file_name": source_file_name,
-        "source_path": source_path,
-        "event_date": document.document_date,
-        "title": document.title,
-        "provider": None,
-        "summary": document.title,
-        "verification_status": "needs_review",
-    }
-    yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
-    patient_name = " ".join(
-        [*document.patient_given_names, document.patient_family_name or ""]
-    ).strip()
-    patient_details = [
-        f"- Patient name in source: {patient_name or 'unknown'}",
-        f"- Birth year in source: {document.patient_birth_year or 'unknown'}",
-    ]
-    narrative_sections = ["## Narrative Sections"]
-    for section in document.sections:
-        narrative_sections.extend(
-            [
-                "",
-                f"### {section.title}",
-                "",
-                section.text,
-            ]
-        )
-    return (
-        f"---\n{yaml_block}\n---\n\n"
-        "# History Review\n\n"
-        "[[_index|← History]]\n\n"
-        "## Source Patient\n\n"
-        f"{chr(10).join(patient_details)}\n\n"
-        f"{chr(10).join(narrative_sections)}\n\n"
-        "## Review\n\n"
-        "- Verification status: needs_review\n"
-        f"- Source file: {source_file_name}\n"
-        "- Run `fm-history-extract` to extract structured facts from this document.\n"
-    )
-
-
 def _markdown_table_cell(value: Any) -> str:
     return "" if value is None else str(value).replace("|", "\\|").replace("\n", " ")
 
 
-_CATEGORY_DISPLAY = {
-    "diagnosis": "Diagnoses",
-    "vital_sign": "Vital Signs",
-    "medication": "Medications",
-    "allergy": "Allergies",
-    "immunization": "Immunizations",
-    "procedure": "Procedures",
-    "lab": "Lab Results",
-    "imaging_finding": "Imaging Findings",
-    "screening": "Health Screenings",
-    "social_history": "Social History",
-    "follow_up": "Follow-up",
-    "other": "Other",
-}
-_CATEGORY_ORDER = [
-    "diagnosis",
-    "imaging_finding",
-    "allergy",
-    "immunization",
-    "vital_sign",
-    "medication",
-    "procedure",
-    "lab",
-    "screening",
-    "social_history",
-    "follow_up",
-    "other",
-]
-
-
-def _render_facts_grouped(
-    facts: list[dict[str, Any]],
-    excluded_low_confidence: int = 0,
-    note_date: str | None = None,
-) -> str:
-    """Render accepted facts grouped by category with adaptive column layout.
-
-    - Date column omitted per group when all facts share the same recorded_date
-      (date shown as an italic header line instead, omitted when it equals note_date).
-    - Medium-confidence facts prefixed with ⚠ inline on the description.
-    - Single-description groups (no ICD, uniform date) rendered as bullet lists.
-    - Vital signs always rendered as a table; Date column dropped when uniform.
-    - Trailing callout added when excluded_low_confidence > 0.
-    """
-    from collections import defaultdict as _defaultdict
-
-    groups: dict[str, list[dict[str, Any]]] = _defaultdict(list)
-    for f in facts:
-        groups[f.get("category") or "other"].append(f)
-
-    ordered = _CATEGORY_ORDER + [c for c in groups if c not in _CATEGORY_ORDER]
-    lines: list[str] = []
-
-    def _desc(f: dict[str, Any]) -> str:
-        d = _markdown_table_cell(f.get("description"))
-        return f"⚠ {d}" if f.get("confidence") == "medium" else d
-
-    def _desc_valued(f: dict[str, Any]) -> str:
-        # Non-vital facts have no dedicated Value/Unit columns, so append the
-        # measurement to the description when present (e.g. an Agatston score) —
-        # otherwise the rendered note shows only a label and no finding.
-        base = _desc(f)
-        value = f.get("value")
-        if value in (None, ""):
-            return base
-        unit = f.get("unit")
-        unit_text = f" {unit}" if unit not in (None, "") else ""
-        return f"{base}: {value}{unit_text}"
-
-    for cat in ordered:
-        if cat not in groups:
-            continue
-        gfacts = groups[cat]
-        label = _CATEGORY_DISPLAY.get(cat, cat.replace("_", " ").title())
-        lines.append(f"**{label}**\n")
-
-        dates = {f.get("recorded_date") for f in gfacts}
-        all_same_date = len(dates) == 1
-        uniform_date = next(iter(dates)) if all_same_date else None
-        if all_same_date and uniform_date and uniform_date != note_date:
-            lines.append(f"*{uniform_date}*\n")
-
-        if cat == "vital_sign":
-            if all_same_date:
-                lines.append("| Measurement | Value | Unit |")
-                lines.append("| --- | --- | --- |")
-                for f in gfacts:
-                    cells = [
-                        _desc(f),
-                        _markdown_table_cell(f.get("value")),
-                        _markdown_table_cell(f.get("unit")),
-                    ]
-                    lines.append("| " + " | ".join(cells) + " |")
-            else:
-                lines.append("| Measurement | Value | Unit | Date |")
-                lines.append("| --- | --- | --- | --- |")
-                for f in gfacts:
-                    cells = [
-                        _desc(f),
-                        _markdown_table_cell(f.get("value")),
-                        _markdown_table_cell(f.get("unit")),
-                        _markdown_table_cell(f.get("recorded_date")),
-                    ]
-                    lines.append("| " + " | ".join(cells) + " |")
-        else:
-            has_icd = any(f.get("icd_10_code") for f in gfacts)
-            if has_icd:
-                if all_same_date:
-                    lines.append("| Description | ICD-10 |")
-                    lines.append("| --- | --- |")
-                    for f in gfacts:
-                        cells = [
-                            _desc_valued(f),
-                            _markdown_table_cell(f.get("icd_10_code")),
-                        ]
-                        lines.append("| " + " | ".join(cells) + " |")
-                else:
-                    lines.append("| Description | ICD-10 | Date |")
-                    lines.append("| --- | --- | --- |")
-                    for f in gfacts:
-                        cells = [
-                            _desc_valued(f),
-                            _markdown_table_cell(f.get("icd_10_code")),
-                            _markdown_table_cell(f.get("recorded_date")),
-                        ]
-                        lines.append("| " + " | ".join(cells) + " |")
-            else:
-                if all_same_date:
-                    for f in gfacts:
-                        lines.append(f"- {_desc_valued(f)}")
-                else:
-                    lines.append("| Description | Date |")
-                    lines.append("| --- | --- |")
-                    for f in gfacts:
-                        cells = [
-                            _desc_valued(f),
-                            _markdown_table_cell(f.get("recorded_date")),
-                        ]
-                        lines.append("| " + " | ".join(cells) + " |")
-        lines.append("")
-
-    if excluded_low_confidence > 0:
-        lines.append(
-            f"> _{excluded_low_confidence} low-confidence finding(s) not included. "
-            "Re-running with a more capable AI model may extract additional facts._\n"
-        )
-
-    return "\n".join(lines)
-
-
-def history_note_path(
-    person_history_dir: Path,
-    document_date: str | None,
-    source_file: Path,
-) -> Path:
-    date_prefix = document_date or "undated"
-    slug = slugify_filename(
-        source_stem_without_redundant_date_prefix(source_file.stem, document_date)
-    )
-    return person_history_dir / f"{date_prefix}-{slug}-history-review.md"
-
-
-def _history_note_path_avoiding_collision(
-    note_path: Path,
-    *,
-    processed_source_path: str,
-    qualifier: str | None,
-    legacy_source_paths: set[str] | None = None,
-) -> Path:
-    if not note_path.exists():
-        return note_path
-    try:
-        _, _, fm = _read_history_review_front_matter(note_path)
-    except (OSError, HistorySyncError):
-        fm = {}
-    existing_source_path = str(fm.get("source_path") or "")
-    if existing_source_path == processed_source_path:
-        return note_path
-    if legacy_source_paths and existing_source_path in legacy_source_paths:
-        return note_path
-
-    suffix = "-history-review.md"
-    stem = note_path.name.removesuffix(suffix)
-    candidates = [qualifier] if qualifier else []
-    candidates.extend(str(index) for index in range(2, 100))
-    for candidate in candidates:
-        if not candidate:
-            continue
-        deduplicated = note_path.with_name(f"{stem}-{slugify_filename(candidate)}{suffix}")
-        if not deduplicated.exists():
-            return deduplicated
-    raise HistorySyncError(f"could not choose unique history note path for {note_path}")
-
-
-def _source_stem_without_date_prefix(source_stem: str) -> str:
-    return source_stem_without_redundant_date_prefix(source_stem, None)
-
-
-def persist_history_review_note(
-    *,
-    conn: sqlite3.Connection,
-    vault_root: Path,
-    person_id: str,
-    source_file: Path,
-    processed_source_path: str,
-    checksum: str,
-    source_type: str,
-    rows: list[dict[str, Any]],
-    document_date: str | None,
-) -> Path:
-    ensure_person_record_scaffold(vault_root, person_id)
-    person_history_dir = vault_root / "Records" / person_id / "History"
-    person_history_dir.mkdir(parents=True, exist_ok=True)
-
-    note_path = _history_note_path_avoiding_collision(
-        history_note_path(person_history_dir, document_date, source_file),
-        processed_source_path=processed_source_path,
-        qualifier=source_file.suffix.lstrip("."),
-    )
-    note_path.write_text(
-        render_history_review_note(
-            rows,
-            source_file_name=display_source_file_name(source_file, document_date),
-            source_path=processed_source_path,
-            document_date=document_date,
-        ),
-        encoding="utf-8",
-    )
-    display_name = load_person_display_name(vault_root, person_id)
-    write_category_index_note(
-        person_history_dir,
-        person_id,
-        "History",
-        display_name=display_name,
-    )
-
-    note_source_path = str(note_path.relative_to(vault_root))
-    log_ingestion_event(
-        conn,
-        source_type=source_type,
-        source_path=processed_source_path,
-        source_checksum=checksum,
-        status=STATE_PROCESSED,
-        message=f"history review note: {note_source_path}",
-    )
-    log_audit_event(
-        conn,
-        event_type=AUDIT_HISTORY_IMPORT_NEEDS_REVIEW,
-        subject_type="history",
-        subject_id=person_id,
-        source_path=processed_source_path,
-        status=STATE_PROCESSED,
-        message=f"history review note: {note_source_path}",
-    )
-    sync_history_mirror(conn, vault_root, person_id)
-    write_medical_history_summary_report(conn, vault_root, person_id)
-    _refresh_history_pending_review(conn, vault_root, person_id)
-    return note_path
-
-
-def persist_history_document_review_note(
+def persist_history_document_review(
     *,
     conn: sqlite3.Connection,
     vault_root: Path,
@@ -868,40 +498,34 @@ def persist_history_document_review_note(
     retained_source: bool = False,
     source_file_name: str | None = None,
     legacy_source_paths: set[str] | None = None,
-) -> Path:
+) -> None:
+    """Store a retained document as a History record awaiting fact extraction.
+
+    Replaces any record for the same source and date, and a record a legacy
+    source path held for that date. The document text is not stored: the
+    extractor reads it from the retained source (ADR-045).
+    """
     ensure_person_record_scaffold(vault_root, person_id)
-    person_history_dir = vault_root / "Records" / person_id / "History"
-    person_history_dir.mkdir(parents=True, exist_ok=True)
-
-    note_path = _history_note_path_avoiding_collision(
-        history_note_path(person_history_dir, document.document_date, source_file),
-        processed_source_path=processed_source_path,
-        qualifier=source_file.suffix.lstrip("."),
-        legacy_source_paths=legacy_source_paths or set(),
-    )
-    note_path.write_text(
-        render_history_document_review_note(
-            document,
-            person_id=person_id,
-            source_file_name=source_file_name
+    for legacy_source_path in sorted(legacy_source_paths or ()):
+        delete_history_record(conn, legacy_source_path, document.document_date)
+    replace_history_record(
+        conn,
+        {
+            "source_path": processed_source_path,
+            "event_date": document.document_date,
+            "person_id": person_id,
+            "title": document.title,
+            "summary": document.title,
+            "source_file_name": source_file_name
             or display_source_file_name(source_file, document.document_date),
-            source_path=processed_source_path,
-            document_kind=document_kind,
-        ),
-        encoding="utf-8",
-    )
-    display_name = load_person_display_name(vault_root, person_id)
-    write_category_index_note(
-        person_history_dir,
-        person_id,
-        "History",
-        display_name=display_name,
+            "verification_status": "needs_review",
+        },
     )
 
-    note_source_path = str(note_path.relative_to(vault_root))
     message_prefix = (
-        "reprocessed note" if retained_source else f"{document_kind} history review note"
+        "reprocessed history record" if retained_source else f"{document_kind} history record"
     )
+    message = f"{message_prefix} needs review: {document.document_date or 'undated'}"
     audit_event = (
         AUDIT_HISTORY_SOURCE_REPROCESSED if retained_source else AUDIT_HISTORY_IMPORT_NEEDS_REVIEW
     )
@@ -911,7 +535,7 @@ def persist_history_document_review_note(
         source_path=processed_source_path,
         source_checksum=checksum,
         status=STATE_PROCESSED,
-        message=f"{message_prefix}: {note_source_path}",
+        message=message,
     )
     log_audit_event(
         conn,
@@ -920,12 +544,10 @@ def persist_history_document_review_note(
         subject_id=person_id,
         source_path=processed_source_path,
         status=STATE_PROCESSED,
-        message=f"{message_prefix}: {note_source_path}",
+        message=message,
     )
-    sync_history_mirror(conn, vault_root, person_id)
     write_medical_history_summary_report(conn, vault_root, person_id)
     _refresh_history_pending_review(conn, vault_root, person_id)
-    return note_path
 
 
 def remove_linked_category_placeholder_note(
@@ -947,30 +569,25 @@ def remove_linked_category_placeholder_note(
             candidate.unlink(missing_ok=True)
 
 
-def _history_record_summaries(
-    conn: sqlite3.Connection, vault_root: Path, person_id: str
-) -> list[dict[str, Any]]:
-    records = load_history_records(conn, person_id)
-    if any(record["excluded_low_confidence_count"] is None for record in records):
-        sync_history_mirror(conn, vault_root, person_id)
-        records = load_history_records(conn, person_id)
-
-    facts_by_note: dict[str, list[dict[str, Any]]] = {}
+def _history_record_summaries(conn: sqlite3.Connection, person_id: str) -> list[dict[str, Any]]:
+    facts_by_record: dict[tuple[str, Any], list[dict[str, Any]]] = {}
     for record, fact in load_history_facts(conn, person_id):
-        facts_by_note.setdefault(record["note_path"], []).append(fact)
+        key = (record["source_path"], record["event_date"])
+        facts_by_record.setdefault(key, []).append(fact)
 
     return [
         {
             "record_type": "history",
-            "event_date": record["event_date"] or None,
+            "event_date": record["event_date"],
             "title": record["title"] or "",
-            "source_path": record["source_path"] or "",
-            "note_stem": Path(record["note_path"]).stem,
+            "source_path": record["source_path"],
             "verification_status": record["verification_status"] or "accepted",
-            "accepted_facts": facts_by_note.get(record["note_path"], []),
+            "accepted_facts": facts_by_record.get(
+                (record["source_path"], record["event_date"]), []
+            ),
             "excluded_low_confidence_count": record["excluded_low_confidence_count"],
         }
-        for record in records
+        for record in load_history_records(conn, person_id)
     ]
 
 
@@ -1003,15 +620,6 @@ def _user_history_update_summaries(
         }
         for update_date, facts in by_date.items()
     ]
-
-
-def _extract_markdown_heading_section(markdown: str, heading: str) -> str | None:
-    pattern = rf"\n### {re.escape(heading)}\n(.*?)(?=\n### |\n## |\Z)"
-    match = re.search(pattern, markdown, flags=re.DOTALL)
-    if not match:
-        return None
-    section = match.group(1).strip()
-    return section or None
 
 
 def _iter_markdown_table_rows(section: str) -> Iterator[list[str]]:
@@ -1152,81 +760,6 @@ def _extract_undated_visit_diagnoses(
     return (facts, requires_semantic_interpretation)
 
 
-def _resolve_note_source_path(
-    note_path: Path,
-    source_path: str,
-    *,
-    processed_root: Path | None,
-) -> tuple[Path, str | None] | None:
-    archive_path, member_name = split_archive_source_path(source_path)
-    if processed_root is not None:
-        source = Path(archive_path)
-        relative = None
-        for prefix in (PROCESSED_ROOT, Path(processed_root.name)):
-            try:
-                relative = source.relative_to(prefix)
-                break
-            except ValueError:
-                continue
-        if relative is None:
-            raise HistorySyncError(
-                f"retained history provenance is outside {PROCESSED_ROOT}: {archive_path}"
-            )
-        resolved_root = processed_root.resolve()
-        candidate = (resolved_root / relative).resolve()
-        if candidate != resolved_root and resolved_root not in candidate.parents:
-            raise HistorySyncError(
-                f"retained history provenance escapes configured processed root: {archive_path}"
-            )
-        if candidate.exists():
-            return candidate, member_name
-        return None
-
-    for parent in note_path.parents:
-        candidate = (parent / archive_path).resolve()
-        if candidate.exists():
-            return (candidate, member_name)
-    return None
-
-
-def _read_ccda_root_for_history_note(
-    note_path: Path,
-    source_path: str,
-    *,
-    processed_root: Path | None,
-) -> ET.Element | None:
-    archive_path, member_name = split_archive_source_path(source_path)
-    expects_ccda = member_name is not None or Path(archive_path).suffix.lower() == ".xml"
-    if not expects_ccda:
-        return None
-    resolved = _resolve_note_source_path(
-        note_path,
-        source_path,
-        processed_root=processed_root,
-    )
-    if resolved is None:
-        if processed_root is not None:
-            raise HistorySyncError(
-                f"retained C-CDA source is unavailable under configured processed root: "
-                f"{source_path}"
-            )
-        return None
-    source_file, member_name = resolved
-    try:
-        if member_name is None:
-            if source_file.suffix.lower() != ".xml":
-                return None
-            return ET.parse(source_file).getroot()
-        with zipfile.ZipFile(source_file) as archive:
-            return ET.fromstring(archive.read(member_name))
-    except (OSError, KeyError, ET.ParseError, zipfile.BadZipFile) as exc:
-        if processed_root is not None:
-            raise HistorySyncError(
-                f"retained C-CDA source could not be parsed: {source_path}"
-            ) from exc
-        return None
-
-
 def _extract_ccda_visit_diagnoses_from_root(
     root: ET.Element,
     *,
@@ -1271,15 +804,106 @@ def _extract_ccda_visit_diagnoses_from_root(
     return facts
 
 
-def _extract_structured_history_facts_from_note(
-    note_path: Path,
+def read_history_review_document(source_file: Path) -> HistoryReviewDocument:
+    """Parse a C-CDA, text PDF or scanned-image History source into a review document."""
+    suffix = source_file.suffix.lower()
+    if suffix == ".xml":
+        return parse_ccda_review_document(source_file)
+    if suffix == ".pdf":
+        from famed.import_labs import extract_pdf_text
+
+        return parse_text_history_review_document(source_file, extract_pdf_text(source_file))
+    if suffix in {".tif", ".tiff"}:
+        from famed.ocr import is_ocr_available, ocr_image_file
+
+        if not is_ocr_available():
+            raise HistorySyncError(
+                "OCR support is not available. Install with: "
+                "brew install tesseract && pip install pytesseract"
+            )
+        text = ocr_image_file(source_file)
+        if not text.strip():
+            raise HistorySyncError(f"OCR produced no text from {source_file.name}")
+        return parse_text_history_review_document(source_file, text)
+    raise HistorySyncError(f"unsupported history review source extension: {source_file.suffix}")
+
+
+def _retained_history_file(
+    vault_root: Path, archive_path: str, processed_root: Path | None
+) -> Path | None:
+    """Resolve a retained source reference, confined to ``processed_root`` when given."""
+    if processed_root is None:
+        candidate = vault_root.parent / archive_path
+        return candidate if candidate.exists() else None
+    source = Path(archive_path)
+    relative = None
+    for prefix in (PROCESSED_ROOT, Path(processed_root.name)):
+        try:
+            relative = source.relative_to(prefix)
+            break
+        except ValueError:
+            continue
+    if relative is None:
+        raise HistorySyncError(
+            f"retained history provenance is outside {PROCESSED_ROOT}: {archive_path}"
+        )
+    resolved_root = processed_root.resolve()
+    candidate = (resolved_root / relative).resolve()
+    if candidate != resolved_root and resolved_root not in candidate.parents:
+        raise HistorySyncError(
+            f"retained history provenance escapes configured processed root: {archive_path}"
+        )
+    return candidate if candidate.exists() else None
+
+
+def load_retained_history_document(
+    vault_root: Path, source_path: str, *, processed_root: Path | None = None
+) -> tuple[Path, HistoryReviewDocument, ET.Element | None]:
+    """Read a History record's document from its retained source (ADR-045).
+
+    Returns the retained file (the ZIP for an archive member), the review
+    document, and the C-CDA root when the source is C-CDA. A missing or
+    unreadable source raises: History text is never kept outside the source.
+    """
+    archive_path, member_name = split_archive_source_path(source_path)
+    source_file = _retained_history_file(vault_root, archive_path, processed_root)
+    if source_file is None:
+        raise HistorySyncError(f"retained history source is unavailable: {source_path}")
+    try:
+        if member_name is not None:
+            with zipfile.ZipFile(source_file) as archive:
+                root = ET.fromstring(archive.read(member_name))
+            return source_file, _build_ccda_review_document(root, Path(member_name)), root
+        if source_file.suffix.lower() == ".xml":
+            root = _parse_ccda_root(source_file)
+            return source_file, _build_ccda_review_document(root, source_file), root
+    except (OSError, KeyError, ET.ParseError, zipfile.BadZipFile) as exc:
+        raise HistorySyncError(f"retained history source could not be read: {source_path}") from exc
+    return source_file, read_history_review_document(source_file), None
+
+
+def extract_structured_history_facts(
+    document: HistoryReviewDocument,
     *,
-    processed_root: Path | None = None,
+    event_date: str | None,
+    ccda_root: ET.Element | None = None,
+) -> list[dict[str, Any]]:
+    """Deterministic facts from a review document's recognised C-CDA sections."""
+    facts, _ = _extract_structured_history_facts(
+        document, event_date=event_date, ccda_root=ccda_root
+    )
+    return facts
+
+
+def _extract_structured_history_facts(
+    document: HistoryReviewDocument,
+    *,
+    event_date: str | None,
+    ccda_root: ET.Element | None,
 ) -> tuple[list[dict[str, Any]], bool]:
-    text, end, fm = _read_history_review_front_matter(note_path)
-    body = text[end + 4 :]
-    event_date = str(fm.get("event_date") or "") or None
-    source_path = str(fm.get("source_path") or "")
+    sections: dict[str, str] = {}
+    for section in document.sections:
+        sections.setdefault(section.title, section.text.strip())
     facts: list[dict[str, Any]] = []
     requires_semantic_interpretation = False
 
@@ -1289,7 +913,7 @@ def _extract_structured_history_facts_from_note(
         ("Active Problems", "No active problems documented", "diagnosis"),
     )
     for heading, description, category in simple_sections:
-        section = _extract_markdown_heading_section(body, heading)
+        section = sections.get(heading)
         if not section:
             continue
         if "no known" in section.casefold() or "not on file" in section.casefold():
@@ -1302,7 +926,7 @@ def _extract_structured_history_facts_from_note(
                 }
             )
 
-    vitals_section = _extract_markdown_heading_section(body, "Last Filed Vital Signs")
+    vitals_section = sections.get("Last Filed Vital Signs")
     if vitals_section:
         vital_patterns = (
             (r"Pulse[: ]+(\d+(?:\.\d+)?)", "Pulse", "/min"),
@@ -1336,13 +960,8 @@ def _extract_structured_history_facts_from_note(
                     }
                 )
 
-    diagnoses_section = _extract_markdown_heading_section(body, "Visit Diagnoses")
+    diagnoses_section = sections.get("Visit Diagnoses")
     if diagnoses_section:
-        ccda_root = _read_ccda_root_for_history_note(
-            note_path,
-            source_path,
-            processed_root=processed_root,
-        )
         ccda_visit_diagnoses = []
         if ccda_root is not None:
             ccda_visit_diagnoses = _extract_ccda_visit_diagnoses_from_root(
@@ -1384,7 +1003,7 @@ def _extract_structured_history_facts_from_note(
                     requires_semantic_interpretation or undated_requires_semantic_interpretation
                 )
 
-    active_problems_section = _extract_markdown_heading_section(body, "Active Problems")
+    active_problems_section = sections.get("Active Problems")
     if active_problems_section and "no known" not in active_problems_section.casefold():
         facts.extend(
             _extract_dated_history_problem_list(
@@ -1409,28 +1028,15 @@ def _extract_structured_history_facts_from_note(
     return (unique_facts, requires_semantic_interpretation)
 
 
-def extract_structured_history_facts_from_note(
-    note_path: Path,
-    *,
-    processed_root: Path | None = None,
-) -> list[dict[str, Any]]:
-    facts, _ = _extract_structured_history_facts_from_note(
-        note_path,
-        processed_root=processed_root,
-    )
-    return facts
-
-
 def _history_auto_accept_rows(
-    note_path: Path,
+    record: Mapping[str, Any],
+    document: HistoryReviewDocument,
+    ccda_root: ET.Element | None,
     *,
     fact_interpreter: FactInterpreter | None,
-    expected_person_id: str,
-    processed_root: Path | None,
 ) -> tuple[list[dict[str, Any]], int, bool]:
-    extracted_rows, _ = _extract_structured_history_facts_from_note(
-        note_path,
-        processed_root=processed_root,
+    extracted_rows, _ = _extract_structured_history_facts(
+        document, event_date=record["event_date"], ccda_root=ccda_root
     )
     accepted_rows = [
         row
@@ -1442,10 +1048,10 @@ def _history_auto_accept_rows(
     if fact_interpreter is None:
         return (accepted_rows, excluded_low_confidence, False)
 
-    ai_rows = _extract_history_facts_from_note_via_interpreter(
-        note_path,
+    ai_rows = _extract_history_facts_via_interpreter(
+        str(record["source_path"]),
         fact_interpreter=fact_interpreter,
-        expected_person_id=expected_person_id,
+        expected_person_id=str(record["person_id"]),
     )
     if not ai_rows:
         return (accepted_rows, excluded_low_confidence, False)
@@ -1456,14 +1062,14 @@ def _history_auto_accept_rows(
     )
 
 
-def _extract_history_facts_from_note_via_interpreter(
-    note_path: Path,
+def _extract_history_facts_via_interpreter(
+    source_path: str,
     *,
     fact_interpreter: FactInterpreter,
     expected_person_id: str,
 ) -> list[dict[str, Any]] | None:
     try:
-        extraction = validate_fact_extraction(fact_interpreter.extract_facts(note_path))
+        extraction = validate_fact_extraction(fact_interpreter.extract_facts(Path(source_path)))
     except InterpreterContractError:
         return None
     if extraction.category != "history" or extraction.person_id != expected_person_id:
@@ -1471,7 +1077,7 @@ def _extract_history_facts_from_note_via_interpreter(
     if extraction.below_threshold():
         return None
     try:
-        rows = canonicalize_candidate_history_facts(extraction, str(note_path))
+        rows = canonicalize_candidate_history_facts(extraction, source_path)
     except HistorySyncError:
         return None
 
@@ -1583,57 +1189,6 @@ def _partition_refuted_facts(
     return accepted, refuted
 
 
-def _write_history_review_facts(
-    note_path: Path,
-    text: str,
-    end: int,
-    fm: dict[str, Any],
-    accepted: list[dict[str, Any]],
-    refuted: list[dict[str, Any]],
-) -> None:
-    fm["accepted_facts"] = accepted
-    if refuted:
-        fm["refuted_facts"] = refuted
-    else:
-        fm.pop("refuted_facts", None)
-    yaml_block = yaml.safe_dump(fm, sort_keys=False, allow_unicode=False).strip()
-    body_after_fm = _strip_semantic_review_sections(text[end + 4 :])
-    facts_section = "## Accepted Structured Facts\n\n" + _render_facts_grouped(
-        accepted,
-        excluded_low_confidence=int(fm.get("excluded_low_confidence_count") or 0),
-        note_date=str(fm["event_date"]) if fm.get("event_date") else None,
-    )
-    if refuted:
-        facts_section += (
-            "\n\n## Refuted by User\n\n"
-            "Kept out of accepted facts and reports by a user refutation "
-            "(`fm-correct-fact`).\n\n"
-            + "\n".join(
-                f"- {fact.get('description')} ({fact.get('recorded_date') or ''})"
-                for fact in refuted
-            )
-            + "\n"
-        )
-    note_path.write_text(
-        f"---\n{yaml_block}\n---\n{body_after_fm}\n{facts_section}",
-        encoding="utf-8",
-    )
-
-
-def _accepted_history_review_notes(
-    vault_root: Path, person_id: str
-) -> Iterator[tuple[Path, str, int, dict[str, Any]]]:
-    history_dir = vault_root / "Records" / person_id / "History"
-    if not history_dir.is_dir():
-        return
-    for note_path in sorted(history_dir.glob("*.md")):
-        if note_path.name.startswith("_"):
-            continue
-        text, end, fm = _read_history_review_front_matter(note_path)
-        if fm.get("record_type") == "history" and fm.get("verification_status") == "accepted":
-            yield note_path, text, end, fm
-
-
 def history_fact_exists(conn: sqlite3.Connection, person_id: str, key: tuple[str, str]) -> bool:
     """Whether any accepted History record holds a fact with this refutation key."""
     for status in ("accepted", "refuted"):
@@ -1646,53 +1201,67 @@ def history_fact_exists(conn: sqlite3.Connection, person_id: str, key: tuple[str
     return False
 
 
-def apply_history_refutations_to_notes(
-    conn: sqlite3.Connection, vault_root: Path, person_id: str
-) -> int:
-    """Re-partition accepted history-review notes against current refutations.
+def apply_history_refutations(conn: sqlite3.Connection, person_id: str) -> int:
+    """Re-partition accepted History records against current refutations.
 
-    Facts matching a refutation move to ``refuted_facts``; previously refuted
-    facts whose refutation was revoked move back. Returns the number of notes
-    rewritten.
+    Facts matching a refutation move to the refuted facts; previously refuted
+    facts whose refutation was revoked move back. Returns the number of records
+    rewritten; callers refresh reports themselves.
     """
     refutations = load_history_refutations(conn, person_id)
     changed = 0
-    for note_path, text, end, fm in _accepted_history_review_notes(vault_root, person_id):
-        current_accepted = fm.get("accepted_facts") or []
-        current_refuted = fm.get("refuted_facts") or []
+    for summary in load_history_records(conn, person_id):
+        if summary["verification_status"] != "accepted":
+            continue
+        record = load_history_record(conn, summary["source_path"], summary["event_date"])
+        if record is None:
+            continue
+        current_accepted = record.pop("accepted_facts")
+        current_refuted = record.pop("refuted_facts")
         accepted, refuted = _partition_refuted_facts(
             [*current_accepted, *current_refuted],
             refutations,
-            note_date=str(fm.get("event_date") or ""),
+            note_date=str(record["event_date"] or ""),
         )
         if accepted == current_accepted and refuted == current_refuted:
             continue
-        _write_history_review_facts(note_path, text, end, fm, accepted, refuted)
+        replace_history_record(conn, record, accepted=accepted, refuted=refuted)
         changed += 1
-    if changed:
-        sync_history_mirror(conn, vault_root, person_id)
     return changed
+
+
+def _require_history_record(
+    conn: sqlite3.Connection, person_id: str, source_path: str, event_date: str | None
+) -> dict[str, Any]:
+    record = load_history_record(conn, source_path, event_date)
+    if record is None:
+        raise HistorySyncError(
+            f"no History record for {source_path} dated {event_date or 'undated'}"
+        )
+    if record["person_id"] != person_id:
+        raise HistorySyncError(f"person_id mismatch in History record for {source_path}")
+    return record
 
 
 def accept_history_candidates(
     *,
     conn: sqlite3.Connection,
     vault_root: Path,
-    note_path: Path,
-    accepted_rows: list[dict[str, Any]],
     person_id: str,
     source_path: str,
+    event_date: str | None,
+    accepted_rows: list[dict[str, Any]],
     excluded_low_confidence: int = 0,
     extraction_mode: str | None = None,
     refresh_dependents: bool = True,
 ) -> None:
-    """Persist accepted structured candidates into the vault note and regenerate the report.
+    """Store accepted structured candidates on one History record and regenerate the report.
 
-    Updates the note's YAML front matter with ``accepted_facts`` and
-    ``verification_status: accepted``, appends an ``## Accepted Structured Facts``
-    section to the note body, and refreshes ``medical-history-summary.md``.
-    Unless ``refresh_dependents`` is false (a batch caller refreshes once at the
-    end), it also refreshes every composite that reads this history.
+    The record, identified by its retained ``source_path`` and ``event_date``,
+    becomes ``accepted`` with exactly these facts; a fact matching a user
+    refutation is kept as refuted. Refreshes ``medical-history-summary.md`` and,
+    unless ``refresh_dependents`` is false (a batch caller refreshes once at the
+    end), every composite that reads this history.
 
     ``accepted_rows`` must be non-empty dicts with at least a ``description`` field.
     Raises ``HistorySyncError`` on validation failure; the caller is responsible for
@@ -1704,8 +1273,7 @@ def accept_history_candidates(
         if not row.get("description"):
             raise HistorySyncError("each accepted fact must have a non-empty description")
 
-    text, end, fm = _read_history_review_front_matter(note_path)
-
+    record = _require_history_record(conn, person_id, source_path, event_date)
     serializable_facts = [
         {
             "description": str(r.get("description") or ""),
@@ -1720,21 +1288,17 @@ def accept_history_candidates(
         }
         for r in accepted_rows
     ]
-    fm["verification_status"] = "accepted"
+    record["verification_status"] = "accepted"
     if extraction_mode is not None:
-        fm["extraction_mode"] = extraction_mode
-    if excluded_low_confidence > 0:
-        fm["excluded_low_confidence_count"] = excluded_low_confidence
-    elif "excluded_low_confidence_count" in fm:
-        del fm["excluded_low_confidence_count"]
+        record["extraction_mode"] = extraction_mode
+    record["excluded_low_confidence_count"] = max(excluded_low_confidence, 0)
 
     accepted, refuted = _partition_refuted_facts(
         serializable_facts,
         load_history_refutations(conn, person_id),
-        note_date=str(fm.get("event_date") or ""),
+        note_date=str(record["event_date"] or ""),
     )
-    _write_history_review_facts(note_path, text, end, fm, accepted, refuted)
-    sync_history_mirror(conn, vault_root, person_id)
+    replace_history_record(conn, record, accepted=accepted, refuted=refuted)
 
     log_audit_event(
         conn,
@@ -1743,7 +1307,10 @@ def accept_history_candidates(
         subject_id=person_id,
         source_path=source_path,
         status=STATE_PROCESSED,
-        message=f"accepted {len(accepted_rows)} history candidate(s) in {note_path.name}",
+        message=(
+            f"accepted {len(accepted_rows)} history candidate(s) "
+            f"dated {record['event_date'] or 'undated'}"
+        ),
     )
     write_medical_history_summary_report(conn, vault_root, person_id)
     if refresh_dependents:
@@ -1752,7 +1319,7 @@ def accept_history_candidates(
     _refresh_history_pending_review(conn, vault_root, person_id)
 
 
-def auto_accept_history_review_notes_for_source_prefix(
+def auto_accept_history_reviews_for_source_prefix(
     *,
     conn: sqlite3.Connection,
     vault_root: Path,
@@ -1763,72 +1330,69 @@ def auto_accept_history_review_notes_for_source_prefix(
     processed_root: Path | None = None,
     refresh_reports: bool = True,
 ) -> tuple[int, int]:
-    """Run deterministic extraction/acceptance for matching history review notes.
+    """Run deterministic extraction/acceptance for matching History records.
 
-    Returns ``(accepted_notes, unresolved_notes)`` for notes whose ``source_path``
-    starts with ``source_path_prefix`` and are either still marked ``needs_review``
-    or, when ``refresh_existing`` is true, already ``accepted``. When any note is
-    accepted and ``refresh_reports`` is true, composites that read the history
-    refresh once after the batch.
+    Returns ``(accepted_records, unresolved_records)`` for records whose
+    ``source_path`` starts with ``source_path_prefix`` and are either still
+    marked ``needs_review`` or, when ``refresh_existing`` is true, already
+    ``accepted``. Each document is read from its retained source. When any
+    record is accepted and ``refresh_reports`` is true, composites that read
+    the history refresh once after the batch.
     """
     statuses = {"needs_review", "accepted"} if refresh_existing else {"needs_review"}
     queue = [
-        (vault_root / str(record["note_path"]), str(record["source_path"] or ""))
+        record
         for record in load_history_records(conn, person_id)
-        if str(record["note_path"]).endswith("-history-review.md")
-        and record["verification_status"] in statuses
-        and str(record["source_path"] or "").startswith(source_path_prefix)
+        if record["verification_status"] in statuses
+        and str(record["source_path"]).startswith(source_path_prefix)
     ]
-    accepted_notes = 0
-    unresolved_notes = 0
-    for note_path, source_path in queue:
+    accepted_records = 0
+    unresolved_records = 0
+    for record in queue:
+        source_file, document, ccda_root = load_retained_history_document(
+            vault_root, record["source_path"], processed_root=processed_root
+        )
         accepted_rows, excluded_low_confidence, used_interpreter = _history_auto_accept_rows(
-            note_path,
-            fact_interpreter=fact_interpreter,
-            expected_person_id=person_id,
-            processed_root=processed_root,
+            record, document, ccda_root, fact_interpreter=fact_interpreter
         )
         if not accepted_rows:
-            unresolved_notes += 1
+            unresolved_records += 1
             continue
 
         _persist_semantic_history_immunizations(
             conn=conn,
             vault_root=vault_root,
-            note_path=note_path,
-            person_id=person_id,
-            source_path=source_path,
+            record=record,
+            source_file=source_file,
             accepted_rows=accepted_rows,
-            processed_root=processed_root,
         )
         accept_history_candidates(
             conn=conn,
             vault_root=vault_root,
-            note_path=note_path,
-            accepted_rows=accepted_rows,
             person_id=person_id,
-            source_path=source_path,
+            source_path=record["source_path"],
+            event_date=record["event_date"],
+            accepted_rows=accepted_rows,
             excluded_low_confidence=excluded_low_confidence,
             extraction_mode="clinical_interpreter" if used_interpreter else None,
             refresh_dependents=False,
         )
-        accepted_notes += 1
+        accepted_records += 1
 
-    if accepted_notes and refresh_reports:
+    if accepted_records and refresh_reports:
         refresh_history_dependent_reports(conn, vault_root, person_id)
-    return (accepted_notes, unresolved_notes)
+    return (accepted_records, unresolved_records)
 
 
 def _persist_semantic_history_immunizations(
     *,
     conn: sqlite3.Connection,
     vault_root: Path,
-    note_path: Path,
-    person_id: str,
-    source_path: str,
+    record: Mapping[str, Any],
+    source_file: Path,
     accepted_rows: list[dict[str, Any]],
-    processed_root: Path | None,
 ) -> None:
+    person_id = str(record["person_id"])
     immunization_rows = [
         {
             "person_id": person_id,
@@ -1845,16 +1409,6 @@ def _persist_semantic_history_immunizations(
     if not immunization_rows:
         return
 
-    resolved = _resolve_note_source_path(
-        note_path,
-        source_path,
-        processed_root=processed_root,
-    )
-    if resolved is None:
-        raise HistorySyncError(f"retained immunization evidence is unavailable: {source_path}")
-    source_file, _member_name = resolved
-    _, _, front_matter = _read_history_review_front_matter(note_path)
-
     from famed.immunization_sync import persist_immunization_rows
 
     persist_immunization_rows(
@@ -1862,43 +1416,32 @@ def _persist_semantic_history_immunizations(
         vault_root=vault_root,
         person_id=person_id,
         source_file=source_file,
-        processed_source_path=source_path,
+        processed_source_path=str(record["source_path"]),
         checksum=source_file_checksum(source_file),
         source_type="history_extract",
         rows=immunization_rows,
-        document_date=str(front_matter.get("event_date") or "") or None,
+        document_date=record["event_date"],
         retained_source=True,
-        source_file_name=str(front_matter.get("source_file_name") or "") or None,
+        source_file_name=record["source_file_name"] or None,
         refresh_export=False,
     )
 
 
-def remove_history_review_note_without_facts(
+def remove_history_review_without_facts(
     *,
     conn: sqlite3.Connection,
     vault_root: Path,
-    note_path: Path,
     person_id: str,
     source_path: str,
+    event_date: str | None,
     excluded_low_confidence: int = 0,
 ) -> None:
-    """Remove a no-use review note after confirming it has no accepted facts."""
-    _, _, fm = _read_history_review_front_matter(note_path)
-    if fm.get("person_id") != person_id:
-        raise HistorySyncError(f"person_id mismatch in {note_path}")
+    """Delete a History record that semantic review found to hold no usable facts.
 
-    note_name = note_path.name
-    note_path.unlink(missing_ok=True)
-    sync_history_mirror(conn, vault_root, person_id)
-    person_history_dir = vault_root / "Records" / person_id / "History"
-    display_name = load_person_display_name(vault_root, person_id)
-    write_category_index_note(
-        person_history_dir,
-        person_id,
-        "History",
-        display_name=display_name,
-    )
-
+    The retained source and its audit trail remain.
+    """
+    _require_history_record(conn, person_id, source_path, event_date)
+    delete_history_record(conn, source_path, event_date)
     log_audit_event(
         conn,
         event_type=AUDIT_HISTORY_SOURCE_REVIEWED_NO_FACTS,
@@ -1907,22 +1450,13 @@ def remove_history_review_note_without_facts(
         source_path=source_path,
         status=STATE_PROCESSED,
         message=(
-            f"removed no-fact history review note {note_name}; "
+            f"removed no-fact history record dated {event_date or 'undated'}; "
             f"{excluded_low_confidence} low-confidence candidate(s) excluded"
         ),
     )
     write_medical_history_summary_report(conn, vault_root, person_id)
     refresh_fhir_dependent_export(conn, vault_root, person_id)
     _refresh_history_pending_review(conn, vault_root, person_id)
-
-
-def sync_history_mirror(conn: sqlite3.Connection, vault_root: Path, person_id: str) -> None:
-    """Mirror the person's History notes into the DB right after any note changes.
-
-    Report readers use the DB tables, so every History note write calls this
-    before any report is refreshed (ADR-045).
-    """
-    sync_person_record_tables(conn, vault_root, person_id)
 
 
 def _refresh_history_pending_review(
@@ -1941,96 +1475,41 @@ def _refresh_history_pending_review(
     )
 
 
-def _read_history_review_front_matter(note_path: Path) -> tuple[str, int, dict[str, Any]]:
-    text = note_path.read_text(encoding="utf-8")
-    if not text.startswith("---"):
-        raise HistorySyncError(f"note does not start with YAML front matter: {note_path}")
-    end = text.find("\n---", 3)
-    if end == -1:
-        raise HistorySyncError(f"note front matter is not closed: {note_path}")
-    try:
-        loaded = yaml.safe_load(text[3:end]) or {}
-    except yaml.YAMLError as exc:
-        raise HistorySyncError(f"could not parse front matter in {note_path}") from exc
-    if not isinstance(loaded, dict):
-        raise HistorySyncError(f"history note front matter must be a mapping: {note_path}")
-    fm: dict[str, Any] = loaded
-    return text, end, fm
-
-
 def _require_semantic_replay_for_accepted_history(
     *,
     conn: sqlite3.Connection,
-    vault_root: Path,
     person_id: str,
     source_path_prefix: str,
     fact_interpreter: FactInterpreter | None,
     only_interpreted: bool = False,
     equivalent_source_paths: dict[str, str] | None = None,
 ) -> None:
-    """Prevent retained-source replay from silently discarding accepted facts.
-
-    Reads the History records after a fresh mirror sync. A History note whose
-    front matter cannot be read fails the check when its text names the source
-    being replayed, since it may hold accepted facts the mirror could not see.
-    """
+    """Prevent retained-source replay from silently discarding accepted facts."""
     equivalents = equivalent_source_paths or {}
-    for note_path in sync_person_record_tables(conn, vault_root, person_id):
-        try:
-            raw_note = note_path.read_text(encoding="utf-8")
-        except OSError as exc:
-            raise HistorySyncError(
-                f"could not preflight retained history note: {note_path}"
-            ) from exc
-        if source_path_prefix in raw_note or any(path in raw_note for path in equivalents):
-            raise HistorySyncError(
-                f"could not validate matching retained history note: {note_path}"
-            )
-
-    protected_notes: list[tuple[str, str]] = []
+    protected: list[tuple[str, str]] = []
     for record in load_history_records(conn, person_id):
-        source_path = str(record["source_path"] or "")
+        source_path = str(record["source_path"])
         replay_source_path = equivalents.get(source_path, source_path)
         source_matches = replay_source_path == source_path_prefix or (
             source_path_prefix.endswith("#") and replay_source_path.startswith(source_path_prefix)
         )
         is_protected = not only_interpreted or record["extraction_mode"] == "clinical_interpreter"
         if source_matches and is_protected and record["accepted_count"]:
-            protected_notes.append((Path(str(record["note_path"])).name, replay_source_path))
-
-    if not protected_notes:
-        return
+            label = f"{source_path} ({record['event_date'] or 'undated'})"
+            protected.append((label, replay_source_path))
 
     decision_checker = getattr(fact_interpreter, "has_history_decision_for_source", None)
-    uncovered_notes = [
-        note_name
-        for note_name, source_path in protected_notes
+    uncovered = [
+        label
+        for label, source_path in protected
         if not callable(decision_checker) or not decision_checker(source_path)
     ]
-    if not uncovered_notes:
+    if not uncovered:
         return
-    joined = ", ".join(uncovered_notes)
     raise HistorySyncError(
         "retained history reprocessing would overwrite accepted facts in "
-        f"{joined}; supply source-bound retained decisions for semantic replay"
+        f"{', '.join(uncovered)}; supply source-bound retained decisions for semantic replay"
     )
-
-
-def _strip_semantic_review_sections(body: str) -> str:
-    for heading in (
-        "Narrative Sections",
-        "Extracted Text",
-        "Review",
-        "Accepted Structured Facts",
-        "Refuted by User",
-    ):
-        body = re.sub(
-            rf"\n## {re.escape(heading)}\n.*?(?=\n## |\Z)",
-            "",
-            body,
-            flags=re.DOTALL,
-        )
-    return body
 
 
 def infer_person_id_from_processed_history_path(
@@ -3988,7 +3467,6 @@ def reprocess_retained_history_source(
     )
     _require_semantic_replay_for_accepted_history(
         conn=conn,
-        vault_root=vault_root,
         person_id=person_id,
         source_path_prefix=processed_source_path,
         fact_interpreter=fact_interpreter,
@@ -4122,7 +3600,7 @@ def reprocess_retained_history_source(
                 refresh_export=False,
             )
 
-    note_path = persist_history_document_review_note(
+    persist_history_document_review(
         conn=conn,
         vault_root=vault_root,
         person_id=person_id,
@@ -4150,9 +3628,8 @@ def reprocess_retained_history_source(
             write_current_medications_report(vault_root, person_id, conn)
             write_medication_conflicts_report(conn, vault_root, person_id)
             refresh_medication_dependent_reports(conn, vault_root, person_id)
-    _ = note_path
     if fact_interpreter is not None:
-        auto_accept_history_review_notes_for_source_prefix(
+        auto_accept_history_reviews_for_source_prefix(
             conn=conn,
             vault_root=vault_root,
             person_id=person_id,
@@ -4516,7 +3993,6 @@ def reprocess_retained_history_archive(
             )
     _require_semantic_replay_for_accepted_history(
         conn=conn,
-        vault_root=vault_root,
         person_id=person_id,
         source_path_prefix=f"{archive_source_path}#",
         fact_interpreter=fact_interpreter,
@@ -4720,7 +4196,7 @@ def reprocess_retained_history_archive(
                     refresh_export=False,
                 )
 
-            note_path = persist_history_document_review_note(
+            persist_history_document_review(
                 conn=conn,
                 vault_root=vault_root,
                 person_id=person_id,
@@ -4740,7 +4216,6 @@ def reprocess_retained_history_archive(
                 category_dir_name="Immunizations",
                 source_path=processed_source_path,
             )
-            _ = note_path
             imported_rows += 1
 
     for source, rows in pdf_rows.items():
@@ -4761,7 +4236,6 @@ def reprocess_retained_history_archive(
 
     for candidate in legacy_file_paths:
         candidate.unlink(missing_ok=True)
-    sync_history_mirror(conn, vault_root, person_id)
 
     if refresh_reports:
         write_medical_history_summary_report(conn, vault_root, person_id)
@@ -4770,7 +4244,7 @@ def reprocess_retained_history_archive(
         write_medication_conflicts_report(conn, vault_root, person_id)
         refresh_medication_dependent_reports(conn, vault_root, person_id)
 
-    auto_accept_history_review_notes_for_source_prefix(
+    auto_accept_history_reviews_for_source_prefix(
         conn=conn,
         vault_root=vault_root,
         person_id=person_id,
@@ -4796,7 +4270,7 @@ def write_medical_history_summary_report(
     primary report structure.
     """
     entries = _user_history_update_summaries(conn, person_id)
-    entries.extend(_history_record_summaries(conn, vault_root, person_id))
+    entries.extend(_history_record_summaries(conn, person_id))
 
     if not entries:
         return 0
@@ -4835,7 +4309,7 @@ def write_medical_history_summary_report(
 
 
 def backfill_history_reports(conn: sqlite3.Connection, vault_root: Path) -> dict[str, int]:
-    """Sync current record notes and regenerate each person's history summary.
+    """Regenerate each person's history summary.
 
     Returns a mapping of person ID to report entry count.
     """
@@ -4847,7 +4321,6 @@ def backfill_history_reports(conn: sqlite3.Connection, vault_root: Path) -> dict
         if not person_dir.is_dir() or person_dir.name.startswith("_"):
             continue
         person_id = person_dir.name
-        sync_history_mirror(conn, vault_root, person_id)
         count = write_medical_history_summary_report(conn, vault_root, person_id)
         if count > 0:
             results[person_id] = count

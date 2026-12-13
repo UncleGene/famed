@@ -20,7 +20,7 @@ Status values: `active`, `planned`.
 | REQ-007 | Person and family graph | Person identity, relationships |
 | REQ-008 | Labs | Lab import, LOINC, lab reports |
 | REQ-009 | Medications | Medication import, RxNorm, current list, conflicts |
-| REQ-010 | Medical history | History notes, fact extraction, summary |
+| REQ-010 | Medical history | History records, fact extraction, summary |
 | REQ-011 | DNA ingestion | Genotype import, providers, VCF, PRS validation |
 | REQ-012 | Pharmacogenomics | PGx results, medication-safety alerts |
 | REQ-013 | Carrier screening | Carrier status from consumer DNA |
@@ -57,7 +57,7 @@ All structured and unstructured medical data enters through one pipeline.
   → normalize → deduplicate → validate → write → relocate source → refresh
   reports.
 - One source may produce several categories. A mixed C-CDA archive fans out into
-  lab and medication rows, vitals, immunizations, and history review notes.
+  lab and medication rows, vitals, immunizations, and History review records.
 - Retained filenames keep clinically meaningful components; a redundant leading
   date label may be dropped once the canonical date becomes the structured
   prefix.
@@ -365,8 +365,8 @@ Manage visit notes, discharge summaries, diagnoses, procedures, immunizations,
 allergies, and other free-form history.
 
 **Behavior:**
-- Import PDF, text, and TIF (OCR) through a review-first flow; preserve the
-  narrative in the note body.
+- Import PDF, text, and TIF (OCR) through a review-first flow; the narrative
+  stays in the retained source, which extraction re-reads (ADR-045).
 - Extract diagnoses, procedures, medication changes, follow-ups, vitals, and
   immunizations as structured candidates (`fm-history-extract`). High and medium
   confidence facts are accepted automatically; medium ones are marked for review.
@@ -382,10 +382,10 @@ allergies, and other free-form history.
   (ADR-039).
 
 **Acceptance:** Unverified metadata never becomes authoritative. Accepted facts
-appear as structured fields alongside the narrative. The summary refreshes on
+are stored as structured fields bound to their retained source. The summary refreshes on
 every history change, as does the pending-review report.
 
-**Links:** ADR-004, ADR-013, ADR-017, ADR-018, ADR-029, ADR-039, ADR-043
+**Links:** ADR-004, ADR-013, ADR-017, ADR-018, ADR-029, ADR-039, ADR-043, ADR-045
 
 ---
 
@@ -513,7 +513,7 @@ Answer plain-language questions about one person's data.
   user-update key; the live agent does the reasoning, with no separately
   configured model service.
 - Answers cite sources and include confidence; stale artifacts are excluded or
-  flagged; History facts from notes marked `needs_review` stay labeled
+  flagged; History facts from records marked `needs_review` stay labeled
   `[UNVERIFIED]`.
 
 **Acceptance:** Every answer cites current sources. A run succeeds with no model

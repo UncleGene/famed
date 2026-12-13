@@ -77,7 +77,7 @@ class FamilyHistoryContext:
     relationship_type: str
     display_name: str
     conditions: list[str] = field(default_factory=list)
-    source_notes: list[str] = field(default_factory=list)
+    source_paths: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -506,14 +506,14 @@ def _lab_screening_currency(
     return _currency_annotation(last_done, next_due, today)
 
 
-def _accepted_facts_by_note(
+def _accepted_facts_by_record(
     conn: sqlite3.Connection, person_id: str
 ) -> list[tuple[str, list[dict[str, Any]]]]:
-    """Accepted History facts grouped per note, in note-path order (ADR-045)."""
-    grouped: dict[str, list[dict[str, Any]]] = {}
+    """Accepted facts per History record as (retained source, facts), in date order (ADR-045)."""
+    grouped: dict[tuple[str, Any], list[dict[str, Any]]] = {}
     for record, fact in load_history_facts(conn, person_id):
-        grouped.setdefault(str(record["note_path"]), []).append(fact)
-    return list(grouped.items())
+        grouped.setdefault((record["source_path"], record["event_date"]), []).append(fact)
+    return [(source_path, facts) for (source_path, _), facts in grouped.items()]
 
 
 def _colonoscopy_next_due(facts: list[dict[str, Any]], last_done: date) -> date | None:
@@ -540,7 +540,7 @@ def _colorectal_screening_currency(
     conn: sqlite3.Connection, person_id: str, today: date
 ) -> str | None:
     most_recent: tuple[date, date] | None = None  # (last_done, next_due)
-    for _note_path, facts in _accepted_facts_by_note(conn, person_id):
+    for _source_path, facts in _accepted_facts_by_record(conn, person_id):
         last_done: date | None = None
         for fact in facts:
             if str(fact.get("category") or "").strip().casefold() == "follow_up":
@@ -943,11 +943,11 @@ def _family_history_issue_is_reportable(description: str) -> bool:
 def _load_relative_conditions(
     conn: sqlite3.Connection, vault_root: Path, relative_id: str
 ) -> list[tuple[str, str]]:
-    """Return (condition, source_note_path) pairs, one per distinct reportable condition."""
+    """Return (condition, retained source path) pairs, one per distinct reportable condition."""
     seen: set[str] = set()
     pairs: list[tuple[str, str]] = []
     questionable_labels = _questionable_family_history_labels(vault_root, relative_id)
-    for note_path, facts in _accepted_facts_by_note(conn, relative_id):
+    for source_path, facts in _accepted_facts_by_record(conn, relative_id):
         for fact in facts:
             category = str(fact.get("category") or "").strip().casefold()
             if category not in _FAMILY_HISTORY_CATEGORIES:
@@ -960,7 +960,7 @@ def _load_relative_conditions(
                 continue
             if canonical not in seen:
                 seen.add(canonical)
-                pairs.append((canonical, note_path))
+                pairs.append((canonical, source_path))
                 if len(pairs) >= 10:
                     return pairs
     return pairs
@@ -999,7 +999,7 @@ def load_family_history_context(
         pairs = _load_relative_conditions(conn, vault_root, relative_id)
         if not pairs:
             continue
-        conditions, source_notes = (list(values) for values in zip(*pairs, strict=True))
+        conditions, source_paths = (list(values) for values in zip(*pairs, strict=True))
         display_name = load_person_display_name(vault_root, relative_id)
         contexts.append(
             FamilyHistoryContext(
@@ -1007,7 +1007,7 @@ def load_family_history_context(
                 relationship_type=relationship_type,
                 display_name=display_name,
                 conditions=conditions,
-                source_notes=source_notes,
+                source_paths=source_paths,
             )
         )
     return contexts
@@ -1029,9 +1029,9 @@ def load_heritable_dependents(conn: sqlite3.Connection, person_id: str) -> list[
     return [str(row[0]) for row in rows]
 
 
-def family_history_source_notes(family_history: Sequence[FamilyHistoryContext]) -> list[str]:
-    """Vault History note paths consulted for family-history context, for front-matter citation."""
-    return list(dict.fromkeys(note for ctx in family_history for note in ctx.source_notes))
+def family_history_source_paths(family_history: Sequence[FamilyHistoryContext]) -> list[str]:
+    """Retained sources consulted for family-history context, for front-matter citation."""
+    return list(dict.fromkeys(path for ctx in family_history for path in ctx.source_paths))
 
 
 def _build_family_history_notes(contexts: Sequence[FamilyHistoryContext]) -> list[str]:
@@ -1067,7 +1067,7 @@ def render_health_advisory(
         "report_type": "health_advisory",
         "generated_at": generated_iso,
         "source_reports": source_paths,
-        "family_history_sources": family_history_source_notes(family_history),
+        "family_history_sources": family_history_source_paths(family_history),
     }
 
     sections: list[str] = [

@@ -26,19 +26,24 @@ from famed.history_sync import (
     _history_medical_area,
     _history_support_context,
     _medication_identity_and_status,
-    _render_facts_grouped,
     _suppress_unchanged_medication_repeats,
     accept_history_candidates,
-    auto_accept_history_review_notes_for_source_prefix,
+    auto_accept_history_reviews_for_source_prefix,
     backfill_history_reports,
     extract_ccda_lab_rows,
-    extract_structured_history_facts_from_note,
+    extract_structured_history_facts,
     infer_person_id_from_processed_history_path,
-    persist_history_document_review_note,
-    remove_history_review_note_without_facts,
+    load_retained_history_document,
+    persist_history_document_review,
+    remove_history_review_without_facts,
     write_medical_history_summary_report,
 )
-from famed.record_tables import ensure_record_tables, sync_person_record_tables
+from famed.record_tables import (
+    ensure_record_tables,
+    load_history_record,
+    load_history_records,
+    replace_history_record,
+)
 from famed.setup import SCHEMA_SQL
 from famed.storage_contract import AUDIT_EVENTS_SCHEMA_SQL
 
@@ -179,7 +184,7 @@ def test_medical_history_summary_reads_mirrored_records(tmp_path: Path) -> None:
         source_file_name="pending.pdf",
         verification_status="needs_review",
     )
-    sync_person_record_tables(conn, vault_root, "dummy_alice")
+    _load_history_fixtures(conn, vault_root, "dummy_alice")
     accepted.unlink()
     pending.unlink()
 
@@ -193,35 +198,27 @@ def test_medical_history_summary_reads_mirrored_records(tmp_path: Path) -> None:
     assert "2099-01-16: Unreviewed visit (needs_review; no accepted facts)" in report
 
 
-def test_medical_history_summary_upgrades_old_mirror_with_exclusion_counts(tmp_path: Path) -> None:
-    conn = _schema_conn()
-    vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
-    note = _make_history_note(
-        history_dir,
-        "2099-01-15-visit.md",
-        event_date="2099-01-15",
-        title="Follow-up visit",
-        source_file_name="visit.pdf",
-    )
-    note.write_text(
-        note.read_text(encoding="utf-8").replace(
-            "\n---\n\n#", "\nexcluded_low_confidence_count: 3\n---\n\n#"
-        ),
-        encoding="utf-8",
-    )
-    sync_person_record_tables(conn, vault_root, "dummy_alice")
-    conn.execute("ALTER TABLE history_records DROP COLUMN excluded_low_confidence_count")
-
-    assert write_medical_history_summary_report(conn, vault_root, "dummy_alice") == 1
-    assert conn.execute("SELECT excluded_low_confidence_count FROM history_records").fetchone() == (
-        3,
-    )
+def _load_history_fixtures(conn: sqlite3.Connection, vault_root: Path, person_id: str) -> None:
+    """Store each History fixture file's front matter as a DB record (ADR-045)."""
+    for path in sorted((vault_root / "Records" / person_id / "History").glob("*.md")):
+        if path.name.startswith("_"):
+            continue
+        text = path.read_text(encoding="utf-8")
+        fm = yaml.safe_load(text[3 : text.find("\n---", 3)])
+        if not isinstance(fm, dict) or fm.get("record_type") != "history":
+            continue
+        replace_history_record(
+            conn,
+            {**fm, "person_id": person_id},
+            accepted=fm.get("accepted_facts") or [],
+            refuted=fm.get("refuted_facts") or [],
+        )
 
 
 def _write_summary_from_note_fixtures(
     conn: sqlite3.Connection, vault_root: Path, person_id: str
 ) -> int:
-    sync_person_record_tables(conn, vault_root, person_id)
+    _load_history_fixtures(conn, vault_root, person_id)
     return write_medical_history_summary_report(conn, vault_root, person_id)
 
 
@@ -462,11 +459,14 @@ def test_backfill_history_reports_covers_all_persons_with_history() -> None:
                 source_file_name="v.pdf",
             )
 
-        # dummy_carol has no history notes
+        # dummy_carol has no history records
         (vault_root / "Records" / "dummy_carol" / "History").mkdir(parents=True)
         (vault_root / "Records" / "dummy_carol" / "Reports").mkdir(parents=True)
+        conn = _schema_conn()
+        for person_id in ("dummy_alice", "dummy_bob"):
+            _load_history_fixtures(conn, vault_root, person_id)
 
-        result = backfill_history_reports(_schema_conn(), vault_root)
+        result = backfill_history_reports(conn, vault_root)
 
         assert set(result.keys()) == {"dummy_alice", "dummy_bob"}
         assert result["dummy_alice"] == 1
@@ -487,358 +487,232 @@ def _make_db() -> sqlite3.Connection:
     return conn
 
 
-def _make_history_note_full(
-    history_dir: Path,
-    filename: str,
+_VISIT_SOURCE = "data/processed/dummy_alice/History/visit.pdf"
+
+
+def _make_review_record(
+    conn: sqlite3.Connection,
     *,
-    event_date: str | None,
-    title: str,
-    source_file_name: str,
-    source_path: str = "data/processed/dummy_alice/History/visit.pdf",
+    event_date: str | None = "2021-01-15",
+    title: str = "Annual Visit",
+    source_file_name: str = "visit.pdf",
+    source_path: str = _VISIT_SOURCE,
     verification_status: str = "needs_review",
-) -> Path:
-    fm: dict[str, Any] = {
-        "person_id": "dummy_alice",
-        "record_type": "history",
-        "source_file_name": source_file_name,
-        "source_path": source_path,
-        "event_date": event_date,
-        "title": title,
-        "verification_status": verification_status,
-    }
-    yaml_block = yaml.safe_dump(fm, sort_keys=False, allow_unicode=False).strip()
-    content = (
-        f"---\n{yaml_block}\n---\n\n"
-        "# History Review\n\n"
-        "[[_index|← History]]\n\n"
-        "## Candidate Facts\n\n"
-        "Some candidate text.\n\n"
-        "## Review\n\n"
-        "- Verification status: needs_review\n"
+    person_id: str = "dummy_alice",
+) -> tuple[str, str | None]:
+    """Store a History record awaiting extraction; return its (source_path, event_date) key."""
+    replace_history_record(
+        conn,
+        {
+            "source_path": source_path,
+            "event_date": event_date,
+            "person_id": person_id,
+            "title": title,
+            "summary": title,
+            "source_file_name": source_file_name,
+            "verification_status": verification_status,
+        },
     )
-    note_path = history_dir / filename
-    note_path.write_text(content, encoding="utf-8")
-    return note_path
+    return source_path, event_date
 
 
-def test_accept_history_candidates_updates_front_matter() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
-        note_path = _make_history_note_full(
-            history_dir,
-            "2021-01-15-visit-history-review.md",
-            event_date="2021-01-15",
-            title="Annual Visit",
-            source_file_name="visit.pdf",
-        )
-        _write_person_note(vault_root)
-        conn = _make_db()
+def _accept(
+    conn: sqlite3.Connection,
+    vault_root: Path,
+    rows: list[dict[str, Any]],
+    key: tuple[str, str | None] = (_VISIT_SOURCE, "2021-01-15"),
+    **kwargs: Any,
+) -> None:
+    accept_history_candidates(
+        conn=conn,
+        vault_root=vault_root,
+        person_id="dummy_alice",
+        source_path=key[0],
+        event_date=key[1],
+        accepted_rows=rows,
+        **kwargs,
+    )
 
-        accept_history_candidates(
-            conn=conn,
-            vault_root=vault_root,
-            note_path=note_path,
-            accepted_rows=[
-                {
-                    "description": "Type 2 diabetes",
-                    "category": "diagnosis",
-                    "icd_10_code": "E11",
-                    "recorded_date": "2021-01-15",
-                },
-            ],
-            person_id="dummy_alice",
-            source_path="data/processed/dummy_alice/History/visit.pdf",
-        )
 
-        text = note_path.read_text(encoding="utf-8")
-        fm_end = text.find("\n---", 3)
-        fm = yaml.safe_load(text[3:fm_end])
-        assert fm["verification_status"] == "accepted"
-        assert fm["accepted_facts"] == [
+def test_accept_history_candidates_stores_accepted_facts(tmp_path: Path) -> None:
+    vault_root, _ = _scaffold(tmp_path, "dummy_alice")
+    _write_person_note(vault_root)
+    conn = _make_db()
+    key = _make_review_record(conn)
+
+    _accept(
+        conn,
+        vault_root,
+        [
             {
                 "description": "Type 2 diabetes",
                 "category": "diagnosis",
                 "icd_10_code": "E11",
                 "recorded_date": "2021-01-15",
-                "value": None,
-                "unit": None,
-                "confidence": None,
-            }
-        ]
-        pending_report = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "pending-review.md"
-        ).read_text(encoding="utf-8")
-        assert "pending_review_count: 0" in pending_report
+            },
+        ],
+        key,
+    )
 
-
-def test_remove_history_review_note_without_facts_deletes_no_use_note() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
-        note_path = history_dir / "2021-01-15-visit-history-review.md"
-        fm = {
-            "person_id": "dummy_alice",
-            "record_type": "history",
-            "source_file_name": "visit.xml",
-            "source_path": "data/processed/dummy_alice/History/visit.xml",
-            "event_date": "2021-01-15",
-            "title": "Visit",
-            "verification_status": "needs_review",
+    record = load_history_record(conn, *key)
+    assert record is not None
+    assert record["verification_status"] == "accepted"
+    assert record["accepted_facts"] == [
+        {
+            "description": "Type 2 diabetes",
+            "category": "diagnosis",
+            "icd_10_code": "E11",
+            "recorded_date": "2021-01-15",
         }
-        yaml_block = yaml.safe_dump(fm, sort_keys=False, allow_unicode=False).strip()
-        note_path.write_text(
-            (
-                f"---\n{yaml_block}\n---\n\n"
-                "# History Review\n\n"
-                "## Narrative Sections\n\n"
-                "Raw source text.\n\n"
-                "## Review\n\n"
-                "- Verification status: needs_review\n"
-            ),
-            encoding="utf-8",
-        )
-        _write_person_note(vault_root)
-        conn = _make_db()
-
-        remove_history_review_note_without_facts(
-            conn=conn,
-            vault_root=vault_root,
-            note_path=note_path,
-            person_id="dummy_alice",
-            source_path="data/processed/dummy_alice/History/visit.xml",
-        )
-
-        assert not note_path.exists()
-        index_text = (history_dir / "_index.md").read_text(encoding="utf-8")
-        assert "2021-01-15-visit-history-review" not in index_text
-        event = conn.execute(
-            "SELECT event_type, source_path FROM audit_events ORDER BY rowid DESC LIMIT 1"
-        ).fetchone()
-        assert event == (
-            "history_source_reviewed_no_facts",
-            "data/processed/dummy_alice/History/visit.xml",
-        )
-        pending_report = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "pending-review.md"
-        ).read_text(encoding="utf-8")
-        assert "pending_review_count: 0" in pending_report
+    ]
+    assert not (vault_root / "Records" / "dummy_alice" / "History" / "_index.md").exists()
+    pending_report = (
+        vault_root / "Records" / "dummy_alice" / "Reports" / "pending-review.md"
+    ).read_text(encoding="utf-8")
+    assert "pending_review_count: 0" in pending_report
 
 
-def test_accept_history_candidates_appends_facts_section() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
-        note_path = _make_history_note_full(
-            history_dir,
-            "2021-01-15-visit-history-review.md",
-            event_date="2021-01-15",
-            title="Annual Visit",
-            source_file_name="visit.pdf",
-        )
-        conn = _make_db()
+def test_accept_history_candidates_rejects_an_unknown_record(tmp_path: Path) -> None:
+    vault_root, _ = _scaffold(tmp_path, "dummy_alice")
+    conn = _make_db()
+    _make_review_record(conn)
 
+    with pytest.raises(HistorySyncError, match="no History record"):
+        _accept(conn, vault_root, [{"description": "Asthma"}], (_VISIT_SOURCE, "2021-01-16"))
+    with pytest.raises(HistorySyncError, match="person_id mismatch"):
         accept_history_candidates(
             conn=conn,
             vault_root=vault_root,
-            note_path=note_path,
-            accepted_rows=[
-                {
-                    "description": "Hypertension",
-                    "category": "diagnosis",
-                    "icd_10_code": "I10",
-                    "recorded_date": None,
-                }
-            ],
-            person_id="dummy_alice",
-            source_path="data/processed/dummy_alice/History/visit.pdf",
-        )
-
-        text = note_path.read_text(encoding="utf-8")
-        assert "## Accepted Structured Facts" in text
-        assert "Hypertension" in text
-        assert "I10" in text
-
-
-def test_accept_history_candidates_is_idempotent() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
-        note_path = _make_history_note_full(
-            history_dir,
-            "2021-01-15-visit-history-review.md",
+            person_id="dummy_bob",
+            source_path=_VISIT_SOURCE,
             event_date="2021-01-15",
-            title="Annual Visit",
-            source_file_name="visit.pdf",
+            accepted_rows=[{"description": "Asthma"}],
         )
-        conn = _make_db()
-        rows = [
+
+
+def test_remove_history_review_without_facts_deletes_the_record(tmp_path: Path) -> None:
+    vault_root, _ = _scaffold(tmp_path, "dummy_alice")
+    _write_person_note(vault_root)
+    conn = _make_db()
+    source = "data/processed/dummy_alice/History/visit.xml"
+    key = _make_review_record(conn, source_path=source, source_file_name="visit.xml")
+
+    remove_history_review_without_facts(
+        conn=conn,
+        vault_root=vault_root,
+        person_id="dummy_alice",
+        source_path=source,
+        event_date="2021-01-15",
+    )
+
+    assert load_history_record(conn, *key) is None
+    event = conn.execute(
+        "SELECT event_type, source_path FROM audit_events ORDER BY rowid DESC LIMIT 1"
+    ).fetchone()
+    assert event == ("history_source_reviewed_no_facts", source)
+    pending_report = (
+        vault_root / "Records" / "dummy_alice" / "Reports" / "pending-review.md"
+    ).read_text(encoding="utf-8")
+    assert "pending_review_count: 0" in pending_report
+
+
+def test_accept_history_candidates_is_idempotent(tmp_path: Path) -> None:
+    vault_root, _ = _scaffold(tmp_path, "dummy_alice")
+    conn = _make_db()
+    key = _make_review_record(conn)
+    rows = [
+        {
+            "description": "Hyperlipidemia",
+            "category": "diagnosis",
+            "icd_10_code": None,
+            "recorded_date": "2021-01-15",
+        }
+    ]
+
+    _accept(conn, vault_root, rows, key)
+    first = load_history_record(conn, *key)
+    _accept(conn, vault_root, rows, key)
+
+    assert load_history_record(conn, *key) == first
+
+
+def test_accept_history_candidates_regenerates_report(tmp_path: Path) -> None:
+    vault_root, _ = _scaffold(tmp_path, "dummy_alice")
+    conn = _make_db()
+    key = _make_review_record(conn)
+
+    _accept(
+        conn,
+        vault_root,
+        [
             {
-                "description": "Hyperlipidemia",
+                "description": "Asthma",
                 "category": "diagnosis",
-                "icd_10_code": None,
+                "icd_10_code": "J45",
                 "recorded_date": "2021-01-15",
             }
-        ]
+        ],
+        key,
+    )
 
-        accept_history_candidates(
-            conn=conn,
-            vault_root=vault_root,
-            note_path=note_path,
-            accepted_rows=rows,
-            person_id="dummy_alice",
-            source_path="data/processed/dummy_alice/History/visit.pdf",
-        )
-        accept_history_candidates(
-            conn=conn,
-            vault_root=vault_root,
-            note_path=note_path,
-            accepted_rows=rows,
-            person_id="dummy_alice",
-            source_path="data/processed/dummy_alice/History/visit.pdf",
-        )
-
-        text = note_path.read_text(encoding="utf-8")
-        assert text.count("## Accepted Structured Facts") == 1
-        assert text.count("Hyperlipidemia") >= 1
+    report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
+    content = report.read_text(encoding="utf-8")
+    assert "Asthma" in content
+    assert "J45" in content
+    assert "## Medical Areas" in content
+    assert "#### Asthma (ICD-10 J45)" in content
+    assert "Reported on: 2021-01-15" in content
 
 
-def test_accept_history_candidates_regenerates_report() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
-        note_path = _make_history_note_full(
-            history_dir,
-            "2021-01-15-visit-history-review.md",
-            event_date="2021-01-15",
-            title="Annual Visit",
-            source_file_name="visit.pdf",
-        )
-        conn = _make_db()
+def test_accept_history_candidates_refreshes_fhir_conditions(tmp_path: Path) -> None:
+    vault_root, _ = _scaffold(tmp_path, "dummy_alice")
+    _write_person_note(vault_root)
+    conn = _make_db()
+    conn.execute("INSERT INTO persons (id, display_name) VALUES ('dummy_alice', 'Dummy Alice')")
+    key = _make_review_record(conn)
 
-        accept_history_candidates(
-            conn=conn,
-            vault_root=vault_root,
-            note_path=note_path,
-            accepted_rows=[
-                {
-                    "description": "Asthma",
-                    "category": "diagnosis",
-                    "icd_10_code": "J45",
-                    "recorded_date": "2021-01-15",
-                }
-            ],
-            person_id="dummy_alice",
-            source_path="data/processed/dummy_alice/History/visit.pdf",
-        )
+    _accept(
+        conn,
+        vault_root,
+        [
+            {
+                "description": "Type 2 diabetes",
+                "category": "diagnosis",
+                "icd_10_code": "E11",
+                "recorded_date": "2021-01-15",
+            },
+            {"description": "Colonoscopy", "category": "procedure", "recorded_date": "2021-01-15"},
+        ],
+        key,
+    )
 
-        report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        assert report.exists()
-        content = report.read_text(encoding="utf-8")
-        assert "Asthma" in content
-        assert "J45" in content
-        assert "## Medical Areas" in content
-        assert "#### Asthma (ICD-10 J45)" in content
-        assert "Reported on: 2021-01-15" in content
+    export_path = vault_root / "Records" / "dummy_alice" / "Reports" / "fhir-export.json"
+    bundle = json.loads(export_path.read_text(encoding="utf-8"))
+    conditions = [
+        entry["resource"]
+        for entry in bundle["entry"]
+        if entry["resource"]["resourceType"] == "Condition"
+    ]
+    assert [condition["code"]["text"] for condition in conditions] == ["Type 2 diabetes"]
+    assert conditions[0]["code"]["coding"][0]["code"] == "E11"
 
 
-def test_accept_history_candidates_refreshes_fhir_conditions() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
-        _write_person_note(vault_root)
-        note_path = _make_history_note_full(
-            history_dir,
-            "2021-01-15-visit-history-review.md",
-            event_date="2021-01-15",
-            title="Annual Visit",
-            source_file_name="visit.pdf",
-        )
-        conn = _make_db()
-        conn.execute("INSERT INTO persons (id, display_name) VALUES ('dummy_alice', 'Dummy Alice')")
+@pytest.mark.parametrize(
+    "rows", [[], [{"description": "", "category": "diagnosis"}]], ids=["empty", "no-description"]
+)
+def test_accept_history_candidates_rejects_invalid_rows(
+    tmp_path: Path, rows: list[dict[str, Any]]
+) -> None:
+    vault_root, _ = _scaffold(tmp_path, "dummy_alice")
+    conn = _make_db()
+    key = _make_review_record(conn)
 
-        accept_history_candidates(
-            conn=conn,
-            vault_root=vault_root,
-            note_path=note_path,
-            accepted_rows=[
-                {
-                    "description": "Type 2 diabetes",
-                    "category": "diagnosis",
-                    "icd_10_code": "E11",
-                    "recorded_date": "2021-01-15",
-                },
-                {
-                    "description": "Colonoscopy",
-                    "category": "procedure",
-                    "recorded_date": "2021-01-15",
-                },
-            ],
-            person_id="dummy_alice",
-            source_path="data/processed/dummy_alice/History/visit.pdf",
-        )
+    with pytest.raises(HistorySyncError):
+        _accept(conn, vault_root, rows, key)
 
-        export_path = vault_root / "Records" / "dummy_alice" / "Reports" / "fhir-export.json"
-        bundle = json.loads(export_path.read_text(encoding="utf-8"))
-        conditions = [
-            entry["resource"]
-            for entry in bundle["entry"]
-            if entry["resource"]["resourceType"] == "Condition"
-        ]
-        assert [condition["code"]["text"] for condition in conditions] == ["Type 2 diabetes"]
-        assert conditions[0]["code"]["coding"][0]["code"] == "E11"
-
-
-def test_accept_history_candidates_raises_on_empty_rows() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
-        note_path = _make_history_note_full(
-            history_dir,
-            "2021-01-15-visit-history-review.md",
-            event_date="2021-01-15",
-            title="Visit",
-            source_file_name="v.pdf",
-        )
-        conn = _make_db()
-        try:
-            accept_history_candidates(
-                conn=conn,
-                vault_root=vault_root,
-                note_path=note_path,
-                accepted_rows=[],
-                person_id="dummy_alice",
-                source_path="data/processed/dummy_alice/History/v.pdf",
-            )
-            raise AssertionError("Expected HistorySyncError for empty accepted_rows")
-        except HistorySyncError:
-            pass
-
-
-def test_accept_history_candidates_raises_on_missing_description() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
-        note_path = _make_history_note_full(
-            history_dir,
-            "2021-01-15-visit-history-review.md",
-            event_date="2021-01-15",
-            title="Visit",
-            source_file_name="v.pdf",
-        )
-        conn = _make_db()
-        try:
-            accept_history_candidates(
-                conn=conn,
-                vault_root=vault_root,
-                note_path=note_path,
-                accepted_rows=[{"description": "", "category": "diagnosis"}],
-                person_id="dummy_alice",
-                source_path="data/processed/dummy_alice/History/v.pdf",
-            )
-            raise AssertionError("Expected HistorySyncError for empty description")
-        except HistorySyncError:
-            pass
+    record = load_history_record(conn, *key)
+    assert record is not None
+    assert record["verification_status"] == "needs_review"
 
 
 def test_write_medical_history_summary_report_shows_accepted_facts() -> None:
@@ -1888,265 +1762,251 @@ def test_write_medical_history_summary_report_ignores_deleted_no_fact_notes() ->
         assert not report.exists()
 
 
-def test_accept_history_candidates_persists_value_unit_confidence() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
-        note_path = _make_history_note_full(
-            history_dir,
-            "2021-01-15-visit-history-review.md",
-            event_date="2021-01-15",
-            title="Visit",
-            source_file_name="visit.pdf",
-        )
-        conn = _make_db()
+def test_accept_history_candidates_persists_value_unit_confidence(tmp_path: Path) -> None:
+    vault_root, _ = _scaffold(tmp_path, "dummy_alice")
+    conn = _make_db()
+    key = _make_review_record(conn)
 
-        accept_history_candidates(
-            conn=conn,
-            vault_root=vault_root,
-            note_path=note_path,
-            accepted_rows=[
-                {
-                    "description": "Weight",
-                    "category": "vital_sign",
-                    "recorded_date": "2021-01-15",
-                    "value": "200.2",
-                    "unit": "lbs",
-                    "confidence": "high",
-                },
-                {
-                    "description": "GERD",
-                    "category": "diagnosis",
-                    "icd_10_code": "K21.9",
-                    "recorded_date": "2021-01-15",
-                    "confidence": "medium",
-                },
-            ],
-            person_id="dummy_alice",
-            source_path="data/processed/dummy_alice/History/visit.pdf",
-        )
-
-        text = note_path.read_text(encoding="utf-8")
-        fm_end = text.find("\n---", 3)
-        fm = yaml.safe_load(text[3:fm_end])
-        facts = fm["accepted_facts"]
-
-        # value/unit/confidence round-tripped into front matter
-        weight = next(f for f in facts if f["description"] == "Weight")
-        assert weight["value"] == "200.2"
-        assert weight["unit"] == "lbs"
-        assert weight["confidence"] == "high"
-
-
-def test_auto_accept_history_review_notes_refreshes_existing_accepted_notes_when_requested() -> (
-    None
-):
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
-        _write_person_note(vault_root)
-        note_path = history_dir / "2021-01-15-visit-history-review.md"
-        note_path.write_text(
-            (
-                "---\n"
-                "person_id: dummy_alice\n"
-                "record_type: history\n"
-                "source_file_name: archive.zip#DOC0001.XML\n"
-                "source_path: data/processed/dummy_alice/HealthSummary/archive.zip#DOC0001.XML\n"
-                "event_date: 2021-01-15\n"
-                "title: Summary of Care\n"
-                "verification_status: accepted\n"
-                "accepted_facts:\n"
-                "  - description: stale combined fact\n"
-                "    category: screening\n"
-                "    recorded_date: 2021-01-15\n"
-                "---\n\n"
-                "# History Review\n\n"
-                "## Accepted Structured Facts\n\n"
-                "- stale\n\n"
-                "### Visit Diagnoses\n"
-                "Mixed hyperlipidemia - Primary Encounter for screening mammogram "
-                "for malignant neoplasm of breast\n"
-            ),
-            encoding="utf-8",
-        )
-        conn = _make_db()
-
-        sync_person_record_tables(conn, vault_root, "dummy_alice")
-
-        accepted_notes, unresolved_notes = auto_accept_history_review_notes_for_source_prefix(
-            conn=conn,
-            vault_root=vault_root,
-            person_id="dummy_alice",
-            source_path_prefix="data/processed/dummy_alice/HealthSummary/archive.zip#",
-            refresh_existing=True,
-        )
-
-        assert accepted_notes == 1
-        assert unresolved_notes == 0
-        text = note_path.read_text(encoding="utf-8")
-        assert "stale combined fact" not in text
-        assert "Mixed hyperlipidemia" in text
-        assert "## Review" not in text
-
-
-def test_auto_accept_history_review_notes_uses_ai_for_semantically_hard_notes_when_available() -> (
-    None
-):
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
-        _write_person_note(vault_root)
-        note_path = history_dir / "2021-01-15-visit-history-review.md"
-        note_path.write_text(
-            (
-                "---\n"
-                "person_id: dummy_alice\n"
-                "record_type: history\n"
-                "source_file_name: archive.zip#DOC0001.XML\n"
-                "source_path: data/processed/dummy_alice/HealthSummary/archive.zip#DOC0001.XML\n"
-                "event_date: 2021-01-15\n"
-                "title: Summary of Care\n"
-                "verification_status: needs_review\n"
-                "---\n\n"
-                "# History Review\n\n"
-                "### Visit Diagnoses\n"
-                "Mixed hyperlipidemia - Primary Encounter for screening mammogram "
-                "for malignant neoplasm of breast\n"
-            ),
-            encoding="utf-8",
-        )
-        conn = _make_db()
-        fact_interpreter = StaticFactInterpreter(
+    _accept(
+        conn,
+        vault_root,
+        [
             {
-                note_path.name: _history_fact_extraction_payload(
-                    document_date="2021-01-15",
-                    facts=[
-                        {
-                            "description": "Mixed hyperlipidemia",
-                            "category": "diagnosis",
-                            "recorded_date": "2021-01-15",
-                            "confidence": 0.99,
-                            "evidence_snippet": "Mixed hyperlipidemia",
-                        },
-                        {
-                            "description": (
-                                "Encounter for screening mammogram for malignant neoplasm of breast"
-                            ),
-                            "category": "screening",
-                            "recorded_date": "2021-01-15",
-                            "confidence": 0.88,
-                            "evidence_snippet": "screening mammogram",
-                        },
-                    ],
-                )
-            }
-        )
+                "description": "Weight",
+                "category": "vital_sign",
+                "recorded_date": "2021-01-15",
+                "value": "200.2",
+                "unit": "lbs",
+                "confidence": "high",
+            },
+            {
+                "description": "GERD",
+                "category": "diagnosis",
+                "icd_10_code": "K21.9",
+                "recorded_date": "2021-01-15",
+                "confidence": "medium",
+            },
+        ],
+        key,
+    )
 
-        sync_person_record_tables(conn, vault_root, "dummy_alice")
+    record = load_history_record(conn, *key)
+    assert record is not None
+    weight = next(f for f in record["accepted_facts"] if f["description"] == "Weight")
+    assert weight["value"] == "200.2"
+    assert weight["unit"] == "lbs"
+    assert weight["confidence"] == "high"
 
-        accepted_notes, unresolved_notes = auto_accept_history_review_notes_for_source_prefix(
+
+_ARCHIVE_PREFIX = "data/processed/dummy_alice/HealthSummary/archive.zip#"
+_MIXED_DIAGNOSES = (
+    "Mixed hyperlipidemia - Primary Encounter for screening mammogram "
+    "for malignant neoplasm of breast"
+)
+
+
+def _archive_review_record(
+    conn: sqlite3.Connection,
+    tmp_path: Path,
+    *,
+    verification_status: str = "needs_review",
+    accepted_facts: list[dict[str, Any]] | None = None,
+) -> tuple[str, str]:
+    """A History record for an archive member whose Visit Diagnoses are plain text."""
+    source = _write_ccda_archive(
+        tmp_path / "data" / "processed" / "dummy_alice" / "HealthSummary" / "archive.zip",
+        "DOC0001.XML",
+        "<component><structuredBody><component><section>"
+        f"<title>Visit Diagnoses</title><text>{_MIXED_DIAGNOSES}</text>"
+        "</section></component></structuredBody></component>",
+    )
+    replace_history_record(
+        conn,
+        {
+            "source_path": source,
+            "event_date": "2021-01-15",
+            "person_id": "dummy_alice",
+            "title": "Summary of Care",
+            "source_file_name": "archive.zip#DOC0001.XML",
+            "verification_status": verification_status,
+        },
+        accepted=accepted_facts or [],
+    )
+    return source, "2021-01-15"
+
+
+def test_auto_accept_history_reviews_refreshes_existing_accepted_records_when_requested(
+    tmp_path: Path,
+) -> None:
+    vault_root, _ = _scaffold(tmp_path, "dummy_alice")
+    _write_person_note(vault_root)
+    conn = _make_db()
+    key = _archive_review_record(
+        conn,
+        tmp_path,
+        verification_status="accepted",
+        accepted_facts=[{"description": "stale combined fact", "category": "screening"}],
+    )
+
+    accepted, unresolved = auto_accept_history_reviews_for_source_prefix(
+        conn=conn,
+        vault_root=vault_root,
+        person_id="dummy_alice",
+        source_path_prefix=_ARCHIVE_PREFIX,
+        refresh_existing=True,
+    )
+
+    assert (accepted, unresolved) == (1, 0)
+    record = load_history_record(conn, *key)
+    assert record is not None
+    descriptions = [fact["description"] for fact in record["accepted_facts"]]
+    assert "stale combined fact" not in descriptions
+    assert "Mixed hyperlipidemia" in descriptions
+
+
+def test_auto_accept_history_reviews_use_ai_for_semantically_hard_records_when_available(
+    tmp_path: Path,
+) -> None:
+    vault_root, _ = _scaffold(tmp_path, "dummy_alice")
+    _write_person_note(vault_root)
+    conn = _make_db()
+    key = _archive_review_record(conn, tmp_path)
+    fact_interpreter = StaticFactInterpreter(
+        {
+            key[0]: _history_fact_extraction_payload(
+                document_date="2021-01-15",
+                facts=[
+                    {
+                        "description": "Mixed hyperlipidemia",
+                        "category": "diagnosis",
+                        "recorded_date": "2021-01-15",
+                        "confidence": 0.99,
+                        "evidence_snippet": "Mixed hyperlipidemia",
+                    },
+                    {
+                        "description": (
+                            "Encounter for screening mammogram for malignant neoplasm of breast"
+                        ),
+                        "category": "screening",
+                        "recorded_date": "2021-01-15",
+                        "confidence": 0.88,
+                        "evidence_snippet": "screening mammogram",
+                    },
+                ],
+            )
+        }
+    )
+
+    accepted, unresolved = auto_accept_history_reviews_for_source_prefix(
+        conn=conn,
+        vault_root=vault_root,
+        person_id="dummy_alice",
+        source_path_prefix=_ARCHIVE_PREFIX,
+        fact_interpreter=fact_interpreter,
+    )
+
+    assert (accepted, unresolved) == (1, 0)
+    record = load_history_record(conn, *key)
+    assert record is not None
+    assert record["extraction_mode"] == "clinical_interpreter"
+    confidence = {fact["description"]: fact["confidence"] for fact in record["accepted_facts"]}
+    assert confidence["Mixed hyperlipidemia"] in {"high", "medium"}
+    assert (
+        confidence["Encounter for screening mammogram for malignant neoplasm of breast"] == "medium"
+    )
+
+
+def test_auto_accept_history_reviews_fail_closed_without_the_retained_source(
+    tmp_path: Path,
+) -> None:
+    vault_root, _ = _scaffold(tmp_path, "dummy_alice")
+    conn = _make_db()
+    key = _archive_review_record(conn, tmp_path)
+    (tmp_path / "data" / "processed" / "dummy_alice" / "HealthSummary" / "archive.zip").unlink()
+
+    with pytest.raises(HistorySyncError, match="retained history source is unavailable"):
+        auto_accept_history_reviews_for_source_prefix(
             conn=conn,
             vault_root=vault_root,
             person_id="dummy_alice",
-            source_path_prefix="data/processed/dummy_alice/HealthSummary/archive.zip#",
-            fact_interpreter=fact_interpreter,
+            source_path_prefix=_ARCHIVE_PREFIX,
         )
 
-        assert accepted_notes == 1
-        assert unresolved_notes == 0
-        text = note_path.read_text(encoding="utf-8")
-        assert "Mixed hyperlipidemia" in text
-        assert "Encounter for screening mammogram for malignant neoplasm of breast" in text
-        assert "confidence: medium" in text
+    record = load_history_record(conn, *key)
+    assert record is not None
+    assert record["verification_status"] == "needs_review"
 
 
 def test_auto_accept_history_routes_semantic_immunization_through_domain_steward(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
-        _write_person_note(vault_root)
-        processed_root = tmp_path / "isolated-processed"
-        source_path = processed_root / "dummy_alice" / "History" / "vaccine-history.pdf"
-        source_path.parent.mkdir(parents=True)
-        source_path.write_bytes(b"synthetic vaccine history")
-        canonical_source = "data/processed/dummy_alice/History/vaccine-history.pdf"
-        note_path = history_dir / "2099-01-15-vaccine-history-review.md"
-        note_path.write_text(
-            (
-                "---\n"
-                "person_id: dummy_alice\n"
-                "record_type: history\n"
-                "source_file_name: vaccine-history.pdf\n"
-                f"source_path: {canonical_source}\n"
-                "event_date: 2099-01-15\n"
-                "title: Vaccine History\n"
-                "verification_status: needs_review\n"
-                "---\n\n"
-                "# History Review\n\n"
-                "### Allergies\n\n"
-                "No known allergies documented\n\n"
-                "Synthetic vaccine entry\n"
-            ),
-            encoding="utf-8",
-        )
-        fact_interpreter = StaticFactInterpreter(
-            {
-                note_path.name: _history_fact_extraction_payload(
-                    document_date="2099-01-15",
-                    facts=[
-                        {
-                            "description": "Synthetic vaccine",
-                            "category": "immunization",
-                            "recorded_date": "2099-01-15",
-                            "cvx_code": "999",
-                            "lot_number": "SYNTHETIC",
-                            "confidence": 0.99,
-                            "evidence_snippet": "Synthetic vaccine entry",
-                        }
-                    ],
-                )
-            }
-        )
-        captured: dict[str, Any] = {}
+    vault_root, _ = _scaffold(tmp_path, "dummy_alice")
+    _write_person_note(vault_root)
+    processed_root = tmp_path / "isolated-processed"
+    source_file = processed_root / "dummy_alice" / "History" / "vaccine-history.xml"
+    source_file.parent.mkdir(parents=True)
+    _make_ccda_xml(source_file, title="Vaccine History", date="20990115")
+    canonical_source = "data/processed/dummy_alice/History/vaccine-history.xml"
+    conn = _make_db()
+    _make_review_record(
+        conn,
+        source_path=canonical_source,
+        source_file_name="vaccine-history.xml",
+        event_date="2099-01-15",
+    )
+    fact_interpreter = StaticFactInterpreter(
+        {
+            canonical_source: _history_fact_extraction_payload(
+                document_date="2099-01-15",
+                facts=[
+                    {
+                        "description": "Synthetic vaccine",
+                        "category": "immunization",
+                        "recorded_date": "2099-01-15",
+                        "cvx_code": "999",
+                        "lot_number": "SYNTHETIC",
+                        "confidence": 0.99,
+                        "evidence_snippet": "Synthetic vaccine entry",
+                    }
+                ],
+            )
+        }
+    )
+    captured: dict[str, Any] = {}
 
-        def fake_persist_immunization_rows(**kwargs: Any) -> None:
-            captured.update(kwargs)
+    def fake_persist_immunization_rows(**kwargs: Any) -> None:
+        captured.update(kwargs)
 
-        monkeypatch.setattr(
-            "famed.immunization_sync.persist_immunization_rows",
-            fake_persist_immunization_rows,
-        )
-        conn = _make_db()
+    monkeypatch.setattr(
+        "famed.immunization_sync.persist_immunization_rows",
+        fake_persist_immunization_rows,
+    )
 
-        sync_person_record_tables(conn, vault_root, "dummy_alice")
+    accepted, unresolved = auto_accept_history_reviews_for_source_prefix(
+        conn=conn,
+        vault_root=vault_root,
+        person_id="dummy_alice",
+        source_path_prefix=canonical_source,
+        fact_interpreter=fact_interpreter,
+        processed_root=processed_root,
+    )
 
-        accepted_notes, unresolved_notes = auto_accept_history_review_notes_for_source_prefix(
-            conn=conn,
-            vault_root=vault_root,
-            person_id="dummy_alice",
-            source_path_prefix=canonical_source,
-            fact_interpreter=fact_interpreter,
-            processed_root=processed_root,
-        )
-
-        assert accepted_notes == 1
-        assert unresolved_notes == 0
-        assert captured["processed_source_path"] == canonical_source
-        assert captured["source_type"] == "history_extract"
-        assert captured["rows"] == [
-            {
-                "person_id": "dummy_alice",
-                "vaccine_name": "Synthetic vaccine",
-                "cvx_code": "999",
-                "administered_date": "2099-01-15",
-                "status": "completed",
-                "lot_number": "SYNTHETIC",
-                "evidence_snippet": "Synthetic vaccine entry",
-            }
-        ]
+    assert (accepted, unresolved) == (1, 0)
+    assert captured["source_file"] == source_file.resolve()
+    assert captured["processed_source_path"] == canonical_source
+    assert captured["source_type"] == "history_extract"
+    assert captured["document_date"] == "2099-01-15"
+    assert captured["rows"] == [
+        {
+            "person_id": "dummy_alice",
+            "vaccine_name": "Synthetic vaccine",
+            "cvx_code": "999",
+            "administered_date": "2099-01-15",
+            "status": "completed",
+            "lot_number": "SYNTHETIC",
+            "evidence_snippet": "Synthetic vaccine entry",
+        }
+    ]
 
 
 def test_write_medical_history_summary_report_shows_value_unit_confidence() -> None:
@@ -2287,401 +2147,258 @@ def test_history_support_context_skips_needs_review_vitals() -> None:
     ]
 
 
-def test_extract_structured_history_facts_from_note_parses_vitals_and_visit_diagnoses() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        _, history_dir = _scaffold(tmp_path, "dummy_alice")
-        note_path = history_dir / "2021-01-15-visit-history-review.md"
-        note_path.write_text(
-            "---\n"
-            "person_id: dummy_alice\n"
-            "record_type: history\n"
-            "source_file_name: summary.xml\n"
-            "source_path: data/processed/dummy_alice/HealthSummary/summary.zip#DOC0001.XML\n"
-            "event_date: 2021-01-15\n"
-            "title: Summary of Care\n"
-            "verification_status: needs_review\n"
-            "---\n\n"
-            "# History Review\n\n"
-            "### Allergies\n\n"
-            "No known active allergies documented as of this encounter.\n\n"
-            "### Last Filed Vital Signs\n\n"
+def _review_document(*sections: tuple[str, str]) -> HistoryReviewDocument:
+    return HistoryReviewDocument(
+        title="Summary of Care",
+        document_date=None,
+        patient_given_names=(),
+        patient_family_name=None,
+        patient_birth_year=None,
+        sections=tuple(HistoryReviewSection(title=title, text=text) for title, text in sections),
+    )
+
+
+def _write_ccda_archive(archive_path: Path, member: str, body: str) -> str:
+    """Write a one-member C-CDA archive; return the member's canonical source reference."""
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr(
+            member,
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<ClinicalDocument xmlns="urn:hl7-org:v3">'
+            f"{body}"
+            "</ClinicalDocument>",
+        )
+    return f"data/processed/dummy_alice/HealthSummary/{archive_path.name}#{member}"
+
+
+def _visit_diagnoses_body(rows: str) -> str:
+    return (
+        "<component><structuredBody><component><section>"
+        "<title>Visit Diagnoses</title>"
+        f"<text><table><thead><tr><th>Diagnosis</th></tr></thead><tbody>{rows}</tbody>"
+        "</table><footnote>documented in this encounter</footnote></text>"
+        "</section></component></structuredBody></component>"
+    )
+
+
+def _extract_from_source(
+    vault_root: Path,
+    source_path: str,
+    event_date: str,
+    *,
+    processed_root: Path | None = None,
+) -> list[dict[str, Any]]:
+    _, document, ccda_root = load_retained_history_document(
+        vault_root, source_path, processed_root=processed_root
+    )
+    return extract_structured_history_facts(document, event_date=event_date, ccda_root=ccda_root)
+
+
+def test_extract_structured_history_facts_parses_vitals_and_visit_diagnoses() -> None:
+    document = _review_document(
+        ("Allergies", "No known active allergies documented as of this encounter."),
+        (
+            "Last Filed Vital Signs",
             "Pulse 76 09/13/2015 8:38 AM PDT Respiratory Rate 14 09/13/2015 8:38 AM PDT "
             "Oxygen Saturation 99% 09/13/2015 8:38 AM PDT Weight 86.6 kg (191 lb) "
-            "Height 181.6 cm (5' 11.5\") Body Mass Index 26.27 documented in this encounter\n\n"
-            "### Visit Diagnoses\n\n"
+            "Height 181.6 cm (5' 11.5\") Body Mass Index 26.27 documented in this encounter",
+        ),
+        (
+            "Visit Diagnoses",
             "Diagnosis Start Date Pain in left wrist 9/13/2015 Encounter for "
-            "screening for malignant neoplasm of colon 9/13/2015 as of 05/30/2023\n",
-            encoding="utf-8",
-        )
+            "screening for malignant neoplasm of colon 9/13/2015 as of 05/30/2023",
+        ),
+    )
 
-        facts = extract_structured_history_facts_from_note(note_path)
+    facts = extract_structured_history_facts(document, event_date="2021-01-15")
 
-        descriptions = {str(fact["description"]) for fact in facts}
-        assert "No known allergies documented" in descriptions
-        assert "Pulse" in descriptions
-        assert "Respiratory rate" in descriptions
-        assert "O2 saturation" in descriptions
-        assert "Weight" in descriptions
-        assert "Height" in descriptions
-        assert "BMI" in descriptions
-        assert "Pain in left wrist" in descriptions
-        assert "Encounter for screening for malignant neoplasm of colon" in descriptions
-        assert "as of" not in descriptions
-        assert all(
-            fact["confidence"] == "medium"
-            for fact in facts
-            if fact["description"]
-            in {"Pulse", "Respiratory rate", "O2 saturation", "Weight", "Height", "BMI"}
-        )
+    descriptions = {str(fact["description"]) for fact in facts}
+    assert "No known allergies documented" in descriptions
+    assert "Pulse" in descriptions
+    assert "Respiratory rate" in descriptions
+    assert "O2 saturation" in descriptions
+    assert "Weight" in descriptions
+    assert "Height" in descriptions
+    assert "BMI" in descriptions
+    assert "Pain in left wrist" in descriptions
+    assert "Encounter for screening for malignant neoplasm of colon" in descriptions
+    assert "as of" not in descriptions
+    assert all(
+        fact["confidence"] == "medium"
+        for fact in facts
+        if fact["description"]
+        in {"Pulse", "Respiratory rate", "O2 saturation", "Weight", "Height", "BMI"}
+    )
 
 
 def test_extract_history_facts_parses_active_problems_and_undated_visit_diagnoses() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        _, history_dir = _scaffold(tmp_path, "dummy_alice")
-        note_path = history_dir / "2020-08-30-visit-history-review.md"
-        note_path.write_text(
-            "---\n"
-            "person_id: dummy_alice\n"
-            "record_type: history\n"
-            "source_file_name: summary.xml\n"
-            "source_path: data/processed/dummy_alice/HealthSummary/summary.zip#DOC0001.XML\n"
-            "event_date: 2020-08-30\n"
-            "title: Summary of Care\n"
-            "verification_status: needs_review\n"
-            "---\n\n"
-            "# History Review\n\n"
-            "### Active Problems\n\n"
+    document = _review_document(
+        (
+            "Active Problems",
             "Problem Noted Date Diagnosed Date Former cigarette smoker 08/20/2020 "
             "Hyperlipidemia 12/11/2017 Paroxysmal atrial fibrillation 05/14/2017 "
-            "documented as of this encounter\n\n"
-            "### Visit Diagnoses\n\n"
+            "documented as of this encounter",
+        ),
+        (
+            "Visit Diagnoses",
             "Diagnosis Visual field defects - Primary PCO "
             "(posterior capsular opacification), bilateral "
-            "documented in this encounter\n",
-            encoding="utf-8",
-        )
+            "documented in this encounter",
+        ),
+    )
 
-        facts = extract_structured_history_facts_from_note(note_path)
+    facts = extract_structured_history_facts(document, event_date="2020-08-30")
 
-        descriptions = {str(fact["description"]) for fact in facts}
-        assert "Former cigarette smoker" in descriptions
-        assert "Hyperlipidemia" in descriptions
-        assert "Paroxysmal atrial fibrillation" in descriptions
-        assert "Visual field defects" in descriptions
-        assert "PCO (posterior capsular opacification), bilateral" in descriptions
+    descriptions = {str(fact["description"]) for fact in facts}
+    assert "Former cigarette smoker" in descriptions
+    assert "Hyperlipidemia" in descriptions
+    assert "Paroxysmal atrial fibrillation" in descriptions
+    assert "Visual field defects" in descriptions
+    assert "PCO (posterior capsular opacification), bilateral" in descriptions
 
 
 def test_extract_history_facts_keeps_concatenated_visit_diagnoses_together() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        _, history_dir = _scaffold(tmp_path, "dummy_alice")
-        note_path = history_dir / "2022-06-02-visit-history-review.md"
-        note_path.write_text(
-            "---\n"
-            "person_id: dummy_alice\n"
-            "record_type: history\n"
-            "source_file_name: summary.xml\n"
-            "source_path: data/processed/dummy_alice/HealthSummary/summary.zip#DOC0009.XML\n"
-            "event_date: 2022-06-02\n"
-            "title: Summary of Care\n"
-            "verification_status: needs_review\n"
-            "---\n\n"
-            "# History Review\n\n"
-            "### Visit Diagnoses\n\n"
+    document = _review_document(
+        (
+            "Visit Diagnoses",
             "Diagnosis Brittle nails - Primary Mixed hyperlipidemia "
             "Encounter for screening mammogram for malignant neoplasm of breast "
-            "documented in this encounter\n",
-            encoding="utf-8",
+            "documented in this encounter",
         )
+    )
 
-        facts = extract_structured_history_facts_from_note(note_path)
+    facts = extract_structured_history_facts(document, event_date="2022-06-02")
 
-        descriptions = [str(fact["description"]) for fact in facts]
-        assert descriptions == ["Brittle nails"]
-        categories = {str(fact["description"]): str(fact["category"]) for fact in facts}
-        assert categories["Brittle nails"] == "diagnosis"
-
-
-def test_extract_structured_history_facts_from_note_uses_ccda_table_rows_for_visit_diagnoses() -> (
-    None
-):
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
-        data_root = tmp_path / "data" / "processed" / "dummy_alice" / "HealthSummary"
-        data_root.mkdir(parents=True)
-        archive_path = data_root / "summary.zip"
-        archive_member = "IHE_XDM/Dummy Alice/DOC0001.XML"
-        archive_path.write_bytes(b"")
-        with zipfile.ZipFile(archive_path, "w") as archive:
-            archive.writestr(
-                archive_member,
-                (
-                    '<?xml version="1.0" encoding="UTF-8"?>'
-                    '<ClinicalDocument xmlns="urn:hl7-org:v3">'
-                    '  <effectiveTime value="20210220"/>'
-                    "  <recordTarget><patientRole><patient>"
-                    "    <name><given>Dummy Alice</given><family>Test</family></name>"
-                    '    <birthTime value="19370211"/>'
-                    "  </patient></patientRole></recordTarget>"
-                    "  <component><structuredBody><component><section>"
-                    "    <title>Visit Diagnoses</title>"
-                    "    <text><table><thead><tr><th>Diagnosis</th></tr></thead><tbody>"
-                    "      <tr><td><paragraph><content>Shortness of breath</content>"
-                    "<content> - Primary</content></paragraph></td></tr>"
-                    "      <tr><td><paragraph><content>Elevated blood pressure "
-                    "reading</content></paragraph></td></tr>"
-                    "      <tr><td><paragraph><content>Nausea</content></paragraph></td></tr>"
-                    "    </tbody></table><footnote>documented in this encounter</footnote></text>"
-                    "  </section></component></structuredBody></component>"
-                    "</ClinicalDocument>"
-                ),
-            )
-
-        note_path = history_dir / "2021-02-20-visit-history-review.md"
-        note_path.write_text(
-            "---\n"
-            "person_id: dummy_alice\n"
-            "record_type: history\n"
-            "source_file_name: summary.zip#DOC0001.XML\n"
-            "source_path: data/processed/dummy_alice/HealthSummary/"
-            f"{archive_path.name}#{archive_member}\n"
-            "event_date: 2021-02-20\n"
-            "title: Summary of Care\n"
-            "verification_status: needs_review\n"
-            "---\n\n"
-            "# History Review\n\n"
-            "### Visit Diagnoses\n\n"
-            "Diagnosis Shortness of breath - Primary Elevated blood pressure reading "
-            "Nausea documented in this encounter\n",
-            encoding="utf-8",
-        )
-
-        facts = extract_structured_history_facts_from_note(note_path)
-
-        descriptions = [str(fact["description"]) for fact in facts]
-        assert descriptions == [
-            "Shortness of breath",
-            "Elevated blood pressure reading",
-            "Nausea",
-        ]
+    descriptions = [str(fact["description"]) for fact in facts]
+    assert descriptions == ["Brittle nails"]
+    categories = {str(fact["description"]): str(fact["category"]) for fact in facts}
+    assert categories["Brittle nails"] == "diagnosis"
 
 
-def test_extract_history_facts_resolves_archive_from_explicit_processed_root() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        _, history_dir = _scaffold(tmp_path / "isolated-vault", "dummy_alice")
-        processed_root = tmp_path / "isolated-processed"
-        archive_path = processed_root / "dummy_alice" / "HealthSummary" / "summary.zip"
-        archive_path.parent.mkdir(parents=True)
-        archive_member = "IHE_XDM/Dummy Alice/DOC0001.XML"
-        with zipfile.ZipFile(archive_path, "w") as archive:
-            archive.writestr(
-                archive_member,
-                (
-                    '<?xml version="1.0" encoding="UTF-8"?>'
-                    '<ClinicalDocument xmlns="urn:hl7-org:v3">'
-                    "  <component><structuredBody><component><section>"
-                    "    <title>Visit Diagnoses</title>"
-                    "    <text><table><thead><tr><th>Diagnosis</th></tr></thead><tbody>"
-                    "      <tr><td>Sample Condition Alpha</td></tr>"
-                    "      <tr><td>Sample Condition Beta</td></tr>"
-                    "    </tbody></table></text>"
-                    "  </section></component></structuredBody></component>"
-                    "</ClinicalDocument>"
-                ),
-            )
+def test_extract_structured_history_facts_uses_ccda_table_rows_for_visit_diagnoses(
+    tmp_path: Path,
+) -> None:
+    vault_root, _ = _scaffold(tmp_path, "dummy_alice")
+    source = _write_ccda_archive(
+        tmp_path / "data" / "processed" / "dummy_alice" / "HealthSummary" / "summary.zip",
+        "IHE_XDM/Dummy Alice/DOC0001.XML",
+        _visit_diagnoses_body(
+            "<tr><td><paragraph><content>Shortness of breath</content>"
+            "<content> - Primary</content></paragraph></td></tr>"
+            "<tr><td><paragraph><content>Elevated blood pressure "
+            "reading</content></paragraph></td></tr>"
+            "<tr><td><paragraph><content>Nausea</content></paragraph></td></tr>"
+        ),
+    )
 
-        note_path = history_dir / "2099-01-15-summary-history-review.md"
-        note_path.write_text(
-            "---\n"
-            "person_id: dummy_alice\n"
-            "record_type: history\n"
-            "source_file_name: summary.zip#DOC0001.XML\n"
-            "source_path: data/processed/dummy_alice/HealthSummary/"
-            f"{archive_path.name}#{archive_member}\n"
-            "event_date: 2099-01-15\n"
-            "verification_status: needs_review\n"
-            "---\n\n"
-            "# History Review\n\n"
-            "### Visit Diagnoses\n\n"
-            "Sample Condition Alpha Sample Condition Beta\n",
-            encoding="utf-8",
-        )
+    facts = _extract_from_source(vault_root, source, "2021-02-20")
 
-        facts = extract_structured_history_facts_from_note(
-            note_path,
+    assert [str(fact["description"]) for fact in facts] == [
+        "Shortness of breath",
+        "Elevated blood pressure reading",
+        "Nausea",
+    ]
+
+
+def test_extract_history_facts_resolves_archive_from_explicit_processed_root(
+    tmp_path: Path,
+) -> None:
+    vault_root, _ = _scaffold(tmp_path / "isolated-vault", "dummy_alice")
+    processed_root = tmp_path / "isolated-processed"
+    source = _write_ccda_archive(
+        processed_root / "dummy_alice" / "HealthSummary" / "summary.zip",
+        "IHE_XDM/Dummy Alice/DOC0001.XML",
+        _visit_diagnoses_body(
+            "<tr><td>Sample Condition Alpha</td></tr><tr><td>Sample Condition Beta</td></tr>"
+        ),
+    )
+
+    facts = _extract_from_source(vault_root, source, "2099-01-15", processed_root=processed_root)
+
+    assert [fact["description"] for fact in facts] == [
+        "Sample Condition Alpha",
+        "Sample Condition Beta",
+    ]
+
+
+def test_retained_history_source_fails_closed_when_missing(tmp_path: Path) -> None:
+    vault_root, _ = _scaffold(tmp_path / "isolated-vault", "dummy_alice")
+    processed_root = tmp_path / "isolated-processed"
+    processed_root.mkdir()
+    source = "data/processed/dummy_alice/HealthSummary/missing.zip#DOC0001.XML"
+
+    for root in (processed_root, None):
+        with pytest.raises(HistorySyncError, match="retained history source is unavailable"):
+            load_retained_history_document(vault_root, source, processed_root=root)
+
+
+def test_retained_history_source_rejects_provenance_escape_from_processed_root(
+    tmp_path: Path,
+) -> None:
+    vault_root, _ = _scaffold(tmp_path / "isolated-vault", "dummy_alice")
+    processed_root = tmp_path / "isolated-processed"
+    processed_root.mkdir()
+
+    with pytest.raises(HistorySyncError, match="escapes configured processed root"):
+        load_retained_history_document(
+            vault_root,
+            "data/processed/../outside.zip#DOC0001.XML",
             processed_root=processed_root,
         )
 
-        assert [fact["description"] for fact in facts] == [
-            "Sample Condition Alpha",
-            "Sample Condition Beta",
-        ]
+
+def test_ccda_visit_diagnoses_uses_per_row_start_date_not_event_date(tmp_path: Path) -> None:
+    vault_root, _ = _scaffold(tmp_path, "dummy_alice")
+    source = _write_ccda_archive(
+        tmp_path / "data" / "processed" / "dummy_alice" / "HealthSummary" / "summary.zip",
+        "IHE_XDM/Dummy Alice/DOC0001.XML",
+        "<component><structuredBody><component><section>"
+        "<title>Visit Diagnoses</title>"
+        "<text><table>"
+        "<thead><tr><th>Diagnosis</th><th>Start Date</th></tr></thead>"
+        "<tbody>"
+        "<tr><td><paragraph><content>Hypertension</content></paragraph></td>"
+        "<td>3/15/2017</td></tr>"
+        "<tr><td><paragraph><content>Encounter for annual physical exam"
+        "</content></paragraph></td><td>2/12/2023</td></tr>"
+        "</tbody>"
+        "</table></text>"
+        "</section></component></structuredBody></component>",
+    )
+
+    facts = _extract_from_source(vault_root, source, "2023-06-03")
+
+    by_desc = {str(f["description"]): f for f in facts}
+    assert by_desc["Hypertension"]["recorded_date"] == "2017-03-15"
+    assert by_desc["Hypertension"]["category"] == "diagnosis"
+    assert by_desc["Encounter for annual physical exam"]["recorded_date"] == "2023-02-12"
+    # Neither entry should use the document submission date
+    assert all(
+        str(f.get("recorded_date")) != "2023-06-03"
+        for f in facts
+        if f.get("category") in {"diagnosis", "screening"}
+    )
 
 
-def test_extract_history_facts_fails_closed_when_configured_archive_is_missing() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        _, history_dir = _scaffold(tmp_path / "isolated-vault", "dummy_alice")
-        processed_root = tmp_path / "isolated-processed"
-        processed_root.mkdir()
-        note_path = history_dir / "2099-01-15-summary-history-review.md"
-        note_path.write_text(
-            "---\n"
-            "person_id: dummy_alice\n"
-            "record_type: history\n"
-            "source_file_name: summary.zip#DOC0001.XML\n"
-            "source_path: data/processed/dummy_alice/HealthSummary/"
-            "missing.zip#DOC0001.XML\n"
-            "event_date: 2099-01-15\n"
-            "verification_status: needs_review\n"
-            "---\n\n"
-            "# History Review\n\n"
-            "### Visit Diagnoses\n\n"
-            "Sample Condition Alpha Sample Condition Beta\n",
-            encoding="utf-8",
-        )
+def test_accept_history_candidates_excluded_low_confidence_round_trip(tmp_path: Path) -> None:
+    vault_root, _ = _scaffold(tmp_path, "dummy_alice")
+    conn = _make_db()
+    key = _make_review_record(conn)
+    rows = [{"description": "Weight", "category": "vital_sign", "confidence": "high"}]
 
-        with pytest.raises(HistorySyncError, match="configured processed root"):
-            extract_structured_history_facts_from_note(
-                note_path,
-                processed_root=processed_root,
-            )
+    _accept(conn, vault_root, rows, key, excluded_low_confidence=3)
 
+    (record,) = load_history_records(conn, "dummy_alice")
+    assert record["excluded_low_confidence_count"] == 3
+    report = (
+        vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
+    ).read_text(encoding="utf-8")
+    assert "3 low-confidence finding(s) were not included" in report
 
-def test_extract_history_facts_rejects_provenance_escape_from_processed_root() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        _, history_dir = _scaffold(tmp_path / "isolated-vault", "dummy_alice")
-        processed_root = tmp_path / "isolated-processed"
-        processed_root.mkdir()
-        note_path = history_dir / "2099-01-15-summary-history-review.md"
-        note_path.write_text(
-            "---\n"
-            "person_id: dummy_alice\n"
-            "record_type: history\n"
-            "source_file_name: outside.zip#DOC0001.XML\n"
-            "source_path: data/processed/../outside.zip#DOC0001.XML\n"
-            "event_date: 2099-01-15\n"
-            "verification_status: needs_review\n"
-            "---\n\n"
-            "# History Review\n\n"
-            "### Visit Diagnoses\n\n"
-            "Sample Condition Alpha\n",
-            encoding="utf-8",
-        )
-
-        with pytest.raises(HistorySyncError, match="escapes configured processed root"):
-            extract_structured_history_facts_from_note(
-                note_path,
-                processed_root=processed_root,
-            )
-
-
-def test_ccda_visit_diagnoses_uses_per_row_start_date_not_event_date() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
-        data_root = tmp_path / "data" / "processed" / "dummy_alice" / "HealthSummary"
-        data_root.mkdir(parents=True)
-        archive_path = data_root / "summary.zip"
-        archive_member = "IHE_XDM/Dummy Alice/DOC0001.XML"
-        with zipfile.ZipFile(archive_path, "w") as archive:
-            archive.writestr(
-                archive_member,
-                (
-                    '<?xml version="1.0" encoding="UTF-8"?>'
-                    '<ClinicalDocument xmlns="urn:hl7-org:v3">'
-                    "  <component><structuredBody><component><section>"
-                    "    <title>Visit Diagnoses</title>"
-                    "    <text><table>"
-                    "      <thead><tr><th>Diagnosis</th><th>Start Date</th></tr></thead>"
-                    "      <tbody>"
-                    "        <tr><td><paragraph><content>Hypertension</content></paragraph></td>"
-                    "            <td>3/15/2017</td></tr>"
-                    "        <tr><td><paragraph><content>Encounter for annual physical exam"
-                    "</content></paragraph></td><td>2/12/2023</td></tr>"
-                    "      </tbody>"
-                    "    </table></text>"
-                    "  </section></component></structuredBody></component>"
-                    "</ClinicalDocument>"
-                ),
-            )
-
-        note_path = history_dir / "2023-06-03-doc-history-review.md"
-        note_path.write_text(
-            "---\n"
-            "person_id: dummy_alice\n"
-            "record_type: history\n"
-            "source_file_name: summary.zip#DOC0001.XML\n"
-            f"source_path: data/processed/dummy_alice/HealthSummary/"
-            f"{archive_path.name}#{archive_member}\n"
-            "event_date: 2023-06-03\n"
-            "title: Continuity of Care\n"
-            "verification_status: needs_review\n"
-            "---\n\n"
-            "# History Review\n\n"
-            "### Visit Diagnoses\n\n"
-            "Hypertension 3/15/2017 Encounter for annual physical exam 2/12/2023\n",
-            encoding="utf-8",
-        )
-
-        facts = extract_structured_history_facts_from_note(note_path)
-
-        by_desc = {str(f["description"]): f for f in facts}
-        assert "Hypertension" in by_desc
-        assert by_desc["Hypertension"]["recorded_date"] == "2017-03-15"
-        assert by_desc["Hypertension"]["category"] == "diagnosis"
-        assert "Encounter for annual physical exam" in by_desc
-        assert by_desc["Encounter for annual physical exam"]["recorded_date"] == "2023-02-12"
-        # Neither entry should use the document submission date
-        assert all(
-            str(f.get("recorded_date")) != "2023-06-03"
-            for f in facts
-            if f.get("category") in {"diagnosis", "screening"}
-        )
-
-
-def test_accept_history_candidates_excluded_low_confidence_round_trip() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
-        note_path = _make_history_note_full(
-            history_dir,
-            "2021-01-15-visit-history-review.md",
-            event_date="2021-01-15",
-            title="Visit",
-            source_file_name="visit.pdf",
-        )
-        conn = _make_db()
-
-        accept_history_candidates(
-            conn=conn,
-            vault_root=vault_root,
-            note_path=note_path,
-            accepted_rows=[
-                {
-                    "description": "Weight",
-                    "category": "vital_sign",
-                    "recorded_date": "2021-01-15",
-                    "value": "200.2",
-                    "unit": "lbs",
-                    "confidence": "high",
-                },
-            ],
-            person_id="dummy_alice",
-            source_path="data/processed/dummy_alice/History/visit.pdf",
-            excluded_low_confidence=3,
-        )
-
-        text = note_path.read_text(encoding="utf-8")
-        fm_end = text.find("\n---", 3)
-        fm = yaml.safe_load(text[3:fm_end])
-        assert fm.get("excluded_low_confidence_count") == 3
-        assert "low-confidence finding(s) not included" in text
+    _accept(conn, vault_root, rows, key)
+    (record,) = load_history_records(conn, "dummy_alice")
+    assert record["excluded_low_confidence_count"] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -2711,18 +2428,6 @@ def test_infer_person_id_from_processed_history_path_outside_root() -> None:
     processed_root = Path("/repo/data/processed")
     source_path = Path("/other/dummy_alice/History/note.xml")
     assert infer_person_id_from_processed_history_path(source_path, processed_root) is None
-
-
-def test_history_note_path_strips_retained_source_date_prefix() -> None:
-    from famed.history_sync import history_note_path
-
-    note_path = history_note_path(
-        Path("/repo/vault/Records/dummy_alice/History"),
-        "2019-10-31",
-        Path("2019-10-31-undated-191031 visitNote.pdf"),
-    )
-
-    assert note_path.name == "2019-10-31-visitnote-history-review.md"
 
 
 def test_processed_history_source_path_strips_existing_date_prefix() -> None:
@@ -2772,48 +2477,44 @@ def test_parse_text_document_date_ignores_birth_date_without_on() -> None:
     assert _parse_text_document_date("Date of birth: March 5, 1962.") is None
 
 
-def test_persist_history_document_review_note_deduplicates_clean_name_collision() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        tmp_path = Path(td)
-        vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
-        conn = _make_db()
-        document = HistoryReviewDocument(
-            title="Visit Summary",
-            document_date="2019-10-31",
-            patient_given_names=("Dummy Alice",),
-            patient_family_name="Example",
-            patient_birth_year=1980,
-            sections=(HistoryReviewSection(title="Reason", text="Follow-up."),),
-        )
+def test_persist_history_document_review_keys_records_by_source_and_date(tmp_path: Path) -> None:
+    vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
+    conn = _make_db()
+    document = HistoryReviewDocument(
+        title="Visit Summary",
+        document_date="2019-10-31",
+        patient_given_names=("Dummy Alice",),
+        patient_family_name="Example",
+        patient_birth_year=1980,
+        sections=(HistoryReviewSection(title="Reason", text="Follow-up."),),
+    )
+    xml_source = "data/processed/dummy_alice/History/2019-10-31-VisitSummary.xml"
+    pdf_source = "data/processed/dummy_alice/History/2019-10-31-visitSummary.pdf"
+    legacy_source = "data/processed/dummy_alice/History/DOC0001.XML"
+    _make_review_record(conn, source_path=legacy_source, event_date="2019-10-31")
 
-        first = persist_history_document_review_note(
+    for source, kind in ((xml_source, "C-CDA"), (pdf_source, "PDF"), (xml_source, "C-CDA")):
+        persist_history_document_review(
             conn=conn,
             vault_root=vault_root,
             person_id="dummy_alice",
-            source_file=Path("221031 VisitSummary.xml"),
-            processed_source_path="data/processed/dummy_alice/History/2019-10-31-VisitSummary.xml",
+            source_file=Path(source),
+            processed_source_path=source,
             checksum="abc",
             source_type="ccda_xml",
             document=document,
-            document_kind="C-CDA",
-        )
-        second = persist_history_document_review_note(
-            conn=conn,
-            vault_root=vault_root,
-            person_id="dummy_alice",
-            source_file=Path("undated-191031 visitSummary.pdf"),
-            processed_source_path="data/processed/dummy_alice/History/2019-10-31-visitSummary.pdf",
-            checksum="def",
-            source_type="history_pdf",
-            document=document,
-            document_kind="PDF",
+            document_kind=kind,
+            legacy_source_paths={legacy_source},
         )
 
-        assert first.name == "2019-10-31-visitsummary-history-review.md"
-        assert second.name == "2019-10-31-visitsummary-pdf-history-review.md"
-        index = (history_dir / "_index.md").read_text(encoding="utf-8")
-        assert "[[2019-10-31-visitsummary-history-review]]" in index
-        assert "[[2019-10-31-visitsummary-pdf-history-review]]" in index
+    records = load_history_records(conn, "dummy_alice")
+    assert [(r["source_path"], r["verification_status"]) for r in records] == [
+        (xml_source, "needs_review"),
+        (pdf_source, "needs_review"),
+    ]
+    assert records[0]["title"] == "Visit Summary"
+    assert list(history_dir.iterdir()) == []
+    assert "Dummy Alice" not in json.dumps(records)
 
 
 # ---------------------------------------------------------------------------
@@ -3563,7 +3264,7 @@ def test_parse_ccda_review_document_prefers_document_effective_time_over_service
     assert document.document_date == "2023-05-30"
 
 
-def test_reprocess_retained_history_source_xml_creates_note_and_audit(
+def test_reprocess_retained_history_source_xml_creates_record_and_audit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from famed import history_sync
@@ -3625,18 +3326,13 @@ def test_reprocess_retained_history_source_xml_creates_note_and_audit(
         assert result.imported_rows == 1
         assert result.affected_person_ids == {"dummy_alice"}
 
-        # Vault note created under History/
-        history_notes = [
-            p
-            for p in (vault_root / "Records" / "dummy_alice" / "History").glob("*.md")
-            if p.name != "_index.md"
-        ]
-        assert len(history_notes) == 1
-        note_text = history_notes[0].read_text()
-        assert "verification_status: needs_review" in note_text
-        assert "## Narrative Sections" in note_text
-        assert "### Reason for Visit" in note_text
-        assert "Annual checkup." in note_text
+        # One History record awaiting extraction; no vault note and no copied text
+        (record,) = load_history_records(conn, "dummy_alice")
+        assert record["source_path"] == processed_source_path
+        assert record["event_date"] == "2019-10-31"
+        assert record["title"] == "Visit Summary"
+        assert record["verification_status"] == "needs_review"
+        assert not list((vault_root / "Records" / "dummy_alice").rglob("*history-review.md"))
 
         # Audit events
         rows = conn.execute("SELECT event_type FROM audit_events").fetchall()
@@ -3671,25 +3367,19 @@ def test_reprocess_retained_history_source_refuses_to_clear_accepted_facts() -> 
         _make_ccda_no_medications_xml(source_path)
         processed_source_path = source_path.relative_to(tmp).as_posix()
 
-        history_dir = vault_root / "Records" / "dummy_alice" / "History"
-        history_dir.mkdir(parents=True)
-        note_path = history_dir / "2099-01-01-summary-history-review.md"
-        note_path.write_text(
-            "---\n"
-            "person_id: dummy_alice\n"
-            "record_type: history\n"
-            f"source_path: {processed_source_path}\n"
-            "verification_status: accepted\n"
-            "accepted_facts:\n"
-            "- description: Synthetic accepted finding\n"
-            "  category: diagnosis\n"
-            "---\n\n"
-            "# History Review\n",
-            encoding="utf-8",
-        )
-        original = note_path.read_bytes()
         conn = _schema_conn()
         conn.executescript(SCHEMA_SQL + AUDIT_EVENTS_SCHEMA_SQL)
+        replace_history_record(
+            conn,
+            {
+                "source_path": processed_source_path,
+                "event_date": "2099-01-01",
+                "person_id": "dummy_alice",
+                "verification_status": "accepted",
+            },
+            accepted=[{"description": "Synthetic accepted finding", "category": "diagnosis"}],
+        )
+        original = load_history_record(conn, processed_source_path, "2099-01-01")
 
         unrelated_interpreter = StaticFactInterpreter(
             {"unrelated.md": _history_fact_extraction_payload()}
@@ -3704,7 +3394,7 @@ def test_reprocess_retained_history_source_refuses_to_clear_accepted_facts() -> 
                 fact_interpreter=unrelated_interpreter,
             )
 
-        assert note_path.read_bytes() == original
+        assert load_history_record(conn, processed_source_path, "2099-01-01") == original
         assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone() == (0,)
 
 
@@ -3732,22 +3422,6 @@ def test_reprocess_history_source_replays_exact_bound_decision() -> None:
             encoding="utf-8",
         )
         processed_source_path = source_path.relative_to(tmp).as_posix()
-        history_dir = vault_root / "Records" / "dummy_alice" / "History"
-        history_dir.mkdir(parents=True)
-        note_path = history_dir / "2099-01-01-summary-history-review.md"
-        note_path.write_text(
-            "---\n"
-            "person_id: dummy_alice\n"
-            "record_type: history\n"
-            f"source_path: {processed_source_path}\n"
-            "verification_status: accepted\n"
-            "accepted_facts:\n"
-            "- description: Prior accepted finding\n"
-            "  category: diagnosis\n"
-            "extraction_mode: clinical_interpreter\n"
-            "---\n\n# History Review\n",
-            encoding="utf-8",
-        )
         payload = _history_fact_extraction_payload(
             document_date="2099-01-01",
             facts=[
@@ -3766,6 +3440,17 @@ def test_reprocess_history_source_replays_exact_bound_decision() -> None:
         )
         conn = _schema_conn()
         conn.executescript(SCHEMA_SQL + AUDIT_EVENTS_SCHEMA_SQL)
+        replace_history_record(
+            conn,
+            {
+                "source_path": processed_source_path,
+                "event_date": "2099-01-01",
+                "person_id": "dummy_alice",
+                "verification_status": "accepted",
+                "extraction_mode": "clinical_interpreter",
+            },
+            accepted=[{"description": "Prior accepted finding", "category": "diagnosis"}],
+        )
 
         reprocess_retained_history_source(
             root=tmp,
@@ -3776,47 +3461,12 @@ def test_reprocess_history_source_replays_exact_bound_decision() -> None:
             fact_interpreter=interpreter,
         )
 
-        replayed = note_path.read_text(encoding="utf-8")
-        assert "verification_status: accepted" in replayed
-        assert "Synthetic diagnosis" in replayed
-        assert "Prior accepted finding" not in replayed
-
-
-def test_reprocess_history_source_fails_closed_on_malformed_matching_note() -> None:
-    from famed.history_sync import reprocess_retained_history_source
-    from famed.storage_contract import AUDIT_EVENTS_SCHEMA_SQL
-
-    with tempfile.TemporaryDirectory() as td:
-        tmp = Path(td)
-        vault_root = tmp / "vault"
-        processed_root = tmp / "processed"
-        source_dir = processed_root / "dummy_alice" / "History"
-        source_dir.mkdir(parents=True)
-        source_path = source_dir / "2099-01-01-summary.xml"
-        _make_ccda_no_medications_xml(source_path)
-        processed_source_path = source_path.relative_to(tmp).as_posix()
-        history_dir = vault_root / "Records" / "dummy_alice" / "History"
-        history_dir.mkdir(parents=True)
-        note_path = history_dir / "2099-01-01-summary-history-review.md"
-        note_path.write_text(
-            f"---\nsource_path: {processed_source_path}\naccepted_facts: [unterminated\n---\n",
-            encoding="utf-8",
-        )
-        original = note_path.read_bytes()
-        conn = _schema_conn()
-        conn.executescript(SCHEMA_SQL + AUDIT_EVENTS_SCHEMA_SQL)
-
-        with pytest.raises(HistorySyncError, match="could not validate matching"):
-            reprocess_retained_history_source(
-                root=tmp,
-                vault_root=vault_root,
-                processed_root=processed_root,
-                conn=conn,
-                source_path=source_path,
-            )
-
-        assert note_path.read_bytes() == original
-        assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone() == (0,)
+        replayed = load_history_record(conn, processed_source_path, "2099-01-01")
+        assert replayed is not None
+        assert replayed["verification_status"] == "accepted"
+        descriptions = [fact["description"] for fact in replayed["accepted_facts"]]
+        assert "Synthetic diagnosis" in descriptions
+        assert "Prior accepted finding" not in descriptions
 
 
 def test_reprocess_history_source_refreshes_fanned_out_categories() -> None:
@@ -4538,15 +4188,11 @@ def test_reprocess_retained_history_archive_reapplies_deterministic_history_acce
         )
 
         assert result.imported_rows == 1
-        note_text = (
-            vault_root
-            / "Records"
-            / "dummy_alice"
-            / "History"
-            / "2021-02-20-doc0001-history-review.md"
-        ).read_text(encoding="utf-8")
-        assert "verification_status: accepted" in note_text
-        assert "accepted_facts:" in note_text
+        (record,) = load_history_records(conn, "dummy_alice")
+        assert record["source_path"].endswith("summary.zip#IHE_XDM/Dummy Alice/DOC0001.XML")
+        assert record["event_date"] == "2021-02-20"
+        assert record["verification_status"] == "accepted"
+        assert record["accepted_count"] > 0
         report_text = (
             vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
         ).read_text(encoding="utf-8")
@@ -4594,28 +4240,22 @@ def test_reprocess_history_archive_requires_replay_for_interpreted_facts(
             conn=conn,
             archive_path=archive_path,
         )
-        note_path = next(
-            path
-            for path in (vault_root / "Records" / "dummy_alice" / "History").glob("*.md")
-            if path.name != "_index.md"
-        )
-        note_text = note_path.read_text(encoding="utf-8")
-        front_matter_end = note_text.find("\n---", 3)
-        front_matter = yaml.safe_load(note_text[3:front_matter_end])
-        archive_member_path = front_matter["source_path"]
+        (record,) = load_history_records(conn, "dummy_alice")
+        archive_member_path = record["source_path"]
+        source_path = archive_member_path
         legacy_path = processed_root / "dummy_alice" / "History" / "DOC0001.XML"
         if legacy_provenance:
             legacy_path.parent.mkdir(parents=True)
             legacy_path.write_bytes(source_xml.read_bytes())
-            legacy_source_path = legacy_path.relative_to(tmp).as_posix()
-            note_path.write_text(
-                note_text.replace(archive_member_path, legacy_source_path), encoding="utf-8"
-            )
-            front_matter["source_path"] = legacy_source_path
+            source_path = legacy_path.relative_to(tmp).as_posix()
+            conn.execute("DELETE FROM history_records")
+            replace_history_record(conn, {**record, "source_path": source_path})
         accept_history_candidates(
             conn=conn,
             vault_root=vault_root,
-            note_path=note_path,
+            person_id="dummy_alice",
+            source_path=source_path,
+            event_date="2020-11-29",
             accepted_rows=[
                 {
                     "description": "Synthetic diagnosis",
@@ -4624,12 +4264,10 @@ def test_reprocess_history_archive_requires_replay_for_interpreted_facts(
                     "confidence": "high",
                 }
             ],
-            person_id="dummy_alice",
-            source_path=front_matter["source_path"],
             extraction_mode="clinical_interpreter",
         )
-        original = note_path.read_bytes()
-        assert b"extraction_mode: clinical_interpreter" in original
+        original = load_history_records(conn, "dummy_alice")
+        assert original[0]["extraction_mode"] == "clinical_interpreter"
         audit_count = conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()
 
         if with_decision:
@@ -4657,10 +4295,14 @@ def test_reprocess_history_archive_requires_replay_for_interpreted_facts(
                 archive_path=archive_path,
                 fact_interpreter=interpreter,
             )
-            replayed = note_path.read_text(encoding="utf-8")
-            assert "verification_status: accepted" in replayed
-            assert "Synthetic diagnosis" in replayed
-            assert archive_member_path in replayed
+            (replayed,) = load_history_records(conn, "dummy_alice")
+            assert replayed["source_path"] == archive_member_path
+            assert replayed["verification_status"] == "accepted"
+            facts = load_history_record(conn, archive_member_path, "2020-11-29")
+            assert facts is not None
+            assert [fact["description"] for fact in facts["accepted_facts"]] == [
+                "Synthetic diagnosis"
+            ]
             assert not legacy_path.exists()
             return
 
@@ -4673,7 +4315,7 @@ def test_reprocess_history_archive_requires_replay_for_interpreted_facts(
                 archive_path=archive_path,
             )
 
-        assert note_path.read_bytes() == original
+        assert load_history_records(conn, "dummy_alice") == original
         assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone() == audit_count
         if legacy_provenance:
             assert legacy_path.read_bytes() == source_xml.read_bytes()
@@ -4929,7 +4571,7 @@ def test_reprocess_retained_history_source_rejects_unsupported_suffix() -> None:
             )
 
 
-def test_reprocess_retained_history_source_tif_ocr_creates_note(
+def test_reprocess_retained_history_source_tif_ocr_creates_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from famed import ocr as ocr_module
@@ -4976,17 +4618,13 @@ def test_reprocess_retained_history_source_tif_ocr_creates_note(
         assert result.imported_rows == 1
         assert result.affected_person_ids == {"dummy_alice"}
 
-        history_notes = [
-            p
-            for p in (vault_root / "Records" / "dummy_alice" / "History").glob("*.md")
-            if p.name != "_index.md"
-        ]
-        assert len(history_notes) == 1
-        note_text = history_notes[0].read_text()
-        assert "verification_status: needs_review" in note_text
-        assert "record_type: history" in note_text
-        assert "## Narrative Sections" in note_text
-        assert "Chronic gastritis" in note_text
+        (record,) = load_history_records(conn, "dummy_alice")
+        assert record["verification_status"] == "needs_review"
+        # The review re-reads the retained scan; no OCR text is stored.
+        _, document, _ = load_retained_history_document(
+            vault_root, record["source_path"], processed_root=processed_root
+        )
+        assert any("Chronic gastritis" in section.text for section in document.sections)
 
         rows = conn.execute("SELECT event_type FROM audit_events").fetchall()
         event_types = {r[0] for r in rows}
@@ -6048,46 +5686,6 @@ def test_history_summary_prefers_natural_language_condition_name_over_coded_labe
 # ---------------------------------------------------------------------------
 
 
-def test_render_facts_grouped_includes_value_and_unit_for_non_vital_fact() -> None:
-    facts = [
-        {
-            "description": "Observed Agatston coronary calcium score",
-            "category": "imaging_finding",
-            "recorded_date": "2022-03-10",
-            "value": "51.9",
-            "unit": "Agatston score",
-            "confidence": "high",
-        },
-        {
-            "description": "Coronary calcium score percentile for age/sex/race cohort",
-            "category": "imaging_finding",
-            "recorded_date": "2022-03-10",
-            "value": "57",
-            "unit": "percentile",
-            "confidence": "high",
-        },
-    ]
-    rendered = _render_facts_grouped(facts, note_date="2022-03-10")
-    assert "Observed Agatston coronary calcium score: 51.9 Agatston score" in rendered
-    assert "Coronary calcium score percentile for age/sex/race cohort: 57 percentile" in rendered
-
-
-def test_render_facts_grouped_omits_value_suffix_when_no_value() -> None:
-    facts = [
-        {
-            "description": "CT coronary artery calcium scoring performed",
-            "category": "procedure",
-            "recorded_date": "2022-03-10",
-            "value": None,
-            "unit": None,
-            "confidence": "high",
-        },
-    ]
-    rendered = _render_facts_grouped(facts, note_date="2022-03-10")
-    assert "CT coronary artery calcium scoring performed" in rendered
-    assert "CT coronary artery calcium scoring performed:" not in rendered
-
-
 def test_date_from_source_stem_parses_iso_date() -> None:
     assert _date_from_source_stem("2022-03-10-Coronary Artery Calcium Scoring") == "2022-03-10"
 
@@ -6165,24 +5763,17 @@ def test_accept_history_candidates_refreshes_subject_and_blood_relative_reports(
     tmp_path: Path,
 ) -> None:
     """Accepted history reaches every report that reads it (CORE principle 7, ADR-010)."""
-    vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
+    vault_root, _ = _scaffold(tmp_path, "dummy_alice")
     _write_household_person_note(vault_root, "dummy_alice", birth_year=1960)
     _write_household_person_note(vault_root, "dummy_bob", birth_year=1990)
     conn = _make_db()
     _link_parent_and_child(conn, parent_id="dummy_alice", child_id="dummy_bob")
-    note_path = _make_history_note_full(
-        history_dir,
-        "2021-01-15-visit-history-review.md",
-        event_date="2021-01-15",
-        title="Annual Visit",
-        source_file_name="visit.pdf",
-    )
+    key = _make_review_record(conn)
 
-    accept_history_candidates(
-        conn=conn,
-        vault_root=vault_root,
-        note_path=note_path,
-        accepted_rows=[
+    _accept(
+        conn,
+        vault_root,
+        [
             {"description": "Asthma", "category": "diagnosis"},
             {
                 "description": "Screening colonoscopy, normal",
@@ -6190,8 +5781,7 @@ def test_accept_history_candidates_refreshes_subject_and_blood_relative_reports(
                 "recorded_date": "2021-01-15",
             },
         ],
-        person_id="dummy_alice",
-        source_path="data/processed/dummy_alice/History/visit.pdf",
+        key,
     )
 
     own_advisory = vault_root / "Records" / "dummy_alice" / "Reports" / "health-advisory.md"
@@ -6206,7 +5796,7 @@ def test_accept_history_candidates_leaves_non_blood_relatives_untouched(
     tmp_path: Path,
 ) -> None:
     """A spouse's reports do not read the subject's history (ADR-028)."""
-    vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
+    vault_root, _ = _scaffold(tmp_path, "dummy_alice")
     _write_household_person_note(vault_root, "dummy_alice", birth_year=1960)
     _write_household_person_note(vault_root, "dummy_carol", birth_year=1960)
     conn = _make_db()
@@ -6218,22 +5808,9 @@ def test_accept_history_candidates_leaves_non_blood_relatives_untouched(
             ("dummy_carol-dummy_alice", "dummy_carol", "dummy_alice", "spouse"),
         ],
     )
-    note_path = _make_history_note_full(
-        history_dir,
-        "2021-01-15-visit-history-review.md",
-        event_date="2021-01-15",
-        title="Annual Visit",
-        source_file_name="visit.pdf",
-    )
+    key = _make_review_record(conn)
 
-    accept_history_candidates(
-        conn=conn,
-        vault_root=vault_root,
-        note_path=note_path,
-        accepted_rows=[{"description": "Type 2 diabetes", "category": "diagnosis"}],
-        person_id="dummy_alice",
-        source_path="data/processed/dummy_alice/History/visit.pdf",
-    )
+    _accept(conn, vault_root, [{"description": "Type 2 diabetes", "category": "diagnosis"}], key)
 
     spouse_reports = vault_root / "Records" / "dummy_carol" / "Reports"
     assert not (spouse_reports / "health-advisory.md").exists()
@@ -6360,13 +5937,17 @@ def test_history_digest_chronic_label_matches_osteoporosis_diagnosis_not_screeni
 _REPLAY_SOURCE = "data/processed/dummy_alice/History/2099-01-02-summary.xml"
 
 
-def _accepted_history_note(history_dir: Path, name: str, *, extraction_mode: str = "") -> None:
-    mode = f"extraction_mode: {extraction_mode}\n" if extraction_mode else ""
-    (history_dir / name).write_text(
-        f"---\nperson_id: dummy_alice\nrecord_type: history\nsource_path: {_REPLAY_SOURCE}\n"
-        f"event_date: '2099-01-02'\nverification_status: accepted\n{mode}"
-        "accepted_facts:\n- description: Synthetic condition\n  category: diagnosis\n---\n",
-        encoding="utf-8",
+def _accepted_history_record(conn: sqlite3.Connection, *, extraction_mode: str = "") -> None:
+    replace_history_record(
+        conn,
+        {
+            "source_path": _REPLAY_SOURCE,
+            "event_date": "2099-01-02",
+            "person_id": "dummy_alice",
+            "verification_status": "accepted",
+            "extraction_mode": extraction_mode or None,
+        },
+        accepted=[{"description": "Synthetic condition", "category": "diagnosis"}],
     )
 
 
@@ -6378,14 +5959,11 @@ class _Decisions:
         return source_path in self.covered
 
 
-def _preflight(
-    conn: sqlite3.Connection, vault_root: Path, interpreter: object = None, **kwargs: Any
-) -> None:
+def _preflight(conn: sqlite3.Connection, interpreter: object = None, **kwargs: Any) -> None:
     from famed.history_sync import _require_semantic_replay_for_accepted_history
 
     _require_semantic_replay_for_accepted_history(
         conn=conn,
-        vault_root=vault_root,
         person_id="dummy_alice",
         source_path_prefix=_REPLAY_SOURCE,
         fact_interpreter=cast(Any, interpreter),
@@ -6393,49 +5971,27 @@ def _preflight(
     )
 
 
-def test_replay_preflight_protects_accepted_records_without_a_decision(tmp_path: Path) -> None:
-    vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
-    _accepted_history_note(history_dir, "2099-01-02-summary-history-review.md")
+def test_replay_preflight_protects_accepted_records_without_a_decision() -> None:
     conn = _make_db()
+    _accepted_history_record(conn)
 
-    with pytest.raises(HistorySyncError, match="would overwrite accepted facts in 2099-01-02"):
-        _preflight(conn, vault_root)
-    _preflight(conn, vault_root, _Decisions(_REPLAY_SOURCE))
-    _preflight(conn, vault_root, only_interpreted=True)
+    with pytest.raises(HistorySyncError, match=r"would overwrite accepted facts in .*2099-01-02"):
+        _preflight(conn)
+    _preflight(conn, _Decisions(_REPLAY_SOURCE))
+    _preflight(conn, only_interpreted=True)
 
-    _accepted_history_note(
-        history_dir, "2099-01-02-summary-history-review.md", extraction_mode="clinical_interpreter"
-    )
+    _accepted_history_record(conn, extraction_mode="clinical_interpreter")
     with pytest.raises(HistorySyncError, match="would overwrite accepted facts"):
-        _preflight(conn, vault_root, only_interpreted=True)
+        _preflight(conn, only_interpreted=True)
 
 
-def test_replay_preflight_fails_closed_on_an_unreadable_note_naming_the_source(
-    tmp_path: Path,
-) -> None:
-    vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
-    broken = history_dir / "2099-01-02-summary-history-review.md"
-    broken.write_text(f"---\nsource_path: {_REPLAY_SOURCE}\ntitle: [unclosed\n---\n")
-    conn = _make_db()
-
-    with pytest.raises(HistorySyncError, match="could not validate matching retained history"):
-        _preflight(conn, vault_root)
-
-    broken.write_text("---\nsource_path: data/processed/other.xml\ntitle: [unclosed\n---\n")
-    _preflight(conn, vault_root)
-
-
-def test_history_fact_exists_ignores_records_not_yet_accepted(tmp_path: Path) -> None:
+def test_history_fact_exists_ignores_records_not_yet_accepted() -> None:
     from famed.history_sync import history_fact_exists, history_refutation_key
 
-    vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
-    _accepted_history_note(history_dir, "2099-01-02-summary-history-review.md")
     conn = _make_db()
-    sync_person_record_tables(conn, vault_root, "dummy_alice")
+    _accepted_history_record(conn)
     key = history_refutation_key("Synthetic condition", "2099-01-02")
     assert history_fact_exists(conn, "dummy_alice", key)
 
-    note = history_dir / "2099-01-02-summary-history-review.md"
-    note.write_text(note.read_text(encoding="utf-8").replace("accepted\n", "needs_review\n", 1))
-    sync_person_record_tables(conn, vault_root, "dummy_alice")
+    conn.execute("UPDATE history_records SET verification_status = 'needs_review'")
     assert not history_fact_exists(conn, "dummy_alice", key)

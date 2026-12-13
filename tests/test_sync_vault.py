@@ -25,10 +25,8 @@ def _make_person(person_id: str = "dummy_alice") -> dict[str, object]:
 
 def test_vault_templates_use_space_indented_yaml() -> None:
     repo_root = Path(__file__).resolve().parents[1]
-    template_paths = [
-        repo_root / "vault-template" / "Persons" / "_template.md",
-        repo_root / "vault-template" / "Records" / "_person_id" / "History" / "_template.md",
-    ]
+    template_paths = sorted((repo_root / "vault-template").rglob("_template.md"))
+    assert template_paths
 
     for template_path in template_paths:
         content = template_path.read_text(encoding="utf-8")

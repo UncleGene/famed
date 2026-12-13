@@ -17,7 +17,7 @@ from famed.record_note_retirement import RecordNoteRetirementError, retire_recor
 from famed.record_tables import (
     RECORD_TABLE_STATEMENTS,
     RecordTablesError,
-    sync_household_record_tables,
+    ensure_record_tables,
 )
 from famed.storage_contract import (
     AUDIT_EVENTS_SCHEMA_SQL,
@@ -742,7 +742,7 @@ def main() -> int:
     initialize_database(db_path)
     with sqlite3.connect(db_path) as conn:
         try:
-            sync_household_record_tables(conn, vault_root)
+            ensure_record_tables(conn)
         except RecordTablesError as error:
             print(f"Record tables were not updated, nothing changed: {error}")
             return 1
@@ -754,7 +754,7 @@ def main() -> int:
         try:
             retired = retire_record_notes(conn, vault_root, db_path.parent / "backups")
         except RecordNoteRetirementError as error:
-            print(f"Lab, medication and vitals notes were not retired, nothing deleted: {error}")
+            print(f"Record notes were not retired, nothing deleted: {error}")
             print("Resolve the note issue above, then rerun setup.")
             return 1
         # famed.db is the only copy of user facts: keep every person's export current.
@@ -764,13 +764,18 @@ def main() -> int:
         backup.unlink(missing_ok=True)
     if retired.removed_files:
         print(
-            f"Retired {retired.notes} lab, medication and vitals notes; "
-            f"folders copied to {retired.backup}."
+            f"Retired {retired.notes} lab, medication, vitals and History notes; "
+            f"originals copied to {retired.backup}."
         )
         if retired.moved_vital_rows:
             print(
                 f"Wrote {retired.moved_vital_rows} vitals row(s) from notes into famed.db; "
                 "replaced rows are listed in record_note_retired audit events."
+            )
+        if retired.moved_history_records:
+            print(
+                f"Wrote {retired.moved_history_records} History record(s) from notes into "
+                "famed.db; replaced rows are listed in record_note_retired audit events."
             )
         if retired.moved_placeholders:
             print(f"Moved medication placeholders to History ({retired.moved_placeholders}).")

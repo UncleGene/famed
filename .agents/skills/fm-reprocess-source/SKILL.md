@@ -55,7 +55,7 @@ metadata:
    - If exact-source medication replay yields no accepted medication facts,
      that source's medication rows are removed and retained archive/History
      evidence remains.
-   - A routed domain-study PDF produces a History review note whose
+   - A routed domain-study PDF produces a History record in `famed.db` whose
      `source_path` is the original retained `Labs/` path.
    - A History source with accepted semantic facts either replays through the
      supplied source-bound decisions or fails before any vault, DB, report,

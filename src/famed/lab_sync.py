@@ -2592,8 +2592,7 @@ def _extract_coronary_calcium_findings(conn: sqlite3.Connection, person_id: str)
     findings: list[tuple[date, str]] = []
     seen: set[tuple[str, str, str]] = set()
     for record, fact in load_history_facts(conn, person_id):
-        stem = Path(str(record["note_path"])).stem
-        source_link = f"[[Records/{person_id}/History/{stem}|{stem}]]"
+        source = str(record["source_file_name"] or Path(record["source_path"]).name)
         description = str(fact.get("description") or "").strip()
         if not description:
             continue
@@ -2605,7 +2604,7 @@ def _extract_coronary_calcium_findings(conn: sqlite3.Connection, person_id: str)
         value = str(fact.get("value") or "").strip()
         unit = str(fact.get("unit") or "").strip()
         measure = f": {value} {unit}".rstrip() if value else ""
-        rendered = f"- {rendered_date} — {description}{measure}. Source: {source_link}"
+        rendered = f"- {rendered_date} — {description}{measure}. Source: {source}"
         dedupe_key = (rendered_date, description.casefold(), value)
         if dedupe_key in seen:
             continue

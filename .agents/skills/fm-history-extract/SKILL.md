@@ -1,6 +1,6 @@
 ---
 name: fm-history-extract
-description: Extract structured facts from retained-source history notes automatically. Auto-accepts high and medium confidence facts without interactive per-fact confirmation. Medium confidence facts are marked for review. Vitals are included. Replaces the raw narrative dump with a clean structured note.
+description: Extract structured facts automatically from the retained sources of History records awaiting review in famed.db. Auto-accepts high and medium confidence facts without interactive per-fact confirmation. Medium confidence facts are marked for review. Vitals are included.
 metadata:
   reasoning_class: medium
   business_logic: true
@@ -9,15 +9,15 @@ metadata:
 ---
 
 # When to use
-- Use to extract structured facts from one or more history notes that have `verification_status: needs_review`.
-- Use as the default post-ingestion step after `fm-ingest-inbox` creates history review notes.
-- Use when reprocessing an existing history note after `fm-reprocess-source`.
-- Use for batch extraction across all `needs_review` notes for a person.
+- Use to extract structured facts for one or more History records in `famed.db` that have `verification_status: needs_review`.
+- Use as the default post-ingestion step after `fm-ingest-inbox` creates History review records.
+- Use when re-extracting a History record after `fm-reprocess-source`.
+- Use for batch extraction across all `needs_review` records for a person.
 - Do NOT use when you want interactive per-fact confirmation; use `fm-inbox-freeform-processor` step 15 instead.
 - Do NOT use when the source is a new document type not yet in the vault; run `fm-ingest-inbox` first.
 
 # Inputs
-- Person identifier or note path(s). Accepts: person_id (processes all `needs_review` notes for that person), exact vault note path, or glob pattern under `famed-vault/Records/`.
+- Person identifier, or one record named by its retained `source_path` and `event_date`. A person_id processes all of that person's `needs_review` records.
 - Optional: `--dry-run` flag to show what would be accepted without persisting.
 - Optional isolated rebuild mode: explicit vault, database, and processed-source
   roots plus a decision-bundle output path. This mode proposes only; it never
@@ -25,10 +25,9 @@ metadata:
 
 # Procedure
 1. Resolve the target from the History records in `famed.db` (the database in
-   isolated rebuild mode; otherwise `data/famed.db`), whose `note_path` is
-   relative to the vault root (explicit in isolated rebuild mode; otherwise
-   `famed-vault`). If a person_id is given, list that person's records with
-   `verification_status` `needs_review`:
+   isolated rebuild mode; otherwise `data/famed.db`). A record is identified by
+   its retained `source_path` and `event_date`. If a person_id is given, list
+   that person's records with `verification_status` `needs_review`:
    ```
    python -c "
    import sqlite3
@@ -36,20 +35,28 @@ metadata:
    conn = sqlite3.connect('<db_path>')
    for r in load_history_records(conn, '<person_id>'):
        if r['verification_status'] == 'needs_review':
-           print(r['note_path'], r['source_path'], r['event_date'])
+           print(r['source_path'], r['event_date'])
    "
    ```
-   If a note path is given, verify its record exists with that status.
+   If a source_path and event_date are given, verify that record exists with that status.
 2. For each resolved record, take `source_path`, `person_id`, `source_file_name`, and `event_date` from the record.
-3. Read source text for extraction:
-    - **Primary:** resolve canonical `data/processed/...` provenance beneath the
-      explicit processed root in isolated rebuild mode; otherwise read
-      `<source_path>` relative to the repo root. Archive-member provenance uses
-      the named member from the retained ZIP.
-      - For `.pdf`: run `python -c "from famed.import_labs import extract_pdf_text; from pathlib import Path; print(extract_pdf_text(Path('<source_path>')))"` to get plain text.
-      - For `.xml` (C-CDA): run `python -c "from famed.history_sync import parse_ccda_review_document; from pathlib import Path; doc = parse_ccda_review_document(Path('<source_path>')); [print(s.title + ':\n' + s.text) for s in doc.sections]"` to get structured section text.
-      - For `.tif` or `.tiff`: run `python -c "from famed.ocr import ocr_image_file; from pathlib import Path; print(ocr_image_file(Path('<source_path>')))"` to get OCR-extracted text (requires Tesseract).
-   - **Fallback:** if the retained source is not readable, read the note body for any `## Narrative Sections` or `## Extracted Text` block and use that text. If neither is available, skip this note and record it as `skipped: source_unavailable`.
+3. Read the text from the retained source, the only place History text is
+   kept. `load_retained_history_document` resolves canonical `data/processed/...`
+   provenance (beneath the explicit processed root in isolated rebuild mode),
+   reads a named archive member from its retained ZIP, parses C-CDA XML, extracts
+   PDF text and OCRs `.tif`/`.tiff` scans (OCR requires Tesseract):
+   ```
+   python -c "
+   from pathlib import Path
+   from famed.history_sync import load_retained_history_document
+   _, doc, _ = load_retained_history_document(Path('famed-vault'), '<source_path>')
+   for s in doc.sections:
+       print(s.title + ':\n' + s.text)
+   "
+   ```
+   Pass `processed_root=Path('<processed_root>')` in isolated rebuild mode. If it
+   raises because the source is unavailable or unreadable, skip the record, leave
+   it at `needs_review`, and record `skipped: source_unavailable`.
 4. Extract structured candidate facts from the source text using your own AI capability. Extract all of:
    - **Diagnoses** — condition name, ICD-10 code if present, recorded date (encounter date if condition-level date absent), evidence snippet.
    - **Procedures** — procedure name, CPT/SNOMED if visible, date, evidence snippet.
@@ -65,7 +72,7 @@ metadata:
    - `low` — derived by implication, no direct textual support, or contradictory evidence.
 6. Apply the acceptance policy:
    - `high` confidence → accept silently.
-   - `medium` confidence → accept and set `confidence: medium` in the fact row. These will appear in the note and report with the confidence label so the caregiver can spot-check.
+   - `medium` confidence → accept and set `confidence: medium` in the fact row. They appear in the medical history summary report with the confidence label so the caregiver can spot-check.
    - `low` confidence → exclude from persistence. Record in the output summary only.
 7. Build the `accepted_rows` list for all accepted facts. Each row must have at minimum `description`. Include `category`, `icd_10_code`, `recorded_date`, `value`, `unit`, and `confidence` where available. For vitals, set `category: vital_sign`, `value: <numeric>`, `unit: <unit>`.
    Use category values that downstream reports already understand where possible: `diagnosis`, `procedure`, `medication`, `vital_sign`, `lab`, `immunization`, `screening`, `imaging_finding`, `follow_up`, or `other`.
@@ -89,10 +96,10 @@ metadata:
    accept_history_candidates(
        conn=conn,
        vault_root=Path('famed-vault'),
-       note_path=Path('<note_path>'),
-       accepted_rows=rows,
        person_id='<person_id>',
        source_path='<source_path>',
+       event_date='<event_date>',  # None for an undated record
+       accepted_rows=rows,
        extraction_mode='clinical_interpreter',
    )
    conn.commit()
@@ -100,7 +107,7 @@ metadata:
    "
    ```
    Write the `accepted_rows` list as JSON to `/tmp/famed_history_extract_rows.json` before running the command. Remove the temp file after the call succeeds.
-11. `accept_history_candidates` only updates the vault note's front matter/body — it does not write to any SQL table. If any accepted fact has `category: immunization`, also persist it into the `immunizations` table via `persist_immunization_rows`, the same Data Steward gate a structured immunization import uses:
+11. `accept_history_candidates` writes only the History record and its facts in `famed.db` — it does not write the `immunizations` table. If any accepted fact has `category: immunization`, also persist it into the `immunizations` table via `persist_immunization_rows`, the same Data Steward gate a structured immunization import uses:
     ```
     python -c "
     import sqlite3
@@ -126,7 +133,7 @@ metadata:
                 'lot_number': '<lot number if stated in source, else None>',
                 'evidence_snippet': '<evidence>',
             },
-            # one dict per accepted immunization-category fact from this note
+            # one dict per accepted immunization-category fact from this record
         ],
         document_date='<event_date>',
         retained_source=True,
@@ -135,38 +142,38 @@ metadata:
     conn.close()
     "
     ```
-    Pass every accepted immunization-category fact from this note in one `rows` list (not one call per fact). Skip this step entirely when no accepted fact has `category: immunization`.
-12. If accepted_rows is empty after semantic review, call `remove_history_review_note_without_facts` so the raw no-use note is deleted while the retained source file and audit trail remain:
+    Pass every accepted immunization-category fact from this record in one `rows` list (not one call per fact). Skip this step entirely when no accepted fact has `category: immunization`.
+12. If accepted_rows is empty after semantic review, call `remove_history_review_without_facts` so the no-use record is deleted while the retained source file and audit trail remain:
    ```
    python -c "
    import sqlite3
    from pathlib import Path
-   from famed.history_sync import remove_history_review_note_without_facts
+   from famed.history_sync import remove_history_review_without_facts
    conn = sqlite3.connect('data/famed.db')
-   remove_history_review_note_without_facts(
+   remove_history_review_without_facts(
        conn=conn,
        vault_root=Path('famed-vault'),
-       note_path=Path('<note_path>'),
        person_id='<person_id>',
        source_path='<source_path>',
+       event_date='<event_date>',  # None for an undated record
        excluded_low_confidence=<low_confidence_count>,
    )
    conn.commit()
    conn.close()
    "
    ```
-   Use this only after reading the source and confirming no high- or medium-confidence structured facts should be accepted. Explicit negative clinical facts, encounter metadata, care-team details, immunizations, medication absence/presence, allergy absence/presence, and active-problem absence/presence count as useful facts when source-backed. If the source could not be read, leave the note at `needs_review` and record `skipped: source_unavailable`.
-13. Repeat steps 2–12 for each resolved note.
-14. Verify the person's `pending-review.md` was refreshed and the resolved note
+   Use this only after reading the source and confirming no high- or medium-confidence structured facts should be accepted. Explicit negative clinical facts, encounter metadata, care-team details, immunizations, medication absence/presence, allergy absence/presence, and active-problem absence/presence count as useful facts when source-backed. If the source could not be read, leave the record at `needs_review` and record `skipped: source_unavailable`.
+13. Repeat steps 2–12 for each resolved record.
+14. Verify the person's `pending-review.md` was refreshed and the resolved record
     is absent from the current queue. A remaining entry must correspond to a
-    still-current `needs_review` note.
+    still-current `needs_review` record.
 15. Output the structured extraction result (see Output section).
 
 # Skeptic pass
 - Stop if any accepted fact would be written without going through `accept_history_candidates` (the deterministic Data Steward gate).
 - Stop if an accepted `category: immunization` fact is left unpersisted to the `immunizations` table — `accept_history_candidates` alone does not write it there; `persist_immunization_rows` must also be called.
-- Stop if a retained source file is not found and there is no narrative text in the note body; do not invent facts or mark the note reviewed.
-- Stop if `person_id` in the note front matter does not match the person being processed.
+- Stop if the retained source cannot be read; do not invent facts, read text from anywhere else, or mark the record reviewed.
+- Stop if the record's `person_id` does not match the person being processed.
 - Stop if a vital sign is bundled as a single multi-measurement string instead of separate facts.
 - Stop if a mixed C-CDA/IHE source has labs or medications in the source text but the extraction result only contains generic history narrative.
 - Stop if a C-CDA source with encounter details, explicit negative clinical statements, or care-team data would be treated as having no useful facts.
@@ -179,11 +186,11 @@ metadata:
 # Output
 ```md
 ## History Extraction Result
-- Notes processed:
-- Notes skipped (source unavailable / all low-confidence):
-- Per note:
-  - Note: <note_path>
+- Records processed:
+- Records skipped (source unavailable / all low-confidence):
+- Per record:
   - Source: <source_path>
+  - Event date: <event_date or undated>
   - Facts accepted (high confidence):
     | Description | Category | ICD-10 | Date | Value | Unit |
     | ...         | ...      | ...    | ...  | ...   | ...  |
@@ -196,11 +203,11 @@ metadata:
 ```
 
 # Hand-off
-- Accepted facts persisted → `accept_history_candidates` updates vault note and regenerates `medical-history-summary.md`; accepted immunization-category facts additionally persist to the `immunizations` table via `persist_immunization_rows`.
-- No accepted facts after semantic review → `remove_history_review_note_without_facts` deletes the no-use note, preserves retained source/audit history, and regenerates `medical-history-summary.md`.
-- Medium confidence facts → remain in `accepted_facts` with `confidence: medium`; caregiver reviews in vault.
+- Accepted facts persisted → `accept_history_candidates` updates the History record in `famed.db` and regenerates `medical-history-summary.md`; accepted immunization-category facts additionally persist to the `immunizations` table via `persist_immunization_rows`.
+- No accepted facts after semantic review → `remove_history_review_without_facts` deletes the no-use record, preserves retained source/audit history, and regenerates `medical-history-summary.md`.
+- Medium confidence facts → stored with `confidence: medium`; the caregiver spot-checks them in the medical history summary report.
 - Low confidence facts → listed in output only; no persistence.
-- Source unavailable → note left at `needs_review`; operator must supply source or run `fm-reprocess-source`.
+- Source unavailable → record left at `needs_review`; the operator must restore the retained source or run `fm-reprocess-source`.
 - Isolated decision bundle → `fm-rebuild-vault` validates source/person/checksum
   binding and applies proposals through the normal deterministic gates.
 - Schema change needed → `data-contract-designer` → host-provided validation planning.

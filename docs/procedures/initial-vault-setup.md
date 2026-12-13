@@ -53,10 +53,12 @@ python scripts/setup.py --skip-keychain
 - An older database's flat audit table is moved the same way, keeping every
   event and its order; on any difference setup stops with `AuditMigrationError`
   and leaves the table unchanged.
-- Setup creates the `history_records`, `history_facts` and `vitals` tables and
-  fills the history tables from the existing History notes; re-running it
-  rebuilds them from the notes. Every History note write re-syncs them before
-  reports refresh. Vitals live only in `famed.db`: setup re-keys an older
-  note-mirrored `vitals` table by source and row position, stopping with
-  nothing changed if two rows would share a key, and then retires the Vitals
-  notes with the lab and medication notes.
+- Setup creates the `history_records`, `history_facts` and `vitals` tables.
+  History and vitals live only in `famed.db`: setup re-keys older
+  note-mirrored tables (History by retained source and event date, vitals by
+  source and row position), stopping with nothing changed if a row has no
+  source or two rows would share a key. It then retires the History and
+  Vitals notes with the lab and medication notes: each note is checked
+  against `famed.db` (a History or Vitals note wins over its stored rows),
+  backed up under `data/backups/`, and deleted only after the database
+  commits. Re-running setup finds no notes and changes nothing.

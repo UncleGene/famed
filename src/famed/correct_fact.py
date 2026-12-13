@@ -12,8 +12,8 @@ The public surface is four functions:
   apply_history_refutation    – refute a history fact by label and date (ADR-004)
   revoke_history_refutation   – withdraw a history refutation
 
-Each function updates the DB row in-place, regenerates affected vault notes and
-reports, and logs the appropriate audit event.  The AI never calls these functions
+Each function updates the DB row in-place, regenerates affected reports, and
+logs the appropriate audit event.  The AI never calls these functions
 autonomously; they are invoked only after the user has confirmed the correction
 through the fm-correct-fact skill.
 """
@@ -34,7 +34,7 @@ from famed.dependent_reports import (
 )
 from famed.history_sync import (
     _refresh_history_pending_review,
-    apply_history_refutations_to_notes,
+    apply_history_refutations,
     history_fact_exists,
     write_medical_history_summary_report,
 )
@@ -258,7 +258,7 @@ def apply_lab_correction(
 
     Finds the existing row (preferring any existing user_correction row),
     records the old value, updates source_type to 'user_correction', and
-    regenerates affected vault notes and reports.
+    regenerates affected reports.
 
     Returns a summary dict with old_value, new_value, row_id.
     """
@@ -611,12 +611,12 @@ def _regenerate_history_reports(
     vault_root: Path,
     person_id: str,
 ) -> int:
-    changed_notes = apply_history_refutations_to_notes(conn, vault_root, person_id)
+    changed_records = apply_history_refutations(conn, person_id)
     write_medical_history_summary_report(conn, vault_root, person_id)
     refresh_history_dependent_reports(conn, vault_root, person_id)
     refresh_fhir_dependent_export(conn, vault_root, person_id)
     _refresh_history_pending_review(conn, vault_root, person_id)
-    return changed_notes
+    return changed_records
 
 
 def apply_history_refutation(
@@ -655,7 +655,7 @@ def apply_history_refutation(
             "person_id": person_id,
             "description": description,
             "recorded_date": recorded_date,
-            "changed_notes": 0,
+            "changed_records": 0,
         }
     log_audit_event(
         conn,
@@ -669,12 +669,12 @@ def apply_history_refutation(
             f"reason: {reason}; actor: {actor}"
         ),
     )
-    changed_notes = _regenerate_history_reports(conn, vault_root, person_id)
+    changed_records = _regenerate_history_reports(conn, vault_root, person_id)
     return {
         "person_id": person_id,
         "description": description,
         "recorded_date": recorded_date,
-        "changed_notes": changed_notes,
+        "changed_records": changed_records,
     }
 
 
@@ -705,10 +705,10 @@ def revoke_history_refutation(
             f"reason: {reason}; actor: {actor}"
         ),
     )
-    changed_notes = _regenerate_history_reports(conn, vault_root, person_id)
+    changed_records = _regenerate_history_reports(conn, vault_root, person_id)
     return {
         "person_id": person_id,
         "description": description,
         "recorded_date": recorded_date,
-        "changed_notes": changed_notes,
+        "changed_records": changed_records,
     }

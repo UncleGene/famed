@@ -29,18 +29,17 @@ from famed.dna_sync import (
     persist_dna_source,
 )
 from famed.history_sync import (
-    HistoryReviewDocument,
     HistorySyncError,
-    auto_accept_history_review_notes_for_source_prefix,
+    auto_accept_history_reviews_for_source_prefix,
     extract_ccda_immunization_rows,
     extract_ccda_lab_rows,
     extract_ccda_medication_rows,
     extract_ccda_vital_rows,
     match_history_document_to_person,
-    parse_ccda_review_document,
     parse_text_history_review_document,
-    persist_history_document_review_note,
+    persist_history_document_review,
     processed_history_source_path,
+    read_history_review_document,
     remove_linked_category_placeholder_note,
     reprocess_retained_history_archive,
 )
@@ -1780,7 +1779,9 @@ def _execute_history_review_route(
     route: InboxRoute, root: Path, *, skip_quarantine: bool = False
 ) -> InboxExecution:
     try:
-        note_path = _process_history_review_source(route, root, skip_quarantine=skip_quarantine)
+        source_reference = _process_history_review_source(
+            route, root, skip_quarantine=skip_quarantine
+        )
     except ImmunizationSyncError as exc:
         if skip_quarantine:
             return InboxExecution(
@@ -1820,7 +1821,7 @@ def _execute_history_review_route(
             message=f"history review lifecycle failed: {exc}",
         )
 
-    if note_path is None:
+    if source_reference is None:
         return InboxExecution(
             route=route,
             exit_code=0,
@@ -1834,7 +1835,7 @@ def _execute_history_review_route(
         exit_code=0,
         action="executed",
         final_state=STATE_PROCESSED,
-        message=f"history review note: {note_path}",
+        message=f"history review record: {source_reference}",
     )
 
 
@@ -1867,7 +1868,7 @@ def _execute_history_archive_route(route: InboxRoute, root: Path) -> InboxExecut
                 conn=conn,
                 archive_path=retained_archive,
             )
-            accepted_notes, unresolved_notes = auto_accept_history_review_notes_for_source_prefix(
+            accepted_notes, unresolved_notes = auto_accept_history_reviews_for_source_prefix(
                 conn=conn,
                 vault_root=root / "famed-vault",
                 person_id=route.person_id,
@@ -1894,7 +1895,7 @@ def _execute_history_archive_route(route: InboxRoute, root: Path) -> InboxExecut
             "history archive processed: "
             f"{retained_archive.relative_to(root)} "
             f"({result.imported_rows} XML members, "
-            f"{accepted_notes} notes auto-accepted, {unresolved_notes} still need review)"
+            f"{accepted_notes} records auto-accepted, {unresolved_notes} still need review)"
         ),
     )
 
@@ -1911,7 +1912,7 @@ def _process_history_review_source(
     is_ccda = source_file.suffix.lower() == ".xml"
 
     try:
-        document = _parse_history_review_document(source_file)
+        document = read_history_review_document(source_file)
         person_id = route.person_id or match_history_document_to_person(vault_root, document)
         if not person_id:
             raise HistorySyncError(
@@ -2032,7 +2033,7 @@ def _process_history_review_source(
                 category_dir_name="Immunizations",
                 source_path=processed_source_path,
             )
-        note_path = persist_history_document_review_note(
+        persist_history_document_review(
             conn=conn,
             vault_root=vault_root,
             person_id=person_id,
@@ -2047,28 +2048,7 @@ def _process_history_review_source(
             refresh_lab_dependent_reports(conn, vault_root, person_id)
         import_labs.retain_source_file(source_file, processed_source, checksum)
         conn.commit()
-        return str(note_path.relative_to(vault_root))
-
-
-def _parse_history_review_document(source_file: Path) -> HistoryReviewDocument:
-    if source_file.suffix.lower() == ".xml":
-        return parse_ccda_review_document(source_file)
-    if source_file.suffix.lower() == ".pdf":
-        text = import_labs.extract_pdf_text(source_file)
-        return parse_text_history_review_document(source_file, text)
-    if source_file.suffix.lower() in {".tif", ".tiff"}:
-        from famed.ocr import is_ocr_available, ocr_image_file
-
-        if not is_ocr_available():
-            raise HistorySyncError(
-                "OCR support is not available. Install with: "
-                "brew install tesseract && pip install pytesseract"
-            )
-        text = ocr_image_file(source_file)
-        if not text.strip():
-            raise HistorySyncError(f"OCR produced no text from {source_file.name}")
-        return parse_text_history_review_document(source_file, text)
-    raise HistorySyncError(f"unsupported history review source extension: {source_file.suffix}")
+        return processed_source_path
 
 
 def _execute_unresolved_route_quarantine(route: InboxRoute, root: Path) -> InboxExecution:

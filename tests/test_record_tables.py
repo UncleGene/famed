@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import logging
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -9,75 +8,48 @@ from typing import Any
 import pytest
 
 from famed.record_tables import (
+    RecordTablesError,
+    delete_history_record,
+    ensure_record_tables,
     load_history_facts,
+    load_history_record,
     load_history_records,
-    sync_household_record_tables,
-    sync_person_record_tables,
+    replace_history_record,
 )
-from famed.user_facts import add_user_history_updates
 
-_HISTORY_NOTE = """---
-person_id: dummy_alice
-record_type: history
-source_file_name: summary.xml
-source_path: data/processed/dummy_alice/History/2020-01-02-summary.xml
-event_date: '2020-01-02'
-title: Visit Summary
-provider: null
-summary: Visit Summary
-verification_status: accepted
-accepted_facts:
-- description: Synthetic condition
-  category: diagnosis
-  icd_10_code: Z00.0
-  recorded_date: '2020-01-02'
-  value: null
-  unit: null
-  confidence: medium
-- description: Weight
-  category: vital_sign
-  icd_10_code: null
-  recorded_date: '2020-01-02'
-  value: 70
-  unit: kg
-  confidence: high
-  lot_number: L-1
-refuted_facts:
-- description: Refuted condition
-  category: diagnosis
-  icd_10_code: null
-  recorded_date: '2020-01-02'
-  value: null
-  unit: null
-  confidence: low
----
-
-# History Review
-"""
-
-_USER_UPDATE_NOTE = """---
-person_id: dummy_alice
-record_type: user_update
-category: history
-date: '2021-03-04'
----
-
-## History
-
-| Description | Category | Date | Details |
-| --- | --- | --- | --- |
-| Synthetic surgery | procedure | 2021-03-04 |  |
-"""
-
-
-def _vault(tmp_path: Path) -> Path:
-    vault = tmp_path / "vault"
-    history = vault / "Records" / "dummy_alice" / "History"
-    history.mkdir(parents=True)
-    (history / "2020-01-02-summary-history-review.md").write_text(_HISTORY_NOTE)
-    (history / "2021-03-04-history-update.md").write_text(_USER_UPDATE_NOTE)
-    (history / "_index.md").write_text("---\nrecord_type: history_index\n---\n")
-    return vault
+_SOURCE = "data/processed/dummy_alice/History/2020-01-02-summary.xml"
+_RECORD: dict[str, Any] = {
+    "source_path": _SOURCE,
+    "event_date": "2020-01-02",
+    "person_id": "dummy_alice",
+    "title": "Visit Summary",
+    "summary": "Visit Summary",
+    "source_file_name": "summary.xml",
+    "verification_status": "accepted",
+}
+_ACCEPTED: list[dict[str, Any]] = [
+    {
+        "description": "Synthetic condition",
+        "category": "diagnosis",
+        "icd_10_code": "Z00.0",
+        "recorded_date": "2020-01-02",
+        "value": None,
+        "unit": None,
+        "confidence": "medium",
+    },
+    {
+        "description": "Weight",
+        "category": "vital_sign",
+        "recorded_date": "2020-01-02",
+        "value": 70,
+        "unit": "kg",
+        "confidence": "high",
+        "lot_number": "L-1",
+    },
+]
+_REFUTED: list[dict[str, Any]] = [
+    {"description": "Refuted condition", "category": "diagnosis", "recorded_date": "2020-01-02"}
+]
 
 
 def _snapshot(conn: sqlite3.Connection) -> tuple[list[tuple[object, ...]], ...]:
@@ -87,79 +59,169 @@ def _snapshot(conn: sqlite3.Connection) -> tuple[list[tuple[object, ...]], ...]:
     )
 
 
-def test_sync_mirrors_history_notes_but_not_legacy_user_updates(
-    tmp_path: Path,
-) -> None:
-    vault = _vault(tmp_path)
+def test_history_record_round_trips_typed_values_and_extra_fields() -> None:
     conn = sqlite3.connect(":memory:")
 
-    sync_person_record_tables(conn, vault, "dummy_alice")
+    replace_history_record(conn, _RECORD, accepted=_ACCEPTED, refuted=_REFUTED)
 
-    records = conn.execute(
-        "SELECT record_type, event_date, title, verification_status FROM history_records "
-        "ORDER BY note_path"
-    ).fetchall()
-    assert records == [("history", "2020-01-02", "Visit Summary", "accepted")]
     facts = conn.execute(
         "SELECT fact_status, description, icd_10_code, value, typeof(value), extra_json "
-        "FROM history_facts ORDER BY note_path, fact_status, ordinal"
+        "FROM history_facts ORDER BY fact_status, ordinal"
     ).fetchall()
     assert facts == [
         ("accepted", "Synthetic condition", "Z00.0", None, "null", None),
         ("accepted", "Weight", None, 70, "integer", json.dumps({"lot_number": "L-1"})),
         ("refuted", "Refuted condition", None, None, "null", None),
     ]
+    record = load_history_record(conn, _SOURCE, "2020-01-02")
+    assert record is not None
+    assert record["title"] == "Visit Summary"
+    assert record["accepted_facts"][1] == {
+        "description": "Weight",
+        "category": "vital_sign",
+        "recorded_date": "2020-01-02",
+        "value": 70,
+        "unit": "kg",
+        "confidence": "high",
+        "lot_number": "L-1",
+    }
+    assert [fact["description"] for fact in record["refuted_facts"]] == ["Refuted condition"]
+    (summary,) = load_history_records(conn, "dummy_alice")
+    assert summary["accepted_count"] == 2
+    assert summary["excluded_low_confidence_count"] == 0
 
 
-def test_sync_is_idempotent_and_follows_note_edits(tmp_path: Path) -> None:
-    vault = _vault(tmp_path)
+def test_replacing_a_record_is_idempotent_and_drops_stale_facts() -> None:
     conn = sqlite3.connect(":memory:")
-    sync_person_record_tables(conn, vault, "dummy_alice")
+    replace_history_record(conn, _RECORD, accepted=_ACCEPTED, refuted=_REFUTED)
     first = _snapshot(conn)
 
-    sync_person_record_tables(conn, vault, "dummy_alice")
+    replace_history_record(conn, _RECORD, accepted=_ACCEPTED, refuted=_REFUTED)
     assert _snapshot(conn) == first
 
-    history = vault / "Records" / "dummy_alice" / "History"
-    (history / "2021-03-04-history-update.md").unlink()
-    sync_person_record_tables(conn, vault, "dummy_alice")
-
+    replace_history_record(conn, _RECORD, accepted=_ACCEPTED[:1])
     assert conn.execute("SELECT COUNT(*) FROM history_records").fetchone() == (1,)
-    assert conn.execute("SELECT COUNT(*) FROM history_facts").fetchone() == (3,)
+    assert conn.execute("SELECT description FROM history_facts").fetchall() == [
+        ("Synthetic condition",)
+    ]
+
+    delete_history_record(conn, _SOURCE, "2020-01-02")
+    assert _snapshot(conn) == ([], [], [])
 
 
-def test_read_only_history_loads_a_legacy_mirror(tmp_path: Path) -> None:
+def test_undated_records_are_keyed_apart_and_listed_last() -> None:
+    conn = sqlite3.connect(":memory:")
+    undated = {**_RECORD, "source_path": "data/processed/dummy_alice/History/a.pdf"}
+    replace_history_record(conn, {**undated, "event_date": None}, accepted=_ACCEPTED[:1])
+    replace_history_record(conn, {**undated, "event_date": "2019-01-01"}, accepted=_ACCEPTED[:1])
+    replace_history_record(conn, _RECORD, accepted=_ACCEPTED[:1])
+
+    records = load_history_records(conn, "dummy_alice")
+
+    assert [(r["source_path"][-5:], r["event_date"]) for r in records] == [
+        ("a.pdf", "2019-01-01"),
+        ("y.xml", "2020-01-02"),
+        ("a.pdf", None),
+    ]
+    assert load_history_record(conn, undated["source_path"], None) is not None
+
+
+def test_a_record_needs_a_source_and_a_person() -> None:
+    conn = sqlite3.connect(":memory:")
+    for missing in ("source_path", "person_id"):
+        with pytest.raises(RecordTablesError, match="source_path and a person_id"):
+            replace_history_record(conn, {**_RECORD, missing: None})
+
+
+def test_history_loads_from_a_read_only_database(tmp_path: Path) -> None:
     db_path = tmp_path / "records.db"
     conn = sqlite3.connect(db_path)
-    sync_person_record_tables(conn, _vault(tmp_path), "dummy_alice")
-    conn.execute("ALTER TABLE history_records DROP COLUMN excluded_low_confidence_count")
+    replace_history_record(conn, _RECORD, accepted=_ACCEPTED)
+    conn.commit()
     conn.close()
 
-    legacy = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)
+    read_only = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)
     try:
-        facts = load_history_facts(legacy, "dummy_alice")
+        facts = load_history_facts(read_only, "dummy_alice")
         assert [fact["description"] for _, fact in facts] == ["Synthetic condition", "Weight"]
-        (record,) = load_history_records(legacy, "dummy_alice")
-        assert record["accepted_count"] == 2
-        assert record["excluded_low_confidence_count"] is None
     finally:
-        legacy.close()
+        read_only.close()
 
 
-def test_household_sync_drops_rows_of_removed_people_but_never_user_facts(
-    tmp_path: Path,
-) -> None:
-    vault = _vault(tmp_path)
+_NOTE_MIRROR_HISTORY = (
+    """CREATE TABLE history_records (
+    note_path TEXT PRIMARY KEY, person_id TEXT NOT NULL, record_type TEXT NOT NULL,
+    event_date TEXT, title TEXT, provider TEXT, summary TEXT, source_path TEXT,
+    source_file_name TEXT, verification_status TEXT, extraction_mode TEXT,
+    excluded_low_confidence_count INTEGER)""",
+    "CREATE INDEX idx_history_records_person ON history_records(person_id)",
+    """CREATE TABLE history_facts (
+    note_path TEXT NOT NULL, fact_status TEXT NOT NULL, ordinal INTEGER NOT NULL,
+    description TEXT, category TEXT, icd_10_code TEXT, recorded_date TEXT, value,
+    unit TEXT, confidence TEXT, extra_json TEXT,
+    PRIMARY KEY (note_path, fact_status, ordinal)) WITHOUT ROWID""",
+)
+
+
+def _note_mirror(rows: list[tuple[str, str | None, str | None]]) -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:")
-    add_user_history_updates(conn, "dummy_alice", "2021-03-04", [{"description": "Synthetic"}])
-    sync_household_record_tables(conn, vault)
-    assert conn.execute("SELECT COUNT(*) FROM history_facts").fetchone() == (3,)
+    for statement in _NOTE_MIRROR_HISTORY:
+        conn.execute(statement)
+    for note_path, source_path, event_date in rows:
+        conn.execute(
+            "INSERT INTO history_records VALUES (?, 'dummy_alice', 'history', ?, 'Visit', "
+            "NULL, NULL, ?, 'v.xml', 'accepted', NULL, NULL)",
+            (note_path, event_date, source_path),
+        )
+        conn.execute(
+            "INSERT INTO history_facts VALUES (?, 'accepted', 0, 'Synthetic', 'diagnosis', "
+            "NULL, NULL, 70, NULL, 'high', NULL)",
+            (note_path,),
+        )
+    return conn
 
-    (vault / "Records" / "dummy_alice").rename(tmp_path / "moved")
-    sync_household_record_tables(conn, vault)
 
-    assert _snapshot(conn) == ([], [], [])
-    assert conn.execute("SELECT COUNT(*) FROM user_history_updates").fetchone() == (1,)
+def test_note_mirrored_history_is_rekeyed_by_source_and_date() -> None:
+    conn = _note_mirror(
+        [
+            ("Records/dummy_alice/History/a.md", _SOURCE, "2020-01-02"),
+            ("Records/dummy_alice/History/b.md", _SOURCE, None),
+            ("Records/_person_id/History/_template.md", None, "YYYY-MM-DD"),
+        ]
+    )
+
+    ensure_record_tables(conn)
+    ensure_record_tables(conn)
+
+    assert conn.execute(
+        "SELECT source_path, event_date, title, excluded_low_confidence_count "
+        "FROM history_records ORDER BY event_date"
+    ).fetchall() == [(_SOURCE, "", "Visit", 0), (_SOURCE, "2020-01-02", "Visit", 0)]
+    assert conn.execute(
+        "SELECT event_date, description, value FROM history_facts ORDER BY event_date"
+    ).fetchall() == [("", "Synthetic", 70), ("2020-01-02", "Synthetic", 70)]
+    assert conn.execute(
+        "SELECT name FROM sqlite_master WHERE tbl_name = 'history_records' AND type = 'index' "
+        "AND sql IS NOT NULL"
+    ).fetchall() == [("idx_history_records_person",)]
+
+
+@pytest.mark.parametrize(
+    ("second", "message"),
+    [((_SOURCE, "2020-01-02"), "share source and date"), ((None, "2020-01-03"), "source_path")],
+)
+def test_history_rekey_fails_closed_without_a_unique_source_key(
+    second: tuple[str | None, str], message: str
+) -> None:
+    conn = _note_mirror(
+        [("Records/dummy_alice/History/a.md", _SOURCE, "2020-01-02"), ("Records/b.md", *second)]
+    )
+
+    with pytest.raises(RecordTablesError, match=message):
+        ensure_record_tables(conn)
+
+    assert conn.execute("SELECT COUNT(*) FROM history_records").fetchone() == (2,)
+    assert "note_path" in {row[1] for row in conn.execute("PRAGMA table_info(history_facts)")}
 
 
 def _store_vitals(conn: sqlite3.Connection, tmp_path: Path, rows: list[dict[str, Any]]) -> None:
@@ -240,14 +302,12 @@ def test_vital_import_writes_db_rows_only_and_replaces_them_on_reimport(tmp_path
     assert conn.execute("SELECT ordinal, vital_name FROM vitals").fetchall() == [(0, "pulse")]
 
 
-def test_history_sync_never_touches_db_authoritative_vitals(tmp_path: Path) -> None:
-    vault = _vault(tmp_path)
+def test_history_writes_never_touch_db_authoritative_vitals(tmp_path: Path) -> None:
     conn = _schema_conn()
     _store_vitals(conn, tmp_path, [{"vital_name": "pulse", "value": 70}])
 
-    sync_person_record_tables(conn, vault, "dummy_alice")
-    (vault / "Records" / "dummy_alice").rename(tmp_path / "moved")
-    sync_household_record_tables(conn, vault)
+    replace_history_record(conn, _RECORD, accepted=_ACCEPTED)
+    delete_history_record(conn, _SOURCE, "2020-01-02")
 
     assert conn.execute("SELECT vital_name FROM vitals").fetchall() == [("pulse",)]
 
@@ -266,8 +326,6 @@ def _note_mirror_row(note_path: str, source_path: str | None) -> tuple[object, .
 
 
 def test_note_mirrored_vitals_are_rekeyed_by_source_without_losing_rows() -> None:
-    from famed.record_tables import ensure_record_tables
-
     conn = sqlite3.connect(":memory:")
     conn.execute(_NOTE_MIRROR_VITALS)
     conn.execute("CREATE INDEX idx_vitals_person ON vitals(person_id)")
@@ -295,8 +353,6 @@ def test_note_mirrored_vitals_are_rekeyed_by_source_without_losing_rows() -> Non
 
 @pytest.mark.parametrize("second_source", [_VITALS_SOURCE, None])
 def test_vitals_rekey_fails_closed_without_a_unique_source_key(second_source: str | None) -> None:
-    from famed.record_tables import RecordTablesError, ensure_record_tables
-
     conn = sqlite3.connect(":memory:")
     conn.execute(_NOTE_MIRROR_VITALS)
     for note, source in (("a.md", _VITALS_SOURCE), ("b.md", second_source)):
@@ -311,64 +367,3 @@ def test_vitals_rekey_fails_closed_without_a_unique_source_key(second_source: st
 
     assert conn.execute("SELECT COUNT(*) FROM vitals").fetchone() == (2,)
     assert "note_path" in {row[1] for row in conn.execute("PRAGMA table_info(vitals)")}
-
-
-def test_sync_keeps_odd_facts_and_logs_unreadable_notes(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    vault = tmp_path / "vault"
-    history = vault / "Records" / "dummy_alice" / "History"
-    history.mkdir(parents=True)
-    (history / "a.md").write_text(
-        "---\nrecord_type: history\naccepted_facts:\n"
-        "- category: other\n  value: [1, 2]\n- plain text fact\n---\n"
-    )
-    (history / "b.md").write_text("---\nrecord_type: history\ntitle: [unclosed\n---\n")
-    conn = sqlite3.connect(":memory:")
-
-    with caplog.at_level(logging.WARNING, logger="famed.record_tables"):
-        sync_person_record_tables(conn, vault, "dummy_alice")
-
-    assert conn.execute("SELECT description, value FROM history_facts").fetchall() == [
-        (None, "[1, 2]")
-    ]
-    messages = " ".join(record.getMessage() for record in caplog.records)
-    assert "non-mapping accepted fact 1" in messages
-    assert "unreadable front matter" in messages
-
-
-def test_failed_sync_keeps_the_person_previous_rows(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from famed import record_tables
-
-    vault = _vault(tmp_path)
-    conn = sqlite3.connect(":memory:")
-    sync_person_record_tables(conn, vault, "dummy_alice")
-    before = _snapshot(conn)
-
-    def fail(*_args: object) -> list[tuple[object, ...]]:
-        raise RuntimeError("synthetic failure")
-
-    monkeypatch.setattr(record_tables, "_history_rows", fail)
-    with pytest.raises(RuntimeError, match="synthetic failure"):
-        sync_person_record_tables(conn, vault, "dummy_alice")
-
-    assert _snapshot(conn) == before
-
-
-def test_sync_skips_underscore_notes_and_reports_unreadable_ones(tmp_path: Path) -> None:
-    vault = _vault(tmp_path)
-    history = vault / "Records" / "dummy_alice" / "History"
-    (history / "_template.md").write_text(
-        "---\nperson_id: person_id\nrecord_type: history\nverification_status: needs_review\n---\n"
-    )
-    (history / "broken.md").write_text("no front matter\n")
-    conn = sqlite3.connect(":memory:")
-
-    unreadable = sync_person_record_tables(conn, vault, "dummy_alice")
-
-    assert unreadable == [history / "broken.md"]
-    assert [record["note_path"] for record in load_history_records(conn, "dummy_alice")] == [
-        "Records/dummy_alice/History/2020-01-02-summary-history-review.md"
-    ]

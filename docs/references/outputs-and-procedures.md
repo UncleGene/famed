@@ -4,7 +4,7 @@
 
 | Report | Description |
 | :--- | :--- |
-| Pending Review | Current person-scoped review items (medication contradictions, History notes awaiting review, Lab rejection coverage, on-disk inbox/quarantine files) with source, reason, and resolving action; unassigned files appear only in `fm-review-pending` output |
+| Pending Review | Current person-scoped review items (medication contradictions, History records awaiting review, Lab rejection coverage, on-disk inbox/quarantine files) with source, reason, and resolving action; unassigned files appear only in `fm-review-pending` output |
 | Lab Results / Flagged for Discussion | One lab report grouped by LOINC-derived sections with trend charts, plus a focused report of out-of-range (including older results not re-checked since), trending, recently normalized, and coronary-calcium findings (ADR-030) |
 | Current Medications / Conflicts | Deduplicated current list grouped by type and schedule; per-axis source contradictions (ADR-042) |
 | Medical History Summary | Fact-oriented history with a Digest of chronic conditions and major events (ADR-029) |
@@ -31,7 +31,7 @@ expiration dates, internal controls, and performing locations is not a
 canonical lab result and therefore does not produce an Observation.
 DiagnosticReports group lab Observations by local source,
 observation date, and source type. Conditions are limited to
-accepted structured diagnosis/finding facts from reviewed history notes;
+accepted structured diagnosis/finding facts from reviewed History records;
 unreviewed history candidates and raw narrative text are not exported as
 conditions. FamilyMemberHistory rows are derived from local family links and
 export relationship and relative name fields. Immunizations are limited to

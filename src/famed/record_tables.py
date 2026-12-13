@@ -1,47 +1,41 @@
 """DB tables for history and vitals records (ADR-045).
 
-Vitals live only in famed.db, keyed by retained source and row position; the
-vital importer writes them directly. History records still mirror the History
-notes, which stay authoritative until ADR-045 moves their writes: each sync
-replaces a person's history rows with what that person's History notes hold, so
-a sync is idempotent and a deleted or edited note never leaves a stale row
-behind. User-authored history facts are not mirrored: they live only in the
-``famed.user_facts`` tables, which no sync touches.
+Both live only in famed.db. Vitals are keyed by retained source and row
+position; the vital importer writes them directly. A History record is keyed
+by its retained source and event date (empty when undated): the History writers
+replace a record with its facts in one call, so a re-import never leaves a
+stale fact behind. User-authored history facts are not stored here: they live
+only in the ``famed.user_facts`` tables.
 """
 
 from __future__ import annotations
 
 import json
-import logging
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
 from pathlib import Path
 from typing import Any
 
-import yaml
-
-_LOG = logging.getLogger(__name__)
-
 RECORD_TABLE_STATEMENTS: tuple[str, ...] = (
     """CREATE TABLE IF NOT EXISTS history_records (
-    note_path TEXT PRIMARY KEY,
+    source_path TEXT NOT NULL,
+    event_date TEXT NOT NULL,
     person_id TEXT NOT NULL,
-    record_type TEXT NOT NULL,
-    event_date TEXT,
     title TEXT,
     provider TEXT,
     summary TEXT,
-    source_path TEXT,
     source_file_name TEXT,
     verification_status TEXT,
     extraction_mode TEXT,
-    excluded_low_confidence_count INTEGER NOT NULL DEFAULT 0
-)""",
+    excluded_low_confidence_count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (source_path, event_date)
+) WITHOUT ROWID""",
     "CREATE INDEX IF NOT EXISTS idx_history_records_person ON history_records(person_id)",
     # `value` has no declared type so a fact keeps its number or text form.
     """CREATE TABLE IF NOT EXISTS history_facts (
-    note_path TEXT NOT NULL REFERENCES history_records(note_path),
+    source_path TEXT NOT NULL,
+    event_date TEXT NOT NULL,
     fact_status TEXT NOT NULL CHECK (fact_status IN ('accepted', 'refuted')),
     ordinal INTEGER NOT NULL,
     description TEXT,
@@ -52,7 +46,8 @@ RECORD_TABLE_STATEMENTS: tuple[str, ...] = (
     unit TEXT,
     confidence TEXT,
     extra_json TEXT,
-    PRIMARY KEY (note_path, fact_status, ordinal)
+    PRIMARY KEY (source_path, event_date, fact_status, ordinal),
+    FOREIGN KEY (source_path, event_date) REFERENCES history_records(source_path, event_date)
 ) WITHOUT ROWID""",
     """CREATE TABLE IF NOT EXISTS vitals (
     source_path TEXT NOT NULL,
@@ -74,7 +69,28 @@ RECORD_TABLE_STATEMENTS: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_vitals_person ON vitals(person_id)",
 )
 
+HISTORY_RECORD_COLUMNS = (
+    "source_path",
+    "event_date",
+    "person_id",
+    "title",
+    "provider",
+    "summary",
+    "source_file_name",
+    "verification_status",
+    "extraction_mode",
+    "excluded_low_confidence_count",
+)
 _FACT_COLUMNS = ("description", "category", "icd_10_code", "recorded_date", "value", "unit")
+_HISTORY_FACT_COLUMNS = (
+    "source_path",
+    "event_date",
+    "fact_status",
+    "ordinal",
+    *_FACT_COLUMNS,
+    "confidence",
+    "extra_json",
+)
 VITAL_COLUMNS = (
     "source_path",
     "ordinal",
@@ -98,10 +114,16 @@ class RecordTablesError(RuntimeError):
 
 
 def ensure_record_tables(conn: sqlite3.Connection) -> None:
-    if "note_path" in {row[1] for row in conn.execute("PRAGMA table_info(vitals)")}:
+    if "note_path" in _columns(conn, "vitals"):
         _rekey_note_mirrored_vitals(conn)
+    if "note_path" in _columns(conn, "history_records"):
+        _rekey_note_mirrored_history(conn)
     for statement in RECORD_TABLE_STATEMENTS:
         conn.execute(statement)
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
 
 
 def replace_source_vitals(
@@ -138,71 +160,64 @@ def _rekey_note_mirrored_vitals(conn: sqlite3.Connection) -> None:
     conn.execute("RELEASE vitals_rekey")
 
 
-def _front_matter(text: str) -> dict[str, Any] | None:
-    if not text.startswith("---"):
-        return None
-    end = text.find("\n---", 3)
-    if end == -1:
-        return None
-    loaded = yaml.safe_load(text[3:end])  # a YAMLError is reported by the caller
-    return loaded if isinstance(loaded, dict) else None
+def _rekey_note_mirrored_history(conn: sqlite3.Connection) -> None:
+    """Re-key History rows mirrored from notes by retained source and event date.
+
+    Rows mirrored from ``_``-prefixed notes (index, template) are not records
+    and are dropped. A record without a source, or two records sharing a key,
+    stops the change with nothing altered.
+    """
+    has_count = "excluded_low_confidence_count" in _columns(conn, "history_records")
+    count = "COALESCE(excluded_low_confidence_count, 0)" if has_count else "0"
+    keys: dict[str, tuple[str, str]] = {}
+    seen: set[tuple[str, str]] = set()
+    records: list[tuple[Any, ...]] = []
+    for note_path, source_path, event_date, *rest in conn.execute(
+        "SELECT note_path, source_path, event_date, person_id, title, provider, summary, "
+        f"source_file_name, verification_status, extraction_mode, {count} "
+        "FROM history_records ORDER BY note_path"
+    ):
+        if Path(note_path).name.startswith("_"):
+            continue
+        if not source_path:
+            raise RecordTablesError(f"{note_path}: History record without a source_path")
+        key = (source_path, _date_key(event_date))
+        if key in seen:
+            raise RecordTablesError(
+                f"{note_path}: History records share source and date {key[0]} {key[1]!r}"
+            )
+        seen.add(key)
+        keys[note_path] = key
+        records.append((*key, *rest))
+    facts = [
+        (*keys[note_path], *rest)
+        for note_path, *rest in conn.execute(
+            "SELECT note_path, fact_status, ordinal, description, category, icd_10_code, "
+            "recorded_date, value, unit, confidence, extra_json FROM history_facts"
+        )
+        if note_path in keys
+    ]
+    conn.execute("SAVEPOINT history_rekey")
+    try:
+        conn.execute("DROP INDEX IF EXISTS idx_history_records_person")
+        conn.execute("DROP TABLE history_facts")
+        conn.execute("DROP TABLE history_records")
+        for statement in RECORD_TABLE_STATEMENTS:
+            conn.execute(statement)
+        _insert_history_rows(conn, records, facts)
+    except BaseException:
+        conn.execute("ROLLBACK TO history_rekey")
+        conn.execute("RELEASE history_rekey")
+        raise
+    conn.execute("RELEASE history_rekey")
+
+
+def _date_key(event_date: Any) -> str:
+    return "" if event_date is None else str(event_date)
 
 
 def _text(value: Any) -> str | None:
     return None if value is None else str(value)
-
-
-def _history_rows(
-    note_path: str, person_id: str, fm: dict[str, Any]
-) -> tuple[tuple[Any, ...], list[tuple[Any, ...]]] | None:
-    record_type = fm.get("record_type")
-    if record_type != "history":
-        return None
-    groups = {
-        "accepted": fm.get("accepted_facts") or [],
-        "refuted": fm.get("refuted_facts") or [],
-    }
-    record = (
-        note_path,
-        person_id,
-        record_type,
-        _text(fm.get("event_date")),
-        _text(fm.get("title")),
-        _text(fm.get("provider")),
-        _text(fm.get("summary")),
-        _text(fm.get("source_path") or fm.get("source_document")),
-        _text(fm.get("source_file_name") or fm.get("source_document")),
-        _text(fm.get("verification_status")),
-        _text(fm.get("extraction_mode")),
-        int(fm.get("excluded_low_confidence_count") or 0),
-    )
-    facts: list[tuple[Any, ...]] = []
-    for status, group in groups.items():
-        for ordinal, fact in enumerate(group if isinstance(group, list) else []):
-            if not isinstance(fact, dict):
-                _LOG.warning("%s: skipped non-mapping %s fact %d", note_path, status, ordinal)
-                continue
-            extra = {
-                key: value
-                for key, value in fact.items()
-                if key not in _FACT_COLUMNS and key != "confidence"
-            }
-            facts.append(
-                (
-                    note_path,
-                    status,
-                    ordinal,
-                    _text(fact.get("description")),
-                    _text(fact.get("category")),
-                    _text(fact.get("icd_10_code")),
-                    _text(fact.get("recorded_date")),
-                    _fact_value(fact.get("value")),
-                    _text(fact.get("unit")),
-                    _text(fact.get("confidence")),
-                    json.dumps(extra, sort_keys=True, default=str) if extra else None,
-                )
-            )
-    return record, facts
 
 
 def _fact_value(value: Any) -> Any:
@@ -214,109 +229,155 @@ def _fact_value(value: Any) -> Any:
     return json.dumps(value, sort_keys=True, default=str)
 
 
-def _read_note(path: Path, vault_root: Path) -> tuple[str, dict[str, Any]] | None:
-    try:
-        fm = _front_matter(path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as exc:
-        _LOG.warning("%s: skipped note with unreadable front matter: %s", path, exc)
-        return None
-    return (str(path.relative_to(vault_root)), fm) if fm is not None else None
-
-
-def sync_person_record_tables(
-    conn: sqlite3.Connection, vault_root: Path, person_id: str
-) -> list[Path]:
-    """Replace a person's history rows with what their History notes hold.
-
-    Notes whose names start with ``_`` (index, template) are not records.
-    Returns the History notes skipped because their front matter is missing or
-    unreadable, so a caller that must not miss a record can check them.
-    """
-    ensure_record_tables(conn)
-    conn.execute("SAVEPOINT record_tables_sync")
-    try:
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(history_records)")}
-        if "excluded_low_confidence_count" not in columns:
-            # A NULL count identifies a row mirrored before the warning was stored.
-            conn.execute(
-                "ALTER TABLE history_records ADD COLUMN excluded_low_confidence_count INTEGER"
+def _fact_rows(
+    key: tuple[str, str], status: str, facts: Sequence[Mapping[str, Any]]
+) -> list[tuple[Any, ...]]:
+    rows: list[tuple[Any, ...]] = []
+    for ordinal, fact in enumerate(facts):
+        extra = {
+            name: value
+            for name, value in fact.items()
+            if name not in _FACT_COLUMNS and name != "confidence"
+        }
+        rows.append(
+            (
+                *key,
+                status,
+                ordinal,
+                *(_text(fact.get(name)) for name in _FACT_COLUMNS[:4]),
+                _fact_value(fact.get("value")),
+                _text(fact.get("unit")),
+                _text(fact.get("confidence")),
+                json.dumps(extra, sort_keys=True, default=str) if extra else None,
             )
-        unreadable = _replace_person_rows(conn, vault_root, person_id)
-    except BaseException:
-        conn.execute("ROLLBACK TO record_tables_sync")
-        conn.execute("RELEASE record_tables_sync")
-        raise
-    conn.execute("RELEASE record_tables_sync")
-    return unreadable
+        )
+    return rows
 
 
-def _replace_person_rows(conn: sqlite3.Connection, vault_root: Path, person_id: str) -> list[Path]:
-    conn.execute(
-        "DELETE FROM history_facts WHERE note_path IN "
-        "(SELECT note_path FROM history_records WHERE person_id = ?)",
-        (person_id,),
+def _insert_history_rows(
+    conn: sqlite3.Connection,
+    records: Iterable[tuple[Any, ...]],
+    facts: Iterable[tuple[Any, ...]],
+) -> None:
+    conn.executemany(
+        f"INSERT INTO history_records ({', '.join(HISTORY_RECORD_COLUMNS)}) "
+        f"VALUES ({', '.join('?' for _ in HISTORY_RECORD_COLUMNS)})",
+        records,
     )
-    conn.execute("DELETE FROM history_records WHERE person_id = ?", (person_id,))
-    unreadable: list[Path] = []
-    for path in sorted((vault_root / "Records" / person_id / "History").glob("*.md")):
-        if path.name.startswith("_"):
-            continue
-        note = _read_note(path, vault_root)
-        if note is None:
-            unreadable.append(path)
-            continue
-        parsed = _history_rows(note[0], person_id, note[1])
-        if parsed is None:
-            continue
-        record, facts = parsed
-        conn.execute(
-            "INSERT INTO history_records VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", record
-        )
-        conn.executemany(
-            "INSERT INTO history_facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", facts
-        )
-    return unreadable
+    conn.executemany(
+        f"INSERT INTO history_facts ({', '.join(_HISTORY_FACT_COLUMNS)}) "
+        f"VALUES ({', '.join('?' for _ in _HISTORY_FACT_COLUMNS)})",
+        facts,
+    )
 
 
-def sync_household_record_tables(conn: sqlite3.Connection, vault_root: Path) -> None:
-    """Sync every person folder in the vault, dropping history rows of removed people."""
+def history_record_rows(
+    record: Mapping[str, Any],
+    accepted: Sequence[Mapping[str, Any]] = (),
+    refuted: Sequence[Mapping[str, Any]] = (),
+) -> tuple[tuple[Any, ...], list[tuple[Any, ...]]]:
+    """The ``history_records`` row and ``history_facts`` rows a record is stored as."""
+    source_path = str(record.get("source_path") or "")
+    if not source_path or not record.get("person_id"):
+        raise RecordTablesError("a History record needs a source_path and a person_id")
+    key = (source_path, _date_key(record.get("event_date")))
+    row = (
+        *key,
+        str(record["person_id"]),
+        *(_text(record.get(name)) for name in HISTORY_RECORD_COLUMNS[3:-1]),
+        int(record.get("excluded_low_confidence_count") or 0),
+    )
+    return row, [*_fact_rows(key, "accepted", accepted), *_fact_rows(key, "refuted", refuted)]
+
+
+def stored_history_record_rows(
+    conn: sqlite3.Connection, source_path: str, event_date: Any
+) -> tuple[tuple[Any, ...] | None, list[tuple[Any, ...]]]:
+    """The stored rows of one History record, in ``history_record_rows`` form."""
     ensure_record_tables(conn)
-    person_ids = sorted(path.name for path in (vault_root / "Records").glob("*") if path.is_dir())
-    placeholders = ", ".join("?" for _ in person_ids) or "''"
-    conn.execute(
-        "DELETE FROM history_facts WHERE note_path IN (SELECT note_path FROM history_records "
-        f"WHERE person_id NOT IN ({placeholders}))",
-        person_ids,
-    )
-    conn.execute(f"DELETE FROM history_records WHERE person_id NOT IN ({placeholders})", person_ids)
-    for person_id in person_ids:
-        sync_person_record_tables(conn, vault_root, person_id)
+    key = (source_path, _date_key(event_date))
+    row = conn.execute(
+        f"SELECT {', '.join(HISTORY_RECORD_COLUMNS)} FROM history_records "
+        "WHERE source_path = ? AND event_date = ?",
+        key,
+    ).fetchone()
+    facts = conn.execute(
+        f"SELECT {', '.join(_HISTORY_FACT_COLUMNS)} FROM history_facts "
+        "WHERE source_path = ? AND event_date = ? ORDER BY fact_status, ordinal",
+        key,
+    ).fetchall()
+    return (tuple(row) if row else None), [tuple(fact) for fact in facts]
+
+
+def delete_history_record(conn: sqlite3.Connection, source_path: str, event_date: Any) -> None:
+    """Delete one History record and its facts."""
+    ensure_record_tables(conn)
+    key = (source_path, _date_key(event_date))
+    conn.execute("DELETE FROM history_facts WHERE source_path = ? AND event_date = ?", key)
+    conn.execute("DELETE FROM history_records WHERE source_path = ? AND event_date = ?", key)
+
+
+def replace_history_record(
+    conn: sqlite3.Connection,
+    record: Mapping[str, Any],
+    *,
+    accepted: Sequence[Mapping[str, Any]] = (),
+    refuted: Sequence[Mapping[str, Any]] = (),
+) -> None:
+    """Write one History record with exactly these facts, replacing any stored ones.
+
+    ``record`` holds ``HISTORY_RECORD_COLUMNS`` values; ``source_path`` and
+    ``person_id`` are required, and an undated record has ``event_date`` None.
+    Fields outside the fact columns are kept as JSON and returned as the fact
+    held them.
+    """
+    row, facts = history_record_rows(record, accepted, refuted)
+    delete_history_record(conn, row[0], row[1])
+    _insert_history_rows(conn, [row], facts)
+
+
+def _record_from_row(columns: Sequence[str], row: Sequence[Any]) -> dict[str, Any]:
+    record = dict(zip(columns, row, strict=True))
+    record["event_date"] = record["event_date"] or None
+    return record
 
 
 def load_history_facts(
-    conn: sqlite3.Connection, person_id: str, *, status: str = "accepted"
+    conn: sqlite3.Connection,
+    person_id: str,
+    *,
+    status: str = "accepted",
+    source_path: str | None = None,
+    event_date: Any = None,
 ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    """Return ``(record, fact)`` pairs for one person's mirrored History facts.
+    """Return ``(record, fact)`` pairs for one person's History facts.
 
-    ``record`` is the ``history_records`` row plus the fact's ``ordinal`` in its
-    note; ``fact`` is rebuilt as the note held it (unset fields omitted).
-    Ordered by note path, then fact order, like a sorted walk of the History
-    folder (ADR-045).
+    ``record`` is the ``history_records`` row plus the fact's ``ordinal``;
+    ``fact`` is rebuilt as written (unset fields omitted). Ordered by event
+    date (undated last), source, then fact order. ``source_path`` limits the
+    result to one record, together with its ``event_date``.
     """
     ensure_record_tables(conn)
+    query = (
+        f"SELECT {', '.join(f'r.{name}' for name in HISTORY_RECORD_COLUMNS)}, f.ordinal, "
+        "f.description, f.category, f.icd_10_code, f.recorded_date, f.value, f.unit, "
+        "f.confidence, f.extra_json FROM history_records r "
+        "JOIN history_facts f USING (source_path, event_date) "
+        "WHERE r.person_id = ? AND f.fact_status = ?"
+    )
+    params: list[Any] = [person_id, status]
+    if source_path is not None:
+        query += " AND r.source_path = ? AND r.event_date = ?"
+        params.extend([source_path, _date_key(event_date)])
     cursor = conn.execute(
-        "SELECT r.*, f.ordinal, f.description, f.category, f.icd_10_code, f.recorded_date, "
-        "f.value, f.unit, f.confidence, f.extra_json FROM history_records r "
-        "JOIN history_facts f USING (note_path) "
-        "WHERE r.person_id = ? AND f.fact_status = ? ORDER BY r.note_path, f.ordinal",
-        (person_id, status),
+        query + " ORDER BY r.event_date = '', r.event_date, r.source_path, f.ordinal", params
     )
     columns = [d[0] for d in cursor.description]
     record_columns = columns[: columns.index("description")]
     pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for row in cursor.fetchall():
         values = dict(zip(columns, row, strict=True))
-        record = {name: values[name] for name in record_columns}
+        record = _record_from_row(record_columns, [values[name] for name in record_columns])
         fact = {
             name: values[name]
             for name in (*_FACT_COLUMNS, "confidence")
@@ -329,16 +390,43 @@ def load_history_facts(
 
 
 def load_history_records(conn: sqlite3.Connection, person_id: str) -> list[dict[str, Any]]:
-    """Return one person's mirrored History notes, with ``accepted_count``, by note path."""
+    """Return one person's History records, with ``accepted_count``, in fact order."""
     ensure_record_tables(conn)
     cursor = conn.execute(
-        "SELECT r.*, (SELECT COUNT(*) FROM history_facts f WHERE f.note_path = r.note_path "
-        "AND f.fact_status = 'accepted') AS accepted_count FROM history_records r "
-        "WHERE r.person_id = ? ORDER BY r.note_path",
+        f"SELECT {', '.join(f'r.{name}' for name in HISTORY_RECORD_COLUMNS)}, "
+        "(SELECT COUNT(*) FROM history_facts f WHERE f.source_path = r.source_path "
+        "AND f.event_date = r.event_date AND f.fact_status = 'accepted') AS accepted_count "
+        "FROM history_records r WHERE r.person_id = ? "
+        "ORDER BY r.event_date = '', r.event_date, r.source_path",
         (person_id,),
     )
     columns = [d[0] for d in cursor.description]
-    records = [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
-    for record in records:
-        record.setdefault("excluded_low_confidence_count", None)
-    return records
+    return [_record_from_row(columns, row) for row in cursor.fetchall()]
+
+
+def load_history_record(
+    conn: sqlite3.Connection, source_path: str, event_date: Any
+) -> dict[str, Any] | None:
+    """Return one History record with its ``accepted_facts`` and ``refuted_facts``."""
+    ensure_record_tables(conn)
+    cursor = conn.execute(
+        f"SELECT {', '.join(HISTORY_RECORD_COLUMNS)} FROM history_records "
+        "WHERE source_path = ? AND event_date = ?",
+        (source_path, _date_key(event_date)),
+    )
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    record = _record_from_row([d[0] for d in cursor.description], row)
+    for status in ("accepted", "refuted"):
+        record[f"{status}_facts"] = [
+            fact
+            for _, fact in load_history_facts(
+                conn,
+                str(record["person_id"]),
+                status=status,
+                source_path=source_path,
+                event_date=event_date,
+            )
+        ]
+    return record

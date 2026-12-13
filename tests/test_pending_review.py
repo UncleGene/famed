@@ -20,7 +20,7 @@ from famed.pending_review import (
     validate_pending_review_item,
 )
 from famed.person_sync import validate_note_front_matter
-from famed.record_tables import sync_household_record_tables
+from famed.record_tables import replace_history_record
 from famed.setup import SCHEMA_SQL
 from famed.storage_contract import (
     AUDIT_LAB_OBSERVATION_REJECTED,
@@ -215,79 +215,44 @@ def test_snapshot_classifies_root_inbox_file_without_parent_category(tmp_path: P
     assert snapshot.unresolved_items[0].source_paths == ("data/inbox/root-source.pdf",)
 
 
-def test_snapshot_includes_current_history_review_notes(tmp_path: Path) -> None:
+def test_snapshot_includes_history_records_awaiting_extraction(tmp_path: Path) -> None:
     conn, vault_root = _scaffold(tmp_path)
-    history_dir = vault_root / "Records" / "person_one" / "History"
-    history_dir.mkdir(parents=True)
     source_path = "data/processed/person_one/History/synthetic-report.pdf"
-    (history_dir / "2099-01-01-synthetic-history-review.md").write_text(
-        "---\n"
-        "person_id: person_one\n"
-        "record_type: history\n"
-        "source_file_name: synthetic-report.pdf\n"
-        f"source_path: {source_path}\n"
-        "verification_status: needs_review\n"
-        "accepted_facts: []\n"
-        "---\n\n"
-        "# History Review\n",
-        encoding="utf-8",
+    replace_history_record(
+        conn,
+        {
+            "source_path": source_path,
+            "event_date": "2099-01-01",
+            "person_id": "person_one",
+            "source_file_name": "synthetic-report.pdf",
+            "verification_status": "needs_review",
+        },
     )
-    (history_dir / "2099-01-02-unresolved-history-review.md").write_text(
-        "---\n"
-        "person_id: person_one\n"
-        "record_type: history\n"
-        "source_file_name: unresolved-report.pdf\n"
-        "source_path: data/processed/person_one/History/unresolved-report.pdf\n"
-        "verification_status: needs_review\n"
-        "accepted_facts:\n"
-        "- description: Synthetic accepted finding\n"
-        "  category: diagnosis\n"
-        "---\n\n"
-        "# History Review\n",
-        encoding="utf-8",
+    replace_history_record(
+        conn,
+        {
+            "source_path": "data/processed/person_one/History/unresolved-report.pdf",
+            "event_date": "2099-01-02",
+            "person_id": "person_one",
+            "verification_status": "needs_review",
+        },
+        accepted=[{"description": "Synthetic accepted finding", "category": "diagnosis"}],
     )
 
-    sync_household_record_tables(conn, vault_root)
     snapshot = derive_pending_review_snapshot(conn, root=tmp_path, vault_root=vault_root)
 
     items = snapshot.items_for_person("person_one")
     assert len(items) == 2
     assert items[0].kind == "history_source"
+    assert items[0].subject == "History: synthetic-report.pdf"
     assert items[0].source_paths == (source_path,)
     assert items[0].resolution_skill == "fm-history-extract"
     assert items[0].detail_report == ("Records/person_one/Reports/medical-history-summary.md")
     assert items[0].reason == (
         "Retained history source has not produced accepted structured facts."
     )
+    assert items[1].subject == "History: unresolved-report.pdf"
     assert items[1].reason == "Structured history facts remain marked for review."
-
-
-def test_snapshot_surfaces_history_note_missing_source_provenance(tmp_path: Path) -> None:
-    conn, vault_root = _scaffold(tmp_path)
-    history_dir = vault_root / "Records" / "person_one" / "History"
-    history_dir.mkdir(parents=True)
-    note_path = history_dir / "2099-01-01-missing-source-history-review.md"
-    note_path.write_text(
-        "---\n"
-        "person_id: person_one\n"
-        "record_type: history\n"
-        "verification_status: needs_review\n"
-        "---\n\n"
-        "# History Review\n",
-        encoding="utf-8",
-    )
-
-    sync_household_record_tables(conn, vault_root)
-    snapshot = derive_pending_review_snapshot(conn, root=tmp_path, vault_root=vault_root)
-
-    item = snapshot.items_for_person("person_one")[0]
-    assert item.reason == "History review note lacks retained source provenance."
-    assert item.source_paths == (
-        "famed-vault/Records/person_one/History/2099-01-01-missing-source-history-review.md",
-    )
-    assert item.resolution_action == (
-        "Reconcile retained provenance before source-first history extraction."
-    )
 
 
 def test_user_authority_removes_medication_conflict_but_keeps_audit(tmp_path: Path) -> None:

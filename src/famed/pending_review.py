@@ -181,31 +181,16 @@ def _medication_conflict_items(
     return items
 
 
-def _history_source_items(
-    conn: sqlite3.Connection,
-    root: Path,
-    vault_root: Path,
-    person_id: str,
-) -> list[PendingReviewItem]:
-    """Project unresolved retained history notes into the current review queue."""
+def _history_source_items(conn: sqlite3.Connection, person_id: str) -> list[PendingReviewItem]:
+    """Project History records awaiting extraction into the current review queue."""
     items: list[PendingReviewItem] = []
     detail_report = f"Records/{person_id}/Reports/medical-history-summary.md"
     for record in load_history_records(conn, person_id):
         if record["verification_status"] != "needs_review":
             continue
-        note_path = vault_root / str(record["note_path"])
-        source_path = str(record["source_path"] or "").strip()
-        missing_provenance = not source_path
-        if missing_provenance:
-            try:
-                source_path = note_path.relative_to(root).as_posix()
-            except ValueError:
-                source_path = note_path.relative_to(vault_root.parent).as_posix()
-        has_accepted_facts = bool(record["accepted_count"])
-        subject = str(record["source_file_name"] or note_path.stem).strip()
-        if missing_provenance:
-            reason = "History review note lacks retained source provenance."
-        elif has_accepted_facts:
+        source_path = str(record["source_path"])
+        subject = str(record["source_file_name"] or Path(source_path).name).strip()
+        if record["accepted_count"]:
             reason = "Structured history facts remain marked for review."
         else:
             reason = "Retained history source has not produced accepted structured facts."
@@ -214,8 +199,8 @@ def _history_source_items(
                 "history_source",
                 {
                     "person_id": person_id,
-                    "note": note_path.name,
                     "source_path": source_path,
+                    "event_date": record["event_date"],
                 },
             ),
             kind="history_source",
@@ -225,10 +210,8 @@ def _history_source_items(
             source_paths=(source_path,),
             resolution_skill="fm-history-extract",
             resolution_action=(
-                "Reconcile retained provenance before source-first history extraction."
-                if missing_provenance
-                else "Run source-first history extraction; reconcile retained provenance "
-                "first if the source is unavailable."
+                "Run source-first history extraction; restore the retained source "
+                "first if it is unavailable."
             ),
             detail_report=detail_report,
         )
@@ -365,7 +348,7 @@ def derive_pending_review_snapshot(
     person_ids = list_person_ids(vault_root)
     items: list[PendingReviewItem] = []
     for person_id in person_ids:
-        items.extend(_history_source_items(conn, root, vault_root, person_id))
+        items.extend(_history_source_items(conn, person_id))
         for gap in current_lab_rejection_gaps(conn, root=root, person_id=person_id):
             items.append(
                 validate_pending_review_item(

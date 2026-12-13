@@ -26,6 +26,7 @@ from famed.inbox_orchestrator import (
     load_resolution_file,
     resolve_person_interactive,
 )
+from famed.record_tables import load_history_records
 from famed.setup import SCHEMA_SQL
 
 
@@ -1196,28 +1197,20 @@ def test_execute_routes_processes_resolved_ccda_visit_summary_as_review_note(
     processed_path = (
         data_dir / "processed" / "dummy_alice" / "History" / "2023-02-03-visit-summary.xml"
     )
-    note_path = (
-        vault_root
-        / "Records"
-        / "dummy_alice"
-        / "History"
-        / "2023-02-03-visit-summary-history-review.md"
-    )
     assert executions[0].final_state == "processed"
-    assert "history review note" in executions[0].message
+    assert "history review record" in executions[0].message
     assert processed_path.exists()
     assert not source_path.exists()
-    note_content = note_path.read_text(encoding="utf-8")
-    assert "record_type: history" in note_content
-    assert "verification_status: needs_review" in note_content
-    assert (
-        "source_path: data/processed/dummy_alice/History/2023-02-03-visit-summary.xml"
-        in note_content
-    )
-    assert "fm-history-extract" in note_content
-    assert "[[2023-02-03-visit-summary-history-review]]" in (
-        note_path.parent / "_index.md"
+    assert not list((vault_root / "Records" / "dummy_alice").rglob("*history-review.md"))
+    with sqlite3.connect(data_dir / "famed.db") as conn:
+        records = load_history_records(conn, "dummy_alice")
+    assert [(r["source_path"], r["verification_status"]) for r in records] == [
+        ("data/processed/dummy_alice/History/2023-02-03-visit-summary.xml", "needs_review")
+    ]
+    pending_report = (
+        vault_root / "Records" / "dummy_alice" / "Reports" / "pending-review.md"
     ).read_text(encoding="utf-8")
+    assert "fm-history-extract" in pending_report
     with sqlite3.connect(data_dir / "famed.db") as conn:
         audit_row = conn.execute(
             "SELECT event_type, subject_type, source_path FROM audit_events"
@@ -1256,13 +1249,10 @@ def test_execute_routes_fans_out_mixed_ccda_into_labs_medications_vitals_and_imm
     assert (
         data_dir / "processed" / "dummy_alice" / "History" / "2023-02-03-mixed-summary.xml"
     ).exists()
-    assert (
-        vault_root
-        / "Records"
-        / "dummy_alice"
-        / "History"
-        / "2023-02-03-mixed-summary-history-review.md"
-    ).exists()
+    with sqlite3.connect(data_dir / "famed.db") as conn:
+        assert [r["source_path"] for r in load_history_records(conn, "dummy_alice")] == [
+            processed_source
+        ]
     assert not (vault_root / "Records" / "dummy_alice" / "Medications").exists()
     assert not (vault_root / "Records" / "dummy_alice" / "Labs").exists()
     assert not (vault_root / "Records" / "dummy_alice" / "Vitals").exists()
@@ -1386,16 +1376,16 @@ def test_execute_routes_processes_person_root_health_summary_archive(
     member_source = f"{archive_source}#DOC0001.XML"
     assert executions[0].final_state == "processed"
     assert "history archive processed" in executions[0].message
-    assert "notes auto-accepted" in executions[0].message
+    assert "records auto-accepted" in executions[0].message
     assert (
         data_dir / "processed" / "dummy_alice" / "HealthSummary" / "N HealthSummary_Jun_01_2026.zip"
     ).exists()
     assert not source_path.exists()
     assert not (data_dir / "processed" / "dummy_alice" / "History").exists()
-    history_note = (
-        vault_root / "Records" / "dummy_alice" / "History" / "2023-02-03-doc0001-history-review.md"
-    )
-    assert history_note.exists()
+    with sqlite3.connect(data_dir / "famed.db") as conn:
+        assert [r["source_path"] for r in load_history_records(conn, "dummy_alice")] == [
+            member_source
+        ]
     assert not (vault_root / "Records" / "dummy_alice" / "Medications").exists()
     assert not (vault_root / "Records" / "dummy_alice" / "Labs").exists()
     immunization_note = (
@@ -1423,8 +1413,9 @@ def test_execute_routes_processes_person_root_health_summary_archive(
     assert immunization_rows == [("Influenza vaccine", member_source)]
     immunization_text = immunization_note.read_text(encoding="utf-8")
     assert "2023-01-15" in immunization_text
-    history_text = history_note.read_text(encoding="utf-8")
-    assert "verification_status: needs_review" in history_text
+    with sqlite3.connect(data_dir / "famed.db") as conn:
+        (history_record,) = load_history_records(conn, "dummy_alice")
+    assert history_record["verification_status"] == "needs_review"
 
 
 def test_execute_routes_matches_root_ccda_visit_summary_to_known_person(
@@ -1473,23 +1464,13 @@ def test_execute_routes_matches_root_visit_pdf_to_known_person(
 
     executions = execute_routes([route], root=tmp_path, inbox_root=inbox_root, execute=True)
 
-    note_path = (
-        vault_root
-        / "Records"
-        / "dummy_alice"
-        / "History"
-        / "2023-02-03-visitnote-history-review.md"
-    )
     assert executions[0].final_state == "processed"
-    processed_path = (
-        data_dir / "processed" / "dummy_alice" / "History" / ("2023-02-03-visitNote.pdf")
-    )
+    processed_path = data_dir / "processed" / "dummy_alice" / "History" / "2023-02-03-visitNote.pdf"
     assert processed_path.exists()
-    note_content = note_path.read_text(encoding="utf-8")
-    assert (
-        "source_path: data/processed/dummy_alice/History/2023-02-03-visitNote.pdf" in note_content
-    )
-    assert "fm-history-extract" in note_content
+    with sqlite3.connect(data_dir / "famed.db") as conn:
+        assert [r["source_path"] for r in load_history_records(conn, "dummy_alice")] == [
+            "data/processed/dummy_alice/History/2023-02-03-visitNote.pdf"
+        ]
 
 
 def test_execute_routes_quarantines_ccda_visit_summary_without_person_match(

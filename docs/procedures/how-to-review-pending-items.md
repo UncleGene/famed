@@ -15,7 +15,7 @@ Use fm-review-pending to show what currently needs review.
 
 The skill refreshes every configured person's report and then summarizes:
 
-- Retained History notes whose structured extraction still needs review
+- History records whose structured extraction still needs review
 - Rejected retained Lab observations without canonical coverage, missing
   accepted results, quarantine decisions, and inaccessible Lab evidence
 - Current person-scoped medication contradictions

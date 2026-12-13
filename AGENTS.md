@@ -164,7 +164,7 @@ Every skill inherits these rules. They are not repeated in skill bodies.
 | User intent | Skill chain |
 |---|---|
 | Process inbox / re-process from scratch | `fm-ingest-inbox` (orchestrating; composes `fm-inbox-batch-processor` + `fm-inbox-execute`) |
-| Extract structured facts from history notes | `fm-history-extract` |
+| Extract structured facts for History records awaiting review | `fm-history-extract` |
 | Add/change ingestion flow | `ingestion-architect` -> `data-contract-designer` -> host-provided validation planning |
 | Define schema/contract | `data-contract-designer` -> host-provided validation planning |
 | Add/change Obsidian vault content | relevant nested Obsidian skill (`obsidian-markdown`, `obsidian-bases`, `json-canvas`, `obsidian-cli`, `defuddle`) -> host-provided validation planning |

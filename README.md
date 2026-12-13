@@ -119,7 +119,7 @@ python scripts/setup.py               # creates the vault, database, and folders
 | `data/backups/`, `data/exports/` | Automatic database copies and a readable list of your entered facts, refreshed on each update or correction |
 
 All of these are git-ignored. On an existing vault, setup also backs up and
-retires legacy lab and medication record notes, and moves medication review
+retires legacy lab, medication, vitals and History record notes, and moves medication review
 placeholders into each person's History folder. On Linux, or to skip the macOS
 Keychain step, use
 `python scripts/setup.py --skip-keychain`. To check dependencies at any time:

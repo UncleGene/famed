@@ -22,7 +22,7 @@ Add visit summaries, retained narrative history, and structured history facts to
 
 3. Review any questions the skill asks. Ambiguous person matches, low-confidence interpretation, and unsupported sections stop for human resolution instead of persisting silently.
 
-4. After the retained history note lands in the vault, ask:
+4. After the source is retained and its History review record is waiting, ask:
 
    ```text
    Use fm-history-extract for <person_id>.
@@ -35,7 +35,9 @@ Add visit summaries, retained narrative history, and structured history facts to
 ## What the pipeline does
 
 - Retains the original source under `data/processed/<person_id>/History/`.
-- Writes a linked review note under `famed-vault/Records/<person_id>/History/`.
+- Writes a History review record to `famed.db` keyed by the retained source and
+  its event date; no document text is copied. Extraction re-reads the retained
+  source and stops if it is missing.
 - Keeps `verification_status: needs_review` until structured facts are accepted.
 - Fans out mixed C-CDA/IHE sections into their canonical stores when supported, including labs, medications, vitals, and immunizations.
 
@@ -43,9 +45,10 @@ Add visit summaries, retained narrative history, and structured history facts to
 
 - If the source cannot yet be interpreted safely, leave it in inbox/quarantine and refine the parser or fixture coverage.
 - Do not rewrite a raw history source into canonical facts by hand as a substitute for the review flow.
-- If a separately reviewed remediation changes the path of an accepted History
-  note, regenerate the History index, medical-history summary, and FHIR export,
-  then validate the export before treating the remediation as complete.
+- If a separately reviewed remediation changes the `source_path` or
+  `event_date` of an accepted History record, regenerate the medical-history
+  summary and FHIR export, then validate the export before treating the
+  remediation as complete.
 
 ## Related procedures
 

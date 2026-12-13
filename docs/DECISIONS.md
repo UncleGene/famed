@@ -115,8 +115,9 @@ user_correction / user_update > retained source document > Obsidian vault note >
   derived index.
 - A `user_correction` row, or a dated `user_update` row, is the
   highest-authority representation of its fact until the user revokes it
-  (ADR-004, ADR-005). User-authored facts already live only in `famed.db`
-  (ADR-045); the vault-above-DB order above covers source-derived records.
+  (ADR-004, ADR-005). User-authored facts and lab, medication, vitals and
+  History records live only in `famed.db` (ADR-045); the vault-above-DB order
+  above and the divergence rules cover only the remaining Immunization notes.
 
 Divergence rules:
 
@@ -138,8 +139,8 @@ Status: accepted | Related REQs: REQ-005, REQ-006, REQ-010, REQ-016, REQ-023
 
 ### Context
 A user who fixes a persisted fact must not have the fix undone by the next
-re-import. Source-derived history facts still live in vault notes
-(`history_facts` mirrors them), and a clinic export can repeat an unsupported
+re-import. Source-derived history facts live in `famed.db` (`history_facts`),
+and a clinic export can repeat an unsupported
 diagnosis across several documents with the same visit date.
 
 ### Decision
@@ -151,13 +152,13 @@ diagnosis across several documents with the same visit date.
   it before applying an incoming value. Audit events: `user_fact_corrected`,
   `skipped_user_correction`, `user_correction_revoked`.
 - **History facts:** the user *refutes* a fact. The identity is the
-  whitespace/case-normalized label plus its recorded date (the note's event date
-  when the fact has none). It matches that fact from any source; the same label
+  whitespace/case-normalized label plus its recorded date (the record's event
+  date when the fact has none). It matches that fact from any source; the same label
   on another date is unaffected. Refutations are rows of the
   `history_refutations` table in `famed.db` (ADR-045). The check sits at the single write
-  boundary for history facts: matching facts move to `refuted_facts` and render
-  under `## Refuted by User`. Apply, revoke, and rebuild replay re-partition
-  existing notes, so no reader needs its own filter.
+  boundary for history facts: matching facts are stored as refuted, which no
+  report reads. Apply, revoke, and rebuild replay re-partition the stored
+  History records, so no reader needs its own filter.
 - Revocation is always available and restores source authority. Retained
   sources are never modified.
 - Conflict reports and dependent reports regenerate after every correction or
@@ -166,7 +167,7 @@ diagnosis across several documents with the same visit date.
 ### Consequences
 - Re-imports cannot silently undo a user fix.
 - Each label variant needs its own refutation; there is no synonym inference.
-- FHIR Condition IDs inside an affected note can shift; exports regenerate
+- FHIR Condition IDs inside an affected record can shift; exports regenerate
   deterministically.
 
 ### Alternatives considered
@@ -392,8 +393,8 @@ slices land.
    aggregate, or structural index (a genotype↔ClinVar join, a latest-date
    lookup, a relationship lookup that selects which vault notes to read). When a
    DB read supplies caregiver-facing evidence not already cited in the report,
-   the report records the vault notes it stands in for in front matter (for
-   example `family_history_sources`).
+   the report records the notes or retained sources it stands in for in front
+   matter (for example `family_history_sources`).
 4. **Reports refresh on ingestion** (ADR-025).
 
 ---
@@ -734,7 +735,8 @@ slices land.
   - remaining facts must match an explicit chronic/heritable allowlist;
   - equivalent labels for one relative collapse to one canonical label;
   - facts flagged in the relative's diagnosis-support review are omitted.
-- The report records the relative notes it read (`family_history_sources`).
+- The report records the retained sources of the relative facts it read
+  (`family_history_sources`).
 - FHIR `FamilyMemberHistory` is not restricted: it represents the structural
   family graph for provider handoff.
 
@@ -1258,8 +1260,7 @@ The user reads only generated reports and never reads or edits record notes
 (Labs, History, Medications, Immunizations, Vitals). Each fact is kept twice,
 as a vault note and a DB row, and large sync modules keep the two consistent.
 Record notes hold about 2.5 MB of content, so the gain is simpler code and a single place
-to change a fact, not storage. History facts are authoritative only as vault notes;
-their DB tables mirror the notes.
+to change a fact, not storage.
 
 ### Decision
 1. Target authority order:
@@ -1275,14 +1276,15 @@ their DB tables mirror the notes.
 5. Until a migration slice lands, ADR-003, ADR-009, ADR-010, ADR-014, ADR-017
    and ADR-028 describe current behavior. Each slice trims them to what still
    holds, and its final slice removes the vault-above-DB order. User-authored
-   facts (ADR-004, ADR-005) have moved: they live only in `famed.db`.
+   facts (ADR-004, ADR-005), lab, medication, vitals and History records have
+   moved: they live only in `famed.db`. Immunization notes remain.
 
 ### Consequences
 - `famed.db` is the only copy of user-entered facts. Every user write first
   takes a consistent backup (the five newest kept in `data/backups/`) and then
   refreshes a readable export, `data/exports/<person_id>-user-facts.md`.
 - Records can no longer be browsed in Obsidian.
-- Lab, medication and vitals notes are retired. `scripts/setup.py` runs a
+- Lab, medication, vitals and History notes are retired. `scripts/setup.py` runs a
   one-time migration (`record_note_retirement.py`): it checks every note
   against `famed.db`, moves hand-written lab note lines into lab source
   remarks, and writes unmatched rows into each note's `record_note_retired`
@@ -1291,25 +1293,30 @@ their DB tables mirror the notes.
   frequency, status, and dates. Vitals notes were authoritative, so a note
   wins: where its rows differ from the stored rows for its source (matched by
   row position on every column), the note's rows replace them and the
-  replaced rows go into the audit event. A vitals note filed under another
-  person's folder stops the migration. Retirement stops before deleting notes if a
+  replaced rows go into the audit event. History notes were authoritative too:
+  a note's record, keyed by retained source and event date, replaces the
+  stored one, and note body text outside the generated sections (the legacy
+  `## History` tables) goes into the audit event. A vitals or History note
+  filed under another person's folder, a History note without a source, or
+  two History notes with the same source and date stop the migration.
+  Retirement stops before deleting notes if a
   medication note contains hand-written remarks or a review placeholder
   conflicts with an existing History note. Setup backs up the original
-  folders under `data/backups/` and moves legacy medication review
-  placeholders into `History/` before removing the folders. New medication
+  folders and History notes under `data/backups/` and moves legacy
+  medication review placeholders into `History/` before removing the notes.
+  `History/` keeps only its index and review placeholders; new medication
   review placeholders are written there.
 - Vitals live only in `famed.db`, keyed by `source_path` and row position;
   a re-import replaces its source's rows. Setup re-keys an older
   note-mirrored table and stops, changing nothing, if two rows would share
   a key.
-- The history tables exist as note mirrors, synced by every History note
-  write before reports refresh; `_`-prefixed notes (index, template) are not
-  mirrored. History lookups and queues use them: reports (including the mirrored
-  count of excluded low-confidence findings), the fact lookup behind
-  refutations, the auto-accept queue, the pending work the history extractor
-  takes, and the replay preflight. The preflight re-syncs first and still
-  fails closed on an unreadable note that names the replayed source. History
-  writes still go to the notes.
+- History lives only in `famed.db`: one `history_records` row per retained
+  source and event date (`''` when undated) and its accepted and refuted
+  `history_facts`. A record awaiting review keeps no document text or source
+  patient identity: extraction re-reads the retained source and fails closed,
+  leaving the record at `needs_review`, when that source is unavailable.
+  Setup re-keys an older note-mirrored table and stops, changing nothing, on
+  a row without a source or two rows that would share a key.
 - Most vault-sync code (`lab_sync.py`, `history_sync.py`, the vault/DB
   divergence rules) is removed when the migration finishes.
 

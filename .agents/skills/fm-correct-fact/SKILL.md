@@ -34,7 +34,7 @@ Do not use this skill for reprocessing a retained source file (use `fm-reprocess
   - Labs: `test_name` + `observed_at` (ISO 8601)
   - Medications: `medication_name` + `medication_type`
   - History: exact fact `description` + `recorded_date` (YYYY-MM-DD) as shown in
-    the history-review note; a refutation matches that label and date from any
+    the medical history summary report; a refutation matches that label and date from any
     source, case- and whitespace-insensitive (ADR-004)
 - **Corrected values**:
   - Labs: `value` (numeric), optionally `unit`
@@ -48,12 +48,12 @@ Do not use this skill for reprocessing a retained source file (use `fm-reprocess
 
 1. **Read primary sources first.** Open `docs/REQUIREMENTS.md` (REQ-023) and `docs/DECISIONS.md` (ADR-004) to verify the correction is within scope; for history also ADR-004. Do not act on a paraphrased prior-turn summary.
 
-2. **Identify the current persisted value.** Query the DB or read the vault note to find:
+2. **Identify the current persisted value.** Query the DB to find:
    - Labs: the row for `(person_id, test_name, observed_at)` — show current value, unit, source_type
    - Medications: the row for `(person_id, medication_name, medication_type)` — show current dose, frequency, source_type
    - History: every accepted fact in the History records in `famed.db`
      (`famed.record_tables.load_history_facts`) with the same label and date —
-     list each source note (`note_path`) it appears in, plus any variant
+     list each retained source (`source_path`, `event_date`) it appears in, plus any variant
      labels for the same condition (each label needs its own refutation)
 
 3. **Present the proposed change to the user for confirmation.** Show:
@@ -123,13 +123,13 @@ Do not use this skill for reprocessing a retained source file (use `fm-reprocess
 
 6. **Report the outcome.** Show the user:
    - Confirmation of old → new values (or revocation of old correction)
-   - Which reports were regenerated (`lab-results.md`, `lab-conflicts.md`, or `current-medications.md`, `medication-conflicts.md`, or for history `medical-history-summary.md`, history dependents, and `fhir-export.json`); history refutations also report how many notes moved the fact to `refuted_facts`
+   - Which reports were regenerated (`lab-results.md`, `lab-conflicts.md`, or `current-medications.md`, `medication-conflicts.md`, or for history `medical-history-summary.md`, history dependents, and `fhir-export.json`); history refutations also report how many History records moved the fact to `refuted_facts`
    - The audit event that was logged (`user_fact_corrected` or `user_correction_revoked`)
    - The backup taken before the write (`data/backups/famed-<stamp>.db`) and the
      refreshed export `data/exports/<person_id>-user-facts.md`; corrections and
      refutations live only in `famed.db` (ADR-045)
 
-7. **Inform user about re-import behaviour.** After apply: "The corrected value will be preserved if the originating source is re-imported; any conflicting import value will be skipped with a `skipped_user_correction` audit event." For a history refutation: "Any source asserting this label on this date, including future exports, is kept out of accepted facts and reports; it stays visible under `Refuted by User` in the history notes and summary, and in the person's user-facts export. Existing doctor-visit packets are dated snapshots — generate a new one." After revoke: "Source authority is restored; the next re-import of the originating source will apply its value normally and may reopen a source contradiction."
+7. **Inform user about re-import behaviour.** After apply: "The corrected value will be preserved if the originating source is re-imported; any conflicting import value will be skipped with a `skipped_user_correction` audit event." For a history refutation: "Any source asserting this label on this date, including future exports, is kept out of accepted facts and reports; it stays recorded as refuted on its History record in `famed.db` and is listed in the person's user-facts export. Existing doctor-visit packets are dated snapshots — generate a new one." After revoke: "Source authority is restored; the next re-import of the originating source will apply its value normally and may reopen a source contradiction."
 
 # Skeptic pass
 

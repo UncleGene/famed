@@ -46,7 +46,7 @@ they were a current queue.
 # Skeptic pass
 
 - Does every reported item still have category-owned current evidence: a
-  current History note at `needs_review`, a retained rejected Lab observation
+  current History record at `needs_review`, a retained rejected Lab observation
   lacking canonical coverage or remaining quarantined, an inaccessible retained
   Lab source/decision, a current medication contradiction,
   or a non-hidden inbox/quarantine file on disk?
@@ -79,7 +79,7 @@ Omit the coverage-gaps block when the helper returns none.
 
 # Hand-off
 
-Hand off History notes to `fm-history-extract`, medication contradictions to
+Hand off History records to `fm-history-extract`, medication contradictions to
 `fm-correct-fact`, Lab coverage items to `fm-reprocess-source` with their exact
 reviewed decisions (reconcile inaccessible evidence first), and inbox,
 quarantine, or unresolved files to

@@ -220,13 +220,13 @@ def _load_condition_rows(conn: sqlite3.Connection, person_id: str) -> list[dict[
             continue
         rows.append(
             {
-                "id": f"{record['note_path']}:{record['ordinal']}",
+                "id": f"{record['source_path']}@{record['event_date'] or ''}:{record['ordinal']}",
                 "description": description,
                 "category": category,
                 "icd_10_code": str(fact.get("icd_10_code") or ""),
                 "recorded_date": str(fact.get("recorded_date") or record["event_date"] or ""),
                 "source_type": "history",
-                "source_path": str(record["source_path"] or record["note_path"]),
+                "source_path": str(record["source_path"]),
             }
         )
     return rows

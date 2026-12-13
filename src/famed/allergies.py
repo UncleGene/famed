@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 
 from famed.record_tables import load_history_facts
 
@@ -12,7 +13,7 @@ _NO_KNOWN_PREFIXES = ("no known", "nkda", "nka", "no allergies")
 def _accepted_allergy_statements(
     conn: sqlite3.Connection, person_id: str
 ) -> list[tuple[str, str, str]]:
-    """Return (date, description, note link target) for accepted allergy facts."""
+    """Return (date, description, source file name) for accepted allergy facts."""
     statements: list[tuple[str, str, str]] = []
     for record, fact in load_history_facts(conn, person_id):
         if str(fact.get("category") or "").casefold() != "allergy":
@@ -21,7 +22,8 @@ def _accepted_allergy_statements(
         if not description:
             continue
         date = str(fact.get("recorded_date") or record["event_date"] or "")
-        statements.append((date, description, str(record["note_path"]).removesuffix(".md")))
+        source = str(record["source_file_name"] or Path(record["source_path"]).name)
+        statements.append((date, description, source))
     return statements
 
 
@@ -42,15 +44,15 @@ def render_allergy_section(conn: sqlite3.Connection, person_id: str) -> list[str
         latest = no_known[-1]
         lines.append(
             f"- No known allergies documented (most recent record {latest[0] or 'undated'}, "
-            f"[[{latest[2]}|source]])."
+            f"source: {latest[2]})."
         )
         lines.append("")
         return lines
     latest_by_description: dict[str, tuple[str, str, str]] = {}
     for statement in sorted(documented):
         latest_by_description[statement[1].casefold()] = statement
-    for date, description, target in sorted(latest_by_description.values()):
-        lines.append(f"- **{description}** — recorded {date or 'undated'} ([[{target}|source]])")
+    for date, description, source in sorted(latest_by_description.values()):
+        lines.append(f"- **{description}** — recorded {date or 'undated'} (source: {source})")
     latest_documented = max(s[0] for s in documented)
     later_no_known = [s for s in no_known if s[0] > latest_documented]
     if later_no_known:

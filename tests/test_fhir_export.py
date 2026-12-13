@@ -20,7 +20,7 @@ from famed.fhir_export import (
     validate_fhir_export_file,
     write_fhir_export,
 )
-from famed.record_tables import sync_person_record_tables
+from famed.record_tables import replace_history_record
 from famed.setup import SCHEMA_SQL
 
 
@@ -45,37 +45,25 @@ def _write_person_note(vault_root: Path, person_id: str = "dummy_alice") -> None
     person_note.write_text(f"---\n{yaml_block}\n---\n\n# Dummy Alice Example\n", encoding="utf-8")
 
 
-def _write_history_note(
-    vault_root: Path,
+def _write_history_record(
+    conn: sqlite3.Connection,
     *,
-    person_id: str = "dummy_alice",
-    name: str = "2023-04-20-history-review.md",
     verification_status: str = "accepted",
     accepted_facts: list[dict[str, Any]] | None = None,
     source_path: str = "data/processed/dummy_alice/History/2023-04-20-history.pdf",
-    conn: sqlite3.Connection | None = None,
-) -> Path:
-    history_note = vault_root / "Records" / person_id / "History" / name
-    history_note.parent.mkdir(parents=True, exist_ok=True)
-    front_matter: dict[str, Any] = {
-        "person_id": person_id,
-        "record_type": "history",
-        "source_file_name": Path(source_path).name,
-        "source_path": source_path,
-        "event_date": "2023-04-20",
-        "title": "History Review",
-        "verification_status": verification_status,
-    }
-    if accepted_facts is not None:
-        front_matter["accepted_facts"] = accepted_facts
-    yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
-    history_note.write_text(
-        f"---\n{yaml_block}\n---\n\n# History Review\n",
-        encoding="utf-8",
+) -> None:
+    replace_history_record(
+        conn,
+        {
+            "source_path": source_path,
+            "event_date": "2023-04-20",
+            "person_id": "dummy_alice",
+            "source_file_name": Path(source_path).name,
+            "title": "History Review",
+            "verification_status": verification_status,
+        },
+        accepted=accepted_facts or [],
     )
-    if conn is not None:
-        sync_person_record_tables(conn, vault_root, person_id)
-    return history_note
 
 
 def _insert_person(
@@ -866,9 +854,8 @@ def test_unreviewed_history_immunization_candidate_is_not_exported(tmp_path: Pat
     _insert_person(conn)
     vault_root = tmp_path / "vault"
     _write_person_note(vault_root)
-    _write_history_note(
-        vault_root,
-        conn=conn,
+    _write_history_record(
+        conn,
         verification_status="needs_review",
         accepted_facts=[
             {
@@ -892,9 +879,8 @@ def test_write_fhir_export_includes_conditions_from_accepted_history(
     _insert_person(conn)
     vault_root = tmp_path / "vault"
     _write_person_note(vault_root)
-    _write_history_note(
-        vault_root,
-        conn=conn,
+    _write_history_record(
+        conn,
         accepted_facts=[
             {
                 "description": "Essential hypertension",
@@ -918,10 +904,8 @@ def test_write_fhir_export_includes_conditions_from_accepted_history(
             },
         ],
     )
-    _write_history_note(
-        vault_root,
-        conn=conn,
-        name="2023-04-21-unreviewed-history-review.md",
+    _write_history_record(
+        conn,
         verification_status="needs_review",
         accepted_facts=[
             {
@@ -991,9 +975,8 @@ def test_validate_fhir_bundle_rejects_condition_missing_source_path(
     _insert_person(conn)
     vault_root = tmp_path / "vault"
     _write_person_note(vault_root)
-    _write_history_note(
-        vault_root,
-        conn=conn,
+    _write_history_record(
+        conn,
         accepted_facts=[
             {
                 "description": "Essential hypertension",

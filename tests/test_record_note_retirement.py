@@ -10,6 +10,7 @@ import pytest
 from famed import setup as famed_setup
 from famed.person_sync import render_person_note
 from famed.record_note_retirement import RecordNoteRetirementError, retire_record_notes
+from famed.record_tables import load_history_record, replace_history_record
 from famed.setup import initialize_database
 from famed.user_facts import add_lab_source_remark, load_lab_source_remarks
 
@@ -401,4 +402,136 @@ def test_retire_vitals_notes_refuses_a_note_without_source(tmp_path: Path) -> No
         retire_record_notes(conn, vault, tmp_path / "backups")
     assert note.exists()
     assert _vitals(conn) == []
+    assert _audit_messages(conn) == []
+
+
+HISTORY_SOURCE = f"data/processed/{PERSON}/HealthSummary/summary.zip#DOC0001.XML"
+
+
+def _history_note(
+    vault: Path,
+    name: str = "2099-01-05-doc0001-history-review.md",
+    *,
+    person_id: str = PERSON,
+    source_path: str = HISTORY_SOURCE,
+    event_date: str = "2099-01-05",
+    body: str = "",
+) -> Path:
+    history = vault / "Records" / PERSON / "History"
+    history.mkdir(parents=True, exist_ok=True)
+    (history / "_index.md").write_text("# History\n", encoding="utf-8")
+    note = history / name
+    note.write_text(
+        f"---\nperson_id: {person_id}\nrecord_type: history\nsource_file_name: summary.zip\n"
+        f"source_path: {source_path}\nevent_date: '{event_date}'\ntitle: Synthetic Summary\n"
+        "verification_status: accepted\naccepted_facts:\n"
+        "- description: Synthetic condition\n  category: diagnosis\n"
+        "- description: Synthetic finding\n  category: finding\n"
+        "refuted_facts:\n- description: Synthetic refuted\n  category: diagnosis\n---\n\n"
+        "# History Review\n\n## Source Patient\n\n- Name: Synthetic Name\n\n"
+        "## Accepted Structured Facts\n\n- Synthetic condition\n" + body,
+        encoding="utf-8",
+    )
+    return note
+
+
+def _history_rows(conn: sqlite3.Connection) -> list[tuple[object, ...]]:
+    return conn.execute(
+        "SELECT source_path, event_date, fact_status, ordinal, description "
+        "FROM history_facts ORDER BY fact_status, ordinal"
+    ).fetchall()
+
+
+def test_retire_history_notes_writes_the_note_over_the_stored_record(tmp_path: Path) -> None:
+    conn, vault = _store(tmp_path)
+    replace_history_record(
+        conn,
+        {
+            "source_path": HISTORY_SOURCE,
+            "event_date": "2099-01-05",
+            "person_id": PERSON,
+            "verification_status": "accepted",
+        },
+        accepted=[{"description": "Stale condition", "category": "diagnosis"}],
+    )
+    note = _history_note(
+        vault,
+        body="\n## History\n\n| date | event |\n| --- | --- |\n| 2099-01-05 | Synthetic visit |\n",
+    )
+    history = note.parent
+    placeholder = history / "undated-summary-placeholder.md"
+    placeholder.write_text(
+        f"---\nperson_id: {PERSON}\nrecord_type: category_placeholder\n---\n", encoding="utf-8"
+    )
+    template = vault / "Records" / "_person_id" / "History" / "_template.md"
+    template.parent.mkdir(parents=True)
+    template.write_text("---\nrecord_type: history\n---\n", encoding="utf-8")
+
+    summary = retire_record_notes(conn, vault, tmp_path / "backups")
+
+    assert summary.moved_history_records == 1
+    assert _history_rows(conn) == [
+        (HISTORY_SOURCE, "2099-01-05", "accepted", 0, "Synthetic condition"),
+        (HISTORY_SOURCE, "2099-01-05", "accepted", 1, "Synthetic finding"),
+        (HISTORY_SOURCE, "2099-01-05", "refuted", 0, "Synthetic refuted"),
+    ]
+    record = load_history_record(conn, HISTORY_SOURCE, "2099-01-05")
+    assert record is not None
+    assert (record["title"], record["source_file_name"]) == ("Synthetic Summary", "summary.zip")
+    assert not note.exists()
+    assert not template.exists()
+    assert placeholder.exists()
+    assert "undated-summary-placeholder" in (history / "_index.md").read_text(encoding="utf-8")
+    assert summary.backup is not None
+    assert (summary.backup / note.relative_to(vault)).read_text(encoding="utf-8")
+    assert (summary.backup / template.relative_to(vault)).exists()
+    (message,) = [m for m in _audit_messages(conn) if "History" in m]
+    assert "3 fact row(s) written to famed.db" in message
+    assert "Stale condition" in message
+    assert "only in this note: | date | event | | | 2099-01-05 | Synthetic visit |" in message
+    assert "Synthetic Name" not in message
+    report = vault / "Records" / PERSON / "Reports" / "medical-history-summary.md"
+    assert "Synthetic condition" in report.read_text(encoding="utf-8")
+
+    again = retire_record_notes(conn, vault, tmp_path / "backups")
+    assert (again.notes, again.removed_files) == (0, [])
+    assert placeholder.exists()
+
+
+def test_retire_history_notes_leaves_a_matching_record_alone(tmp_path: Path) -> None:
+    conn, vault = _store(tmp_path)
+    _history_note(vault)
+    retire_record_notes(conn, vault, tmp_path / "first")
+    stored = _history_rows(conn)
+    _history_note(vault)
+
+    summary = retire_record_notes(conn, vault, tmp_path / "second")
+
+    assert summary.moved_history_records == 0
+    assert _history_rows(conn) == stored
+
+
+@pytest.mark.parametrize(
+    ("note_kwargs", "match"),
+    [
+        ({"person_id": "dummy_bob"}, "does not match its folder"),
+        ({"source_path": "''"}, "without source_path"),
+        ({"name": "2099-01-05-other-history.md"}, "same source and date"),
+    ],
+    ids=["foreign-folder", "no-source", "duplicate-key"],
+)
+def test_retire_history_notes_fail_closed(
+    tmp_path: Path, note_kwargs: dict[str, str], match: str
+) -> None:
+    conn, vault = _store(tmp_path)
+    notes = [_history_note(vault, **note_kwargs)]
+    if "name" in note_kwargs:
+        notes.append(_history_note(vault))
+
+    with pytest.raises(RecordNoteRetirementError, match=match):
+        retire_record_notes(conn, vault, tmp_path / "backups")
+
+    assert all(note.exists() for note in notes)
+    assert (vault / "Records" / PERSON / "Labs").exists()
+    assert _history_rows(conn) == []
     assert _audit_messages(conn) == []

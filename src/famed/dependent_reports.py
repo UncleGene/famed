@@ -19,7 +19,7 @@ from famed.findings_ledger import FINDINGS_LEDGER_PATH
 from famed.genetics_report import write_genetics_report
 from famed.health_advisory import load_heritable_dependents, write_health_advisory
 from famed.query import list_person_ids
-from famed.record_tables import load_history_records, sync_household_record_tables
+from famed.record_tables import load_history_records
 from famed.report_consistency import (
     ReportConsistencyError,
     find_genetics_contradictions,
@@ -393,8 +393,6 @@ def refresh_derived_reports_for_household(
     (ADR-025 decision #4 consistency gate).
     """
     ref_db_path = ref_db_path or default_annotation_reference_db_path()
-    # Readers use the History mirror; catch notes changed outside a write path.
-    sync_household_record_tables(conn, vault_root)
     person_ids = list_person_ids(vault_root)
     result = {
         person_id: refresh_dna_dependent_reports(

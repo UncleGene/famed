@@ -15,7 +15,7 @@ from famed.doctor_visit_packet import (
 from famed.history_sync import write_medical_history_summary_report
 from famed.lab_sync import write_category_index_note
 from famed.person_sync import validate_note_front_matter
-from famed.record_tables import sync_person_record_tables
+from famed.record_tables import replace_history_record
 from famed.report_rendering import markdown_table_cell
 from famed.setup import SCHEMA_SQL
 
@@ -316,23 +316,7 @@ def test_top_level_reports_index_keeps_nested_packet_link_after_report_regenerat
     person_id = "dummy_alice"
     _write_person_note(vault_root, person_id, relationships=[])
     reports_dir = vault_root / "Records" / person_id / "Reports"
-    history_dir = vault_root / "Records" / person_id / "History"
-    history_dir.mkdir(parents=True, exist_ok=True)
     reports_dir.mkdir(parents=True, exist_ok=True)
-    history_front_matter = {
-        "person_id": person_id,
-        "record_type": "history",
-        "source_file_name": "visit.pdf",
-        "source_path": f"data/processed/{person_id}/History/visit.pdf",
-        "event_date": "2023-01-15",
-        "title": "Annual Visit",
-        "verification_status": "accepted",
-    }
-    yaml_block = yaml.safe_dump(history_front_matter, sort_keys=False, allow_unicode=False).strip()
-    (history_dir / "2023-01-15-visit.md").write_text(
-        f"---\n{yaml_block}\n---\n\n# History Review\n\nNarrative.\n",
-        encoding="utf-8",
-    )
     _write_report(
         reports_dir,
         "current-medications.md",
@@ -356,7 +340,17 @@ def test_top_level_reports_index_keeps_nested_packet_link_after_report_regenerat
     )
     conn = sqlite3.connect(":memory:")
     conn.executescript(SCHEMA_SQL)
-    sync_person_record_tables(conn, vault_root, person_id)
+    replace_history_record(
+        conn,
+        {
+            "source_path": f"data/processed/{person_id}/History/visit.pdf",
+            "event_date": "2023-01-15",
+            "person_id": person_id,
+            "source_file_name": "visit.pdf",
+            "title": "Annual Visit",
+            "verification_status": "accepted",
+        },
+    )
     write_medical_history_summary_report(conn, vault_root, person_id)
 
     top_index = reports_dir / "_index.md"

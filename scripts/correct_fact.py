@@ -160,7 +160,8 @@ def main() -> None:
                 verb = "Refuted" if args.action == "apply" else "Revoked refutation of"
                 print(
                     f"{verb} history fact {result['description']!r} dated "
-                    f"{result['recorded_date']}; {result['changed_notes']} note(s) updated"
+                    f"{result['recorded_date']}; "
+                    f"{result['changed_records']} History record(s) updated"
                 )
 
             else:  # medications
