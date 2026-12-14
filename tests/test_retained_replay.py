@@ -62,7 +62,7 @@ def _lab_review_fixture(
         encoding="utf-8",
     )
     vault = tmp_path / "vault"
-    person = vault / "Persons" / "dummy_person.md"
+    person = vault / "dummy_person" / "dummy_person.md"
     person.parent.mkdir(parents=True)
     person.write_text(
         "---\nperson_id: dummy_person\nrecord_type: person\ndisplay_name: Dummy Person\n---\n",
@@ -110,7 +110,7 @@ def test_lab_review_tracks_current_missing_coverage_and_converges_sources(tmp_pa
     assert "Previously accepted" in missing[0].reason
     assert source in missing[0].source_paths
     refresh_pending_review_reports(conn, root=tmp_path, vault_root=vault)
-    report = vault / "Records" / "dummy_person" / "Reports" / "pending-review.md"
+    report = vault / "dummy_person" / "pending-review.md"
     assert "Previously accepted" in report.read_text(encoding="utf-8")
     reprocess_retained_history_archive(
         root=tmp_path,
@@ -627,7 +627,7 @@ def test_batch_replay_reports_outcomes_and_rolls_back_failed_source(
                     return ReprocessResult(0, {"dummy_person"})
                 if source_name == "zero.csv":
                     return ReprocessResult(0, set())
-                failed_note = tmp_path / "vault" / "Records" / "dummy_person" / "Labs" / "bad.md"
+                failed_note = tmp_path / "vault" / "dummy_person" / "bad.md"
                 failed_note.parent.mkdir(parents=True, exist_ok=True)
                 failed_note.write_text("must roll back", encoding="utf-8")
                 conn.execute("INSERT INTO scratch VALUES ('must roll back')")
@@ -664,7 +664,7 @@ def test_batch_replay_reports_outcomes_and_rolls_back_failed_source(
     assert summary.imported_rows == 2
     assert summary.failed is True
     assert conn.execute("SELECT COUNT(*) FROM scratch").fetchone()[0] == 0
-    assert not (tmp_path / "vault" / "Records" / "dummy_person" / "Labs" / "bad.md").exists()
+    assert not (tmp_path / "vault" / "dummy_person" / "bad.md").exists()
 
 
 def test_batch_registry_uses_canonical_processed_provenance(
@@ -1670,7 +1670,7 @@ def test_retained_semantic_v5_routes_exact_resolution_through_archive_replay(
         processed_root=processed_root,
     )
     vault_root = tmp_path / "vault"
-    person_note = vault_root / "Persons" / "dummy_person.md"
+    person_note = vault_root / "dummy_person" / "dummy_person.md"
     person_note.parent.mkdir(parents=True)
     person_note.write_text(
         "---\n"
@@ -1847,7 +1847,7 @@ def test_retained_semantic_v5_cross_member_facts_converge_with_dedup_provenance(
         processed_root=processed_root,
     )
     vault_root = tmp_path / "vault"
-    person_note = vault_root / "Persons" / "dummy_person.md"
+    person_note = vault_root / "dummy_person" / "dummy_person.md"
     person_note.parent.mkdir(parents=True)
     person_note.write_text(
         "---\n"
@@ -1933,7 +1933,7 @@ def test_reprocess_source_cli_applies_v5_with_canonical_and_compatibility_flags(
             "INSERT INTO persons (id, display_name) VALUES ('dummy_person', 'Dummy Person')"
         )
     vault_root = tmp_path / "famed-vault"
-    person_note = vault_root / "Persons" / "dummy_person.md"
+    person_note = vault_root / "dummy_person" / "dummy_person.md"
     person_note.parent.mkdir(parents=True)
     person_note.write_text(
         "---\n"
@@ -2534,7 +2534,7 @@ def test_batch_refresh_failure_restores_report_files(
             )
 
     def fail_refresh(_conn: sqlite3.Connection, vault: Path, person_id: str) -> None:
-        report = vault / "Records" / person_id / "Reports" / "partial.md"
+        report = vault / person_id / "partial.md"
         report.parent.mkdir(parents=True, exist_ok=True)
         report.write_text("partial report", encoding="utf-8")
         raise ValueError("refresh failed")
@@ -2555,4 +2555,4 @@ def test_batch_refresh_failure_restores_report_files(
 
     assert conn.execute("SELECT value FROM scratch").fetchall() == [("persisted",)]
     assert (vault_root / "Records" / "dummy_person" / "Labs" / "panel.md").exists()
-    assert not (vault_root / "Records" / "dummy_person" / "Reports" / "partial.md").exists()
+    assert not (vault_root / "dummy_person" / "partial.md").exists()

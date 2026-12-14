@@ -42,10 +42,9 @@ def _write_note(path: Path, front_matter: dict[str, Any], body: str = "") -> Non
     path.write_text(f"---\n{fm}---\n{body}", encoding="utf-8")
 
 
-def _make_person_dirs(vault: Path, person_id: str, *categories: str) -> Path:
-    person_dir = vault / "Records" / person_id
-    for cat in categories:
-        (person_dir / cat).mkdir(parents=True, exist_ok=True)
+def _make_person_dir(vault: Path, person_id: str) -> Path:
+    person_dir = vault / person_id
+    person_dir.mkdir(parents=True, exist_ok=True)
     return person_dir
 
 
@@ -78,10 +77,10 @@ def _history_record(conn: sqlite3.Connection, name: str, status: str, descriptio
 class TestCollectPersonContext:
     def test_reports_first_then_db_records_citing_their_sources(self, tmp_path: Path) -> None:
         vault = tmp_path / "vault"
-        p = _make_person_dirs(vault, "dummy_alice", "Reports", "Labs")
-        _write_note(p / "Reports" / "lab-results.md", {"person_id": "dummy_alice"})
-        _write_note(p / "Reports" / "_index.md", {"person_id": "dummy_alice"})
-        _write_note(p / "Labs" / "2024-cbc.md", {"person_id": "dummy_alice"}, body="note body")
+        p = _make_person_dir(vault, "dummy_alice")
+        _write_note(p / "lab-results.md", {"person_id": "dummy_alice"})
+        _write_note(p / "dummy_alice.md", {"person_id": "dummy_alice", "legal_name": "X"})
+        _write_note(p / "2099-01-02-scan-history-placeholder.md", {"person_id": "dummy_alice"})
         conn = _db(tmp_path)
         conn.execute(
             "INSERT INTO lab_results (id, person_id, test_name, value, unit, observed_at, "
@@ -239,9 +238,9 @@ class TestAnswerVaultQuestion:
 
     def test_context_contains_note_content(self, tmp_path: Path) -> None:
         vault = tmp_path / "vault"
-        p = _make_person_dirs(vault, "dummy_alice", "Reports")
+        p = _make_person_dir(vault, "dummy_alice")
         _write_note(
-            p / "Reports" / "lab-results.md",
+            p / "lab-results.md",
             {"person_id": "dummy_alice"},
             body="Glucose: 95 mg/dL",
         )

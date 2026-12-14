@@ -16,12 +16,15 @@ from typing import Any, cast
 
 import yaml
 
-PERSON_RECORD_SUBDIRS = [
-    "Genes",
-    "History",
-    "Insights",
-    "Reports",
-]
+from famed.vault_layout import (
+    DOCTOR_VISIT_PACKETS_DIRNAME,
+    LEGACY_PERSONS_DIRNAME,
+    LEGACY_RECORDS_DIRNAME,
+    PLACEHOLDER_SUFFIX,
+    person_dir,
+    person_page_path,
+)
+
 RELATIONSHIP_TYPE_ALIASES = {
     "mother": "parent",
     "father": "parent",
@@ -53,7 +56,7 @@ RECIPROCAL_RELATIONSHIP_TYPE: dict[str, str | None] = {
 }
 SOURCE_REFERENCE_FIELDS = ("source_path", "source_file_name")
 RETAINED_SOURCE_PATH_PREFIX = ("data", "processed")
-VAULT_SOURCE_PATH_ROOT = "Records"
+LEGACY_VAULT_DIRNAMES = {LEGACY_RECORDS_DIRNAME, LEGACY_PERSONS_DIRNAME}
 COMMON_FRONT_MATTER_FIELDS = {
     "person_id",
     "record_type",
@@ -171,10 +174,20 @@ def normalize_relationship_type(raw_relationship_type: Any) -> str:
     return relationship_type
 
 
+_PERSON_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]*")
+_RESERVED_PERSON_IDS = {LEGACY_RECORDS_DIRNAME.lower(), LEGACY_PERSONS_DIRNAME.lower()}
+
+
 def normalize_person_id(raw_person_id: Any) -> str:
     person_id = str(raw_person_id or "").strip().lower().replace(" ", "-")
     if not person_id:
         raise PersonSyncError("person_id is required")
+    # The id names the person's top-level vault folder (ADR-010).
+    if not _PERSON_ID_PATTERN.fullmatch(person_id) or person_id in _RESERVED_PERSON_IDS:
+        raise PersonSyncError(
+            f"person_id {person_id!r} must be lowercase letters, digits, '-' or '_', "
+            "start with a letter or digit, and not name a vault folder"
+        )
     return person_id
 
 
@@ -454,7 +467,7 @@ def parse_front_matter(markdown_content: str) -> dict[str, Any]:
     return front_matter
 
 
-def render_person_note(person: dict[str, Any]) -> str:
+def render_person_note(vault_root: Path, person: dict[str, Any]) -> str:
     front_matter: dict[str, Any] = {
         "person_id": person["person_id"],
         "record_type": "person",
@@ -472,30 +485,116 @@ def render_person_note(person: dict[str, Any]) -> str:
     yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
 
     person_id = person["person_id"]
-    record_links = "\n".join(
-        f"- [[Records/{person_id}/{subdir}/_index|{subdir}]]" for subdir in PERSON_RECORD_SUBDIRS
-    )
-
     return (
         f"---\n{yaml_block}\n---\n\n"
         f"# {person['display_name']}\n\n"
-        "## Records\n\n"
-        f"{record_links}\n\n"
+        f"{render_person_report_links(person_dir(vault_root, person_id))}\n"
         "Generated from famed.db. Change identity or relationships through the inbox "
         "person YAML or `add_family_member`.\n"
     )
 
 
-def person_page_path(vault_root: Path, person_id: str) -> Path:
-    return vault_root / "Persons" / f"{person_id}.md"
+# Report links grouped by audience (ADR-031): (group, [(stem, title, reason it
+# may be absent)]). Absent reports are named with the reason instead of silently
+# missing, so a caregiver can tell "not applicable" from "lost".
+_REPORT_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
+    (
+        "Needs attention",
+        (
+            ("pending-review", "Pending review", "not generated yet"),
+            ("flagged-for-discussion", "Flagged for discussion", "no lab results"),
+            ("medication-safety-alerts", "Medication safety alerts", "no medication data"),
+            ("health-advisory", "Health advisory", "not generated yet"),
+        ),
+    ),
+    (
+        "Records",
+        (
+            ("medical-history-summary", "Medical history summary", "no history recorded"),
+            ("current-medications", "Current medications", "no current medications"),
+            ("lab-results", "Lab results", "no lab results"),
+            ("immunizations", "Immunizations", "no immunizations recorded"),
+        ),
+    ),
+    ("Genetics", (("genetics", "Genetics", "no DNA imported"),)),
+    (
+        "Data review",
+        (
+            ("lab-conflicts", "Lab conflicts", "not generated yet"),
+            ("medication-conflicts", "Medication conflicts", "not generated yet"),
+        ),
+    ),
+)
+
+
+_PACKET_STEM = re.compile(r"(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})\d{2}-doctor-visit-packet")
+
+
+def _packet_label(stem: str) -> str:
+    match = _PACKET_STEM.match(stem)
+    if match is None:
+        return stem
+    year, month, day, hour, minute = match.groups()
+    return f"Visit packet {year}-{month}-{day} {hour}:{minute} UTC"
+
+
+def render_person_report_links(folder: Path) -> str:
+    """Render the person page's links to every generated file in the person folder."""
+    person_id = folder.name
+    present = {
+        path.stem
+        for path in folder.glob("*.md")
+        if path.stem != person_id and not path.name.endswith(PLACEHOLDER_SUFFIX)
+    }
+    packets = sorted((folder / DOCTOR_VISIT_PACKETS_DIRNAME).glob("*.md"), reverse=True)
+    sections = [
+        "## For the doctor\n\n"
+        + (
+            "\n".join(
+                f"- [[{DOCTOR_VISIT_PACKETS_DIRNAME}/{p.stem}|{_packet_label(p.stem)}]]"
+                for p in packets
+            )
+            if packets
+            else "- _Run `fm-prepare-doctor-visit` to create a printable visit packet._"
+        )
+    ]
+    listed: set[str] = set()
+    for group, entries in _REPORT_GROUPS:
+        lines = []
+        for stem, title, reason in entries:
+            listed.add(stem)
+            if stem in present:
+                lines.append(f"- [[{stem}|{title}]]")
+            else:
+                lines.append(f"- {title} — _not applicable: {reason}_")
+        sections.append(f"## {group}\n\n" + "\n".join(lines))
+    placeholders = sorted(folder.glob(f"*{PLACEHOLDER_SUFFIX}"))
+    if placeholders:
+        sections.append(
+            "## Awaiting review\n\n" + "\n".join(f"- [[{p.stem}]]" for p in placeholders)
+        )
+    others = sorted(present - listed)
+    if others:
+        sections.append("## Other reports\n\n" + "\n".join(f"- [[{stem}]]" for stem in others))
+    exports = sorted(folder.glob("*.json"))
+    if exports:
+        sections.append("## Exports\n\n" + "\n".join(f"- `{p.name}`" for p in exports))
+    return "\n\n".join(sections) + "\n"
 
 
 def write_person_page(vault_root: Path, person: dict[str, Any]) -> Path:
     """Write the generated person page from a person payload stored in famed.db."""
     path = person_page_path(vault_root, person["person_id"])
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render_person_note(person), encoding="utf-8")
+    path.write_text(render_person_note(vault_root, person), encoding="utf-8")
     return path
+
+
+def refresh_person_page(conn: sqlite3.Connection, vault_root: Path, person_id: str) -> None:
+    """Regenerate the person page after a report write; no-op for an unknown person."""
+    person = load_person(conn, person_id) if person_is_stored(conn, person_id) else None
+    if person is not None:
+        write_person_page(vault_root, person)
 
 
 def _field_path(parent: str, child: str | int) -> str:
@@ -626,19 +725,13 @@ def _validate_source_reference(field_name: str, value: Any) -> list[str]:
             return []
         return [f"field '{field_name}' must point to a retained source file"]
 
-    if source_path.parts and source_path.parts[0] == VAULT_SOURCE_PATH_ROOT:
+    if source_path.parts and source_path.parts[0] == LEGACY_RECORDS_DIRNAME:
         if source_path.suffix == ".md":
             return []
         return [f"field '{field_name}' vault-note fallback must point to a Markdown note"]
 
     allowed = "data/processed/... or Records/.../*.md"
     return [f"field '{field_name}' must point to {allowed}"]
-
-
-def _requires_record_type(note_path: Path) -> bool:
-    # Legacy person profile notes predate record_type. New renders include it, but
-    # vault sync should not reject existing profiles before a re-import/backfill.
-    return "Persons" not in note_path.parts
 
 
 def validate_note_front_matter(note_path: Path) -> list[str]:
@@ -670,9 +763,7 @@ def validate_note_front_matter(note_path: Path) -> list[str]:
         violations.append("missing required field: person_id")
 
     record_type = front_matter.get("record_type")
-    if _requires_record_type(note_path) and (
-        not isinstance(record_type, str) or not record_type.strip()
-    ):
+    if not isinstance(record_type, str) or not record_type.strip():
         violations.append("missing required field: record_type")
 
     for key, value in front_matter.items():
@@ -688,15 +779,14 @@ def validate_note_front_matter(note_path: Path) -> list[str]:
 def _is_vault_note_candidate(vault_root: Path, note_path: Path) -> bool:
     if note_path.suffix != ".md":
         return False
-
-    relative = note_path.relative_to(vault_root)
-    if "_person_id" in relative.parts or note_path.name == "_template.md":
-        return False
-
-    if relative.parts == ("Persons", "_index.md"):
-        return False
-
-    return relative.parts[0] in {"Persons", "Records"}
+    # A person folder holds its person page; root files and the user's own folders are not ours.
+    parts = note_path.relative_to(vault_root).parts
+    return (
+        len(parts) > 1
+        and parts[0] not in LEGACY_VAULT_DIRNAMES
+        and not parts[0].startswith((".", "_"))
+        and person_page_path(vault_root, parts[0]).is_file()
+    )
 
 
 def _has_wiki_link(content: str, target: str) -> bool:
@@ -715,52 +805,21 @@ def _validate_record_note_reachability(
     note_path: Path,
 ) -> list[NoteValidationIssue]:
     relative = note_path.relative_to(vault_root)
-    if len(relative.parts) != 4 or relative.parts[0] != "Records":
+    person_id = relative.parts[0]
+    page = person_page_path(vault_root, person_id)
+    if note_path == page:
         return []
-
-    person_id = relative.parts[1]
-    category = relative.parts[2]
-    issues: list[NoteValidationIssue] = []
-
-    if note_path.name == "_index.md":
-        person_note = vault_root / "Persons" / f"{person_id}.md"
-        person_content, read_error = _read_note_for_validation(person_note)
-        target = f"Records/{person_id}/{category}/_index"
-
-        if read_error:
-            issues.append(NoteValidationIssue(person_note.relative_to(vault_root), read_error))
-        elif person_content is not None and not _has_wiki_link(person_content, target):
-            issues.append(
-                NoteValidationIssue(relative, f"person hub does not link to [[{target}]]")
-            )
-        return issues
-
-    category_index = note_path.parent / "_index.md"
-    index_relative = category_index.relative_to(vault_root)
-    if not category_index.exists():
-        issues.append(
-            NoteValidationIssue(index_relative, "missing category index for generated record notes")
-        )
-        return issues
-
-    index_content, read_error = _read_note_for_validation(category_index)
+    page_content, read_error = _read_note_for_validation(page)
     if read_error:
-        issues.append(
-            NoteValidationIssue(index_relative, f"cannot read category index: {read_error}")
-        )
-    elif index_content is not None and not _has_wiki_link(index_content, note_path.stem):
-        issues.append(
-            NoteValidationIssue(
-                relative,
-                f"category index {index_relative} does not link to [[{note_path.stem}]]",
-            )
-        )
-
-    return issues
+        return [NoteValidationIssue(page.relative_to(vault_root), read_error)]
+    target = Path(*relative.parts[1:]).with_suffix("").as_posix()
+    if page_content is not None and not _has_wiki_link(page_content, target):
+        return [NoteValidationIssue(relative, f"person page does not link to [[{target}]]")]
+    return []
 
 
 def validate_vault_notes(vault_root: Path) -> list[NoteValidationIssue]:
-    """Validate generated vault notes under Persons and Records."""
+    """Validate generated notes in every person folder (one that holds its person page)."""
     if not vault_root.exists():
         return [NoteValidationIssue(vault_root, "vault path does not exist")]
 
@@ -781,18 +840,6 @@ def validate_vault_notes(vault_root: Path) -> list[NoteValidationIssue]:
                 seen.add(key)
                 issues.append(issue)
     return issues
-
-
-def ensure_person_record_scaffold(vault_root: Path, person_id: str) -> None:
-    base_path = vault_root / "Records" / person_id
-    for subdir in PERSON_RECORD_SUBDIRS:
-        (base_path / subdir).mkdir(parents=True, exist_ok=True)
-
-
-def category_placeholder_note_path(person_records: Path, category: str, source_stem: str) -> Path:
-    if category == "Medications":
-        return person_records / "History" / f"{source_stem}-medications-placeholder.md"
-    return person_records / category / f"{source_stem}-placeholder.md"
 
 
 def ensure_person_inbox_scaffold(inbox_root: Path, person_id: str) -> None:
@@ -849,24 +896,11 @@ def create_person_interactive(
     }
 
     try:
-        ensure_person_record_scaffold(vault_root, person_id)
         ensure_person_inbox_scaffold(inbox_root, person_id)
 
         store_person(conn, person)
         conn.commit()
         write_person_page(vault_root, person)
-
-        person_records_dir = vault_root / "Records" / person_id
-        for subdir in PERSON_RECORD_SUBDIRS:
-            category_dir = person_records_dir / subdir
-            from famed.lab_sync import write_category_index_note
-
-            write_category_index_note(
-                category_dir,
-                person_id,
-                subdir,
-                display_name=display_name,
-            )
 
         print(f"Created person: {display_name} ({person_id})")
         return person

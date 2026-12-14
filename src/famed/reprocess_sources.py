@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from famed.vault_layout import person_dir
+
 
 class ReprocessError(ValueError):
     """Raised when no retained-source reprocess handler can safely run."""
@@ -28,7 +30,7 @@ def retained_source_reference(
 
 def snapshot_person_vault_tree(vault_root: Path, person_id: str) -> dict[Path, bytes]:
     """Capture one person's mutable vault tree for paired DB/filesystem rollback."""
-    person_root = vault_root / "Records" / person_id
+    person_root = person_dir(vault_root, person_id)
     if not person_root.exists():
         return {}
     return {
@@ -44,7 +46,7 @@ def restore_person_vault_tree(
     snapshot: dict[Path, bytes],
 ) -> None:
     """Restore a person tree captured by ``snapshot_person_vault_tree``."""
-    person_root = vault_root / "Records" / person_id
+    person_root = person_dir(vault_root, person_id)
     if person_root.exists():
         shutil.rmtree(person_root)
     for relative_path, content in snapshot.items():

@@ -102,10 +102,10 @@ def test_migrate_person_pages_moves_identity_into_famed_db(tmp_path: Path) -> No
 
     assert summary.backup is not None
     assert (summary.backup / "dummy_alice.md").read_text(encoding="utf-8") == PAGE
-    page = (vault / "Persons" / "dummy_alice.md").read_text(encoding="utf-8")
+    page = (vault / "dummy_alice" / "dummy_alice.md").read_text(encoding="utf-8")
     assert "Generated from famed.db" in page
     assert "Prefers morning appointments." not in page
-    assert (vault / "Persons" / "dummy_bob.md").is_file()
+    assert (vault / "dummy_bob" / "dummy_bob.md").is_file()
 
     again = migrate_person_pages(conn, vault, tmp_path / "backups")
     assert (again.pages, again.backup) == (0, None)

@@ -26,6 +26,7 @@ from famed.report_consistency import (
     find_genetics_contradictions,
 )
 from famed.user_facts import load_user_history_updates
+from famed.vault_layout import person_dir
 
 _CompositeRefreshStep = Callable[..., Path]
 
@@ -148,7 +149,7 @@ def _person_has_medical_data(conn: sqlite3.Connection, vault_root: Path, person_
 
 
 def _delete_stale_composite_reports(vault_root: Path, person_id: str) -> None:
-    reports_dir = vault_root / "Records" / person_id / "Reports"
+    reports_dir = person_dir(vault_root, person_id)
     for filename in LAB_DEPENDENT_COMPOSITE_FILENAMES:
         stale = reports_dir / filename
         if stale.exists():
@@ -156,7 +157,7 @@ def _delete_stale_composite_reports(vault_root: Path, person_id: str) -> None:
 
 
 def _delete_reports(vault_root: Path, person_id: str, filenames: tuple[str, ...]) -> None:
-    reports_dir = vault_root / "Records" / person_id / "Reports"
+    reports_dir = person_dir(vault_root, person_id)
     for filename in filenames:
         stale = reports_dir / filename
         if stale.exists():
@@ -394,9 +395,7 @@ def refresh_derived_reports_for_household(
 
     refresh_pending_review_reports(conn, root=vault_root.parent, vault_root=vault_root)
     for person_id in person_ids:
-        result[person_id].append(
-            vault_root / "Records" / person_id / "Reports" / "pending-review.md"
-        )
+        result[person_id].append(person_dir(vault_root, person_id) / "pending-review.md")
     all_contradictions = []
     for person_id in person_ids:
         if person_is_stored(conn, person_id):

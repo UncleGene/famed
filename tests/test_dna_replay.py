@@ -25,8 +25,8 @@ _DNA_SAMPLE = (
 def _target(tmp_path: Path) -> tuple[Path, Path, sqlite3.Connection]:
     vault = tmp_path / "vault"
     processed = tmp_path / "processed"
-    (vault / "Persons").mkdir(parents=True)
-    (vault / "Persons" / "dummy_person.md").write_text(
+    (vault / "dummy_person").mkdir(parents=True)
+    (vault / "dummy_person" / "dummy_person.md").write_text(
         "---\n"
         "person_id: dummy_person\n"
         "record_type: person\n"
@@ -111,13 +111,7 @@ def test_replay_retained_dna_is_idempotent_and_preserves_source(
             ("dummy_person", None),
         ]
         assert source.read_bytes() == source_before
-        assert (
-            vault
-            / "Records"
-            / "dummy_person"
-            / "Genes"
-            / "2099-01-02-synthetic-genome-v5-txt-dna.md"
-        ).is_file()
+        assert not list(vault.rglob("*-dna.md"))  # genetics.md shows the DNA source
     finally:
         conn.close()
 
@@ -127,8 +121,7 @@ def test_replay_rolls_back_database_and_vault_when_report_refresh_fails(
 ) -> None:
     vault, processed, conn = _target(tmp_path)
     source = _write_zip_source(processed)
-    marker = vault / "Records" / "dummy_person" / "History" / "existing.md"
-    marker.parent.mkdir(parents=True)
+    marker = vault / "dummy_person" / "existing.md"
     marker.write_text("existing", encoding="utf-8")
     source_before = source.read_bytes()
 
@@ -148,7 +141,6 @@ def test_replay_rolls_back_database_and_vault_when_report_refresh_fails(
         assert conn.execute("SELECT COUNT(*) FROM dna_imports").fetchone() == (0,)
         assert conn.execute("SELECT COUNT(*) FROM genotypes").fetchone() == (0,)
         assert marker.read_text(encoding="utf-8") == "existing"
-        assert list((vault / "Records" / "dummy_person" / "Genes").glob("*-dna.md")) == []
         assert source.read_bytes() == source_before
     finally:
         conn.close()
@@ -243,7 +235,7 @@ def test_replay_real_composites_ignore_default_working_ledger(
         evidence_tier="E3",
         confidence=0.6,
         evidence_check="lower_confidence_unverified",
-        source_paths=["Records/dummy_person/Reports/pgx-coverage.md"],
+        source_paths=["dummy_person/pgx-coverage.md"],
     )
     ledger_before = ledger.read_bytes()
 
@@ -254,7 +246,7 @@ def test_replay_real_composites_ignore_default_working_ledger(
         *_args: object,
         **_kwargs: object,
     ) -> tuple[Path, list[object]]:
-        reports = passed_vault / "Records" / person_id / "Reports"
+        reports = passed_vault / person_id
         reports.mkdir(parents=True, exist_ok=True)
         path = reports / "synthetic-first-tier.md"
         path.write_text("# Synthetic first tier\n", encoding="utf-8")
@@ -265,7 +257,7 @@ def test_replay_real_composites_ignore_default_working_ledger(
         person_id: str,
         **_kwargs: object,
     ) -> tuple[Path, int]:
-        path = passed_vault / "Records" / person_id / "Reports" / "health-advisory.md"
+        path = passed_vault / person_id / "health-advisory.md"
         path.write_text("# Synthetic health advisory\n", encoding="utf-8")
         return path, 0
 
@@ -284,9 +276,7 @@ def test_replay_real_composites_ignore_default_working_ledger(
         )
 
         for filename in ("medication-safety-alerts.md",):
-            content = (vault / "Records" / "dummy_person" / "Reports" / filename).read_text(
-                encoding="utf-8"
-            )
+            content = (vault / "dummy_person" / filename).read_text(encoding="utf-8")
             assert marker not in content
         assert ledger.read_bytes() == ledger_before
     finally:

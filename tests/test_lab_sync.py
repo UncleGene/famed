@@ -75,10 +75,10 @@ from famed.lab_sync import (
     source_interpretation_code,
     suspected_truncated_value,
     upsert_lab_result,
-    write_category_index_note,
     write_flagged_for_discussion_report,
     write_lab_conflicts_report,
 )
+from famed.person_sync import render_person_report_links
 from famed.record_tables import replace_history_record
 from famed.setup import SCHEMA_SQL, initialize_database
 from famed.storage_contract import AUDIT_EVENTS_SCHEMA_SQL
@@ -2535,12 +2535,17 @@ def test_load_labs_from_csv_uses_default_person_id(tmp_path: Path) -> None:
     assert rows[0]["person_id"] == "dummy_alice"
 
 
-def test_write_lab_conflicts_report_writes_report_and_updates_index(tmp_path: Path) -> None:
+def test_write_lab_conflicts_report_writes_report_and_links_it_from_person_page(
+    tmp_path: Path,
+) -> None:
     conn = sqlite3.connect(":memory:")
     conn.executescript(SCHEMA_SQL)
     vault_root = tmp_path
-    reports_dir = vault_root / "Records" / "dummy_alice" / "Reports"
-    reports_dir.mkdir(parents=True)
+    reports_dir = vault_root / "dummy_alice"
+    conn.execute(
+        "INSERT INTO persons (id, display_name, birth_year, sex) "
+        "VALUES ('dummy_alice', 'Dummy Alice', 1990, 'female')"
+    )
 
     csv_source = "data/processed/dummy_alice/Labs/2023-04-20-panel.csv"
     pdf_source = "data/processed/dummy_alice/Labs/2023-04-20-panel.pdf"
@@ -2549,7 +2554,7 @@ def test_write_lab_conflicts_report_writes_report_and_updates_index(tmp_path: Pa
 
     report_path, conflict_count = write_lab_conflicts_report(conn, vault_root, "dummy_alice")
     report_content = report_path.read_text(encoding="utf-8")
-    reports_index_content = (reports_dir / "_index.md").read_text(encoding="utf-8")
+    reports_index_content = (reports_dir / "dummy_alice.md").read_text(encoding="utf-8")
 
     assert report_path.name == "lab-conflicts.md"
     assert conflict_count == 2
@@ -2589,52 +2594,6 @@ def _make_panel_labs(person_id: str = "dummy_alice") -> list[dict[str, Any]]:
             "test",
         )
     ]
-
-
-def test_write_category_index_note_supports_non_lab_categories(tmp_path: Path) -> None:
-    history_dir = tmp_path / "History"
-    history_dir.mkdir()
-    (history_dir / "2023-04-20-primary-care-follow-up.md").write_text("# Visit", encoding="utf-8")
-
-    index_path = write_category_index_note(
-        history_dir, "dummy_alice", "History", display_name="Dummy Alice"
-    )
-
-    content = index_path.read_text(encoding="utf-8")
-    assert index_path.name == "_index.md"
-    assert "record_type: history_index" in content
-    assert "# History — Dummy Alice" in content
-    assert "[[2023-04-20-primary-care-follow-up]]" in content
-    assert "[[dummy_alice|← Dummy Alice]]" in content
-
-
-def test_write_category_index_note_falls_back_to_person_id_when_no_display_name(
-    tmp_path: Path,
-) -> None:
-    history_dir = tmp_path / "History"
-    history_dir.mkdir()
-
-    index_path = write_category_index_note(history_dir, "dummy_alice", "History")
-
-    content = index_path.read_text(encoding="utf-8")
-    assert "# History — dummy_alice" in content
-    assert "[[dummy_alice|← dummy_alice]]" in content
-
-
-def test_write_category_index_note_does_not_link_template_person_placeholder(
-    tmp_path: Path,
-) -> None:
-    reports_dir = tmp_path / "Reports"
-    reports_dir.mkdir()
-    (reports_dir / "medical-history-summary.md").write_text("# Summary\n", encoding="utf-8")
-
-    index_path = write_category_index_note(reports_dir, "_person_id", "Reports")
-
-    content = index_path.read_text(encoding="utf-8")
-    assert "# Reports — _person_id" in content
-    assert "← _person_id" in content
-    assert "[[_person_id" not in content
-    assert "[[medical-history-summary|Medical history summary]]" in content
 
 
 # ---------------------------------------------------------------------------
@@ -3164,9 +3123,7 @@ def test_import_labs_refreshes_lab_conflict_report_for_conflicting_sources(
     monkeypatch.setattr(sys, "argv", ["import_labs"])
     assert import_labs.main() == 0
 
-    report_path = (
-        tmp_path / "famed-vault" / "Records" / "dummy_alice" / "Reports" / "lab-conflicts.md"
-    )
+    report_path = tmp_path / "famed-vault" / "dummy_alice" / "lab-conflicts.md"
     report_content = report_path.read_text(encoding="utf-8")
 
     assert "report_type: lab_conflicts" in report_content
@@ -3218,9 +3175,9 @@ def test_import_labs_keeps_overlapping_panels_as_separate_sources(
             ("Hemoglobin A1c", "data/processed/dummy_alice/Labs/2023-04-20-panel-a.csv"),
         ]
     assert not (tmp_path / "famed-vault" / "Records" / "dummy_alice" / "Labs").exists()
-    latest_report = (
-        tmp_path / "famed-vault" / "Records" / "dummy_alice" / "Reports" / "lab-results.md"
-    ).read_text(encoding="utf-8")
+    latest_report = (tmp_path / "famed-vault" / "dummy_alice" / "lab-results.md").read_text(
+        encoding="utf-8"
+    )
     assert latest_report.count("| Hemoglobin A1c | 5.8 % |") == 1
     assert "| Glucose | 96.0 mg/dL |" in latest_report
     assert "Labs/_index" not in latest_report
@@ -3347,26 +3304,25 @@ def test_import_labs_reprocesses_retained_csv_without_moving_source(
             "dependent_output_marked_stale",
             "data/processed/dummy_alice/Labs/2023-04-20-quest-report.csv",
             "stale",
-            "Records/dummy_alice/Reports/lab-results.md: retained lab source reprocessed",
+            "dummy_alice/lab-results.md: retained lab source reprocessed",
         ),
         (
             "dependent_output_marked_stale",
             "data/processed/dummy_alice/Labs/2023-04-20-quest-report.csv",
             "stale",
-            "Records/dummy_alice/Reports/lab-conflicts.md: retained lab source reprocessed",
+            "dummy_alice/lab-conflicts.md: retained lab source reprocessed",
         ),
         (
             "dependent_output_marked_stale",
             "data/processed/dummy_alice/Labs/2023-04-20-quest-report.csv",
             "stale",
-            "Records/dummy_alice/Reports/flagged-for-discussion.md: "
-            "retained lab source reprocessed",
+            "dummy_alice/flagged-for-discussion.md: retained lab source reprocessed",
         ),
         (
             "dependent_output_marked_stale",
             "data/processed/dummy_alice/Labs/2023-04-20-quest-report.csv",
             "stale",
-            "Records/dummy_alice/Reports/pending-review.md: retained lab source reprocessed",
+            "dummy_alice/pending-review.md: retained lab source reprocessed",
         ),
         (
             "lab_source_reprocessed",
@@ -5506,7 +5462,7 @@ def test_write_flagged_creates_file(tmp_path: Path) -> None:
         },
     )
     vault = tmp_path / "vault"
-    (vault / "Records" / "dummy_alice" / "Reports").mkdir(parents=True)
+    (vault / "dummy_alice").mkdir(parents=True)
     report_path, count = write_flagged_for_discussion_report(conn, vault, "dummy_alice")
     assert report_path is not None
     assert report_path.exists()
@@ -5551,7 +5507,7 @@ def test_write_flagged_uses_loinc_cache_beside_vault_for_rechecks(tmp_path: Path
         },
     )
     vault = tmp_path / "famed-vault"
-    (vault / "Records" / "dummy_alice" / "Reports").mkdir(parents=True)
+    (vault / "dummy_alice").mkdir(parents=True)
 
     report_path, _ = write_flagged_for_discussion_report(conn, vault, "dummy_alice")
 
@@ -5745,7 +5701,7 @@ def test_render_flagged_report_build_lab_observations_for_advisory() -> None:
 def test_write_flagged_idempotent(tmp_path: Path) -> None:
     conn = _trends_conn({"test_name": "Glucose", "value": 90.0, "observed_at": "2021-01-01"})
     vault = tmp_path / "vault"
-    (vault / "Records" / "dummy_alice" / "Reports").mkdir(parents=True)
+    (vault / "dummy_alice").mkdir(parents=True)
     path1, _ = write_flagged_for_discussion_report(conn, vault, "dummy_alice")
     assert path1 is not None
     path2, _ = write_flagged_for_discussion_report(conn, vault, "dummy_alice")
@@ -5757,7 +5713,7 @@ def test_write_flagged_idempotent(tmp_path: Path) -> None:
 def test_write_flagged_includes_coronary_calcium_findings_from_history(tmp_path: Path) -> None:
     conn = _trends_conn({"test_name": "Glucose", "value": 90.0, "observed_at": "2021-07-01"})
     vault = tmp_path / "vault"
-    (vault / "Records" / "dummy_alice" / "Reports").mkdir(parents=True)
+    (vault / "dummy_alice").mkdir(parents=True)
     front_matter = {
         "person_id": "dummy_alice",
         "record_type": "history",
@@ -6476,14 +6432,18 @@ def _latest_row(name: str, code: str, value: float, low: float, high: float) -> 
     }
 
 
-def test_reports_index_groups_by_audience_and_names_absent_reports(tmp_path: Path) -> None:
-    reports = tmp_path / "Records" / "dummy_alice" / "Reports"
+def test_person_page_groups_reports_by_audience_and_names_absent_reports(
+    tmp_path: Path,
+) -> None:
+    reports = tmp_path / "dummy_alice"
     (reports / "doctor-visit-packets").mkdir(parents=True)
-    (reports / "doctor-visit-packets" / "_index.md").write_text("# Packets\n", encoding="utf-8")
+    packet = "20990102-030405-doctor-visit-packet"
+    (reports / "doctor-visit-packets" / f"{packet}.md").write_text("# Packet\n", encoding="utf-8")
     for name in ("pending-review", "current-medications", "health-advisory", "lab-conflicts"):
         (reports / f"{name}.md").write_text(f"---\nperson_id: dummy_alice\n---\n# {name}\n")
+    (reports / "2099-01-01-scan-history-placeholder.md").write_text("# Placeholder\n")
 
-    index = write_category_index_note(reports, "dummy_alice", "Reports").read_text(encoding="utf-8")
+    index = render_person_report_links(reports)
 
     headings = [line for line in index.splitlines() if line.startswith("## ")]
     assert headings == [
@@ -6492,13 +6452,15 @@ def test_reports_index_groups_by_audience_and_names_absent_reports(tmp_path: Pat
         "## Records",
         "## Genetics",
         "## Data review",
+        "## Awaiting review",
     ]
-    assert index.index("[[doctor-visit-packets/_index|Doctor visit packets]]") < index.index(
-        "## Needs attention"
-    )
+    assert index.index(
+        f"[[doctor-visit-packets/{packet}|Visit packet 2099-01-02 03:04 UTC]]"
+    ) < index.index("## Needs attention")
     assert "- Lab results — _not applicable: no lab results_" in index
     assert "- Genetics — _not applicable: no DNA imported_" in index
     assert "[[pending-review|Pending review]]" in index
+    assert "[[2099-01-01-scan-history-placeholder]]" in index
 
 
 def test_backfill_repairs_qtc_and_clears_comment_codes() -> None:
@@ -6605,7 +6567,7 @@ def test_write_lab_results_report_skips_people_without_labs(tmp_path: Path) -> N
 
     conn = sqlite3.connect(":memory:")
     conn.executescript(SCHEMA_SQL)
-    reports = tmp_path / "famed-vault" / "Records" / "dummy_alice" / "Reports"
+    reports = tmp_path / "famed-vault" / "dummy_alice"
     reports.mkdir(parents=True)
     (reports / "lab-results.md").write_text("stale\n", encoding="utf-8")
 
@@ -6646,14 +6608,14 @@ def test_no_lab_reports_without_lab_results(tmp_path: Path) -> None:
     conn = sqlite3.connect(":memory:")
     conn.executescript(SCHEMA_SQL)
     vault = tmp_path / "famed-vault"
-    reports = vault / "Records" / "dummy_alice" / "Reports"
+    reports = vault / "dummy_alice"
     reports.mkdir(parents=True)
     for name in ("lab-results.md", "flagged-for-discussion.md"):
         (reports / name).write_text("stale\n", encoding="utf-8")
 
     assert write_lab_results_report(conn, vault, "dummy_alice") == (None, 0)
     assert write_flagged_for_discussion_report(conn, vault, "dummy_alice") == (None, 0)
-    assert not [p for p in reports.iterdir() if p.name != "_index.md"]
+    assert not list(reports.iterdir())
 
 
 def test_backfill_repairs_unit_contradicting_inferred_codes_only() -> None:

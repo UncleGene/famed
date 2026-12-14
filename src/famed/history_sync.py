@@ -50,12 +50,11 @@ from famed.lab_sync import (
     normalize_unit,
     reviewed_unit_equivalence,
     source_file_checksum,
-    write_category_index_note,
 )
 from famed.person_sync import (
-    ensure_person_record_scaffold,
     person_display_name,
     person_is_stored,
+    refresh_person_page,
 )
 from famed.record_tables import (
     delete_history_record,
@@ -99,6 +98,7 @@ from famed.user_facts import (
     load_history_refutations,
     load_user_history_updates,
 )
+from famed.vault_layout import person_dir
 
 
 class HistorySyncError(ValueError):
@@ -499,7 +499,6 @@ def persist_history_document_review(
     source path held for that date. The document text is not stored: the
     extractor reads it from the retained source (ADR-045).
     """
-    ensure_person_record_scaffold(vault_root, person_id)
     for legacy_source_path in sorted(legacy_source_paths or ()):
         delete_history_record(conn, legacy_source_path, document.document_date)
     replace_history_record(
@@ -1136,17 +1135,6 @@ _USER_UPDATE_CATEGORY_MAP = {
 def _map_user_update_category(raw: str) -> str:
     normalized = raw.strip().lower().replace(" ", "_")
     return _USER_UPDATE_CATEGORY_MAP.get(normalized, "other")
-
-
-def refresh_history_category_index(
-    conn: sqlite3.Connection, vault_root: Path, person_id: str
-) -> None:
-    write_category_index_note(
-        vault_root / "Records" / person_id / "History",
-        person_id,
-        "History",
-        display_name=person_display_name(conn, person_id),
-    )
 
 
 def _partition_refuted_facts(
@@ -3475,7 +3463,7 @@ def reprocess_retained_history_source(
     if suffix == ".xml":
         medication_rows = extract_ccda_medication_rows(source_path, person_id)
 
-    report_rel = f"Records/{person_id}/Reports/medical-history-summary.md"
+    report_rel = f"{person_id}/medical-history-summary.md"
     mark_dependent_output_stale(
         conn,
         output_path=report_rel,
@@ -3486,7 +3474,7 @@ def reprocess_retained_history_source(
     if person_is_stored(conn, person_id):
         mark_dependent_output_stale(
             conn,
-            output_path=f"Records/{person_id}/Reports/fhir-export.json",
+            output_path=f"{person_id}/fhir-export.json",
             reason="retained history source reprocessed",
             source_path=processed_source_path,
             person_id=person_id,
@@ -4242,15 +4230,13 @@ def write_medical_history_summary_report(
 
     support_reviews = _build_diagnosis_support_reviews(conn, person_id, sorted_entries)
     body = _render_medical_history_report_body(sorted_entries, support_reviews)
-    content = f"---\n{yaml_block}\n---\n\n# {heading}\n\n[[_index|← Reports]]\n{body}\n"
+    content = f"---\n{yaml_block}\n---\n\n# {heading}\n\n[[{person_id}|← {display_name}]]\n{body}\n"
 
-    person_reports_dir = vault_root / "Records" / person_id / "Reports"
+    person_reports_dir = person_dir(vault_root, person_id)
     person_reports_dir.mkdir(parents=True, exist_ok=True)
     report_path = person_reports_dir / "medical-history-summary.md"
     report_path.write_text(content, encoding="utf-8")
-    write_category_index_note(
-        person_reports_dir, person_id, "Reports", note_label="report", display_name=display_name
-    )
+    refresh_person_page(conn, vault_root, person_id)
     return len(sorted_entries)
 
 
@@ -4259,14 +4245,8 @@ def backfill_history_reports(conn: sqlite3.Connection, vault_root: Path) -> dict
 
     Returns a mapping of person ID to report entry count.
     """
-    records_dir = vault_root / "Records"
     results: dict[str, int] = {}
-    if not records_dir.is_dir():
-        return results
-    for person_dir in sorted(records_dir.iterdir()):
-        if not person_dir.is_dir() or person_dir.name.startswith("_"):
-            continue
-        person_id = person_dir.name
+    for (person_id,) in conn.execute("SELECT id FROM persons ORDER BY id").fetchall():
         count = write_medical_history_summary_report(conn, vault_root, person_id)
         if count > 0:
             results[person_id] = count

@@ -843,7 +843,7 @@ def test_execute_routes_invokes_person_import_handler(tmp_path: Path) -> None:
 
     executions = execute_routes(routes, root=tmp_path, inbox_root=inbox_root, execute=True)
 
-    person_note = tmp_path / "famed-vault" / "Persons" / "dummy_alice.md"
+    person_note = tmp_path / "famed-vault" / "dummy_alice" / "dummy_alice.md"
     processed_source = data_dir / "processed" / "persons" / "dummy_alice.yaml"
     assert executions[0].action == "executed"
     assert executions[0].exit_code == 0
@@ -886,7 +886,7 @@ def test_execute_routes_processes_lab_route_through_orchestrator_lifecycle(
             "SELECT COUNT(*) FROM lab_results WHERE source_path = ?",
             (processed_path.relative_to(tmp_path).as_posix(),),
         ).fetchone() == (1,)
-    reports_dir = tmp_path / "famed-vault" / "Records" / "dummy_alice" / "Reports"
+    reports_dir = tmp_path / "famed-vault" / "dummy_alice"
     for filename in (
         "lab-results.md",
         "lab-conflicts.md",
@@ -1116,6 +1116,7 @@ def test_execute_routes_creates_reviewed_placeholder_for_unhandled_category(
     db_path = data_dir / "famed.db"
     with sqlite3.connect(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
+        conn.execute("INSERT INTO persons (id, display_name) VALUES ('dummy_alice', 'Alice')")
 
     inbox_root = data_dir / "inbox"
     source_path = inbox_root / "shared" / "history" / "visit-summary.txt"
@@ -1134,14 +1135,9 @@ def test_execute_routes_creates_reviewed_placeholder_for_unhandled_category(
         data_dir / "processed" / "dummy_alice" / "History" / "undated-visit-summary.txt"
     )
     note_path = (
-        tmp_path
-        / "famed-vault"
-        / "Records"
-        / "dummy_alice"
-        / "History"
-        / "undated-visit-summary-placeholder.md"
+        tmp_path / "famed-vault" / "dummy_alice" / "undated-visit-summary-history-placeholder.md"
     )
-    index_path = tmp_path / "famed-vault" / "Records" / "dummy_alice" / "History" / "_index.md"
+    index_path = tmp_path / "famed-vault" / "dummy_alice" / "dummy_alice.md"
     assert executions[0].final_state == "processed"
     assert processed_path.exists()
     assert not source_path.exists()
@@ -1151,7 +1147,7 @@ def test_execute_routes_creates_reviewed_placeholder_for_unhandled_category(
     assert (
         "source_path: data/processed/dummy_alice/History/undated-visit-summary.txt" in note_content
     )
-    assert "[[undated-visit-summary-placeholder]]" in index_path.read_text(encoding="utf-8")
+    assert "[[undated-visit-summary-history-placeholder]]" in index_path.read_text(encoding="utf-8")
     with sqlite3.connect(db_path) as conn:
         log_row = conn.execute(
             "SELECT source_path, status, message FROM ingestion_log ORDER BY id DESC LIMIT 1"
@@ -1166,7 +1162,7 @@ def test_execute_routes_creates_reviewed_placeholder_for_unhandled_category(
     assert log_row == (
         "data/processed/dummy_alice/History/undated-visit-summary.txt",
         "processed",
-        "placeholder note: Records/dummy_alice/History/undated-visit-summary-placeholder.md",
+        "placeholder note: dummy_alice/undated-visit-summary-history-placeholder.md",
     )
     assert audit_row == (
         "placeholder_import_accepted",
@@ -1210,9 +1206,7 @@ def test_execute_routes_processes_resolved_ccda_visit_summary_as_review_note(
     assert [(r["source_path"], r["verification_status"]) for r in records] == [
         ("data/processed/dummy_alice/History/2023-02-03-visit-summary.xml", "needs_review")
     ]
-    pending_report = (
-        vault_root / "Records" / "dummy_alice" / "Reports" / "pending-review.md"
-    ).read_text(encoding="utf-8")
+    pending_report = (vault_root / "dummy_alice" / "pending-review.md").read_text(encoding="utf-8")
     assert "fm-history-extract" in pending_report
     with sqlite3.connect(data_dir / "famed.db") as conn:
         audit_row = conn.execute(
@@ -1598,7 +1592,7 @@ def test_execute_routes_persists_canonical_medications_for_parseable_supplement_
     assert ("L-Carnitine", "supplement", "discontinued") in rows
     assert ("Saw Palmetto", "supplement", "active") in rows
     assert "supplement_list" in ingestion_source_types
-    report_path = vault_root / "Records" / "dummy_alice" / "Reports" / "current-medications.md"
+    report_path = vault_root / "dummy_alice" / "current-medications.md"
     assert report_path.exists()
     report_content = report_path.read_text(encoding="utf-8")
     # Report is now a flat alphabetical table (no category grouping)
@@ -1630,11 +1624,7 @@ def test_execute_routes_falls_back_to_placeholder_when_supplement_unparseable(
         data_dir / "processed" / "dummy_alice" / "Medications" / "undated-Dummy Alice Supplements"
     )
     note_path = (
-        vault_root
-        / "Records"
-        / "dummy_alice"
-        / "History"
-        / "undated-Dummy Alice Supplements-medications-placeholder.md"
+        vault_root / "dummy_alice" / "undated-Dummy Alice Supplements-medications-placeholder.md"
     )
     assert executions[0].final_state == "processed"
     assert processed_path.exists()
@@ -1650,6 +1640,7 @@ def test_execute_routes_creates_multi_category_placeholders_for_one_source(
     db_path = data_dir / "famed.db"
     with sqlite3.connect(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
+        conn.execute("INSERT INTO persons (id, display_name) VALUES ('dummy_alice', 'Alice')")
 
     inbox_root = data_dir / "inbox"
     source_path = inbox_root / "shared" / "visits" / "visit-summary.txt"
@@ -1667,19 +1658,12 @@ def test_execute_routes_creates_multi_category_placeholders_for_one_source(
 
     processed_path = data_dir / "processed" / "dummy_alice" / "Mixed" / "undated-visit-summary.txt"
     history_note = (
-        tmp_path
-        / "famed-vault"
-        / "Records"
-        / "dummy_alice"
-        / "History"
-        / "undated-visit-summary-placeholder.md"
+        tmp_path / "famed-vault" / "dummy_alice" / "undated-visit-summary-history-placeholder.md"
     )
     medication_note = (
         tmp_path
         / "famed-vault"
-        / "Records"
         / "dummy_alice"
-        / "History"
         / "undated-visit-summary-medications-placeholder.md"
     )
     assert executions[0].final_state == "processed"
@@ -1692,11 +1676,11 @@ def test_execute_routes_creates_multi_category_placeholders_for_one_source(
             "source_path: data/processed/dummy_alice/Mixed/undated-visit-summary.txt"
             in note_content
         )
-    assert "[[undated-visit-summary-placeholder]]" in (history_note.parent / "_index.md").read_text(
-        encoding="utf-8"
-    )
+    assert "[[undated-visit-summary-history-placeholder]]" in (
+        history_note.parent / "dummy_alice.md"
+    ).read_text(encoding="utf-8")
     assert "[[undated-visit-summary-medications-placeholder]]" in (
-        medication_note.parent / "_index.md"
+        medication_note.parent / "dummy_alice.md"
     ).read_text(encoding="utf-8")
     ledger_row = ledger_path.read_text(encoding="utf-8").splitlines()[1].split("\t")
     assert ledger_row[2:10] == [
@@ -1724,10 +1708,8 @@ def test_execute_routes_creates_multi_category_placeholders_for_one_source(
         "data/processed/dummy_alice/Mixed/undated-visit-summary.txt",
         "processed",
     )
-    assert "Records/dummy_alice/History/undated-visit-summary-placeholder.md" in log_row[2]
-    assert (
-        "Records/dummy_alice/History/undated-visit-summary-medications-placeholder.md" in log_row[2]
-    )
+    assert "dummy_alice/undated-visit-summary-history-placeholder.md" in log_row[2]
+    assert "dummy_alice/undated-visit-summary-medications-placeholder.md" in log_row[2]
     assert audit_row == (
         "placeholder_import_accepted",
         "multi_category_placeholder",
@@ -1933,9 +1915,7 @@ def test_execute_routes_processes_person_scoped_medication_csv(tmp_path: Path) -
     executions = execute_routes([route], root=tmp_path, inbox_root=inbox_root, execute=True)
 
     processed_path = data_dir / "processed" / "dummy_alice" / "Medications" / "2023-04-01-list.csv"
-    report_path = (
-        tmp_path / "famed-vault" / "Records" / "dummy_alice" / "Reports" / "current-medications.md"
-    )
+    report_path = tmp_path / "famed-vault" / "dummy_alice" / "current-medications.md"
     assert executions[0].final_state == "processed"
     assert executions[0].exit_code == 0
     assert "medication CSV rows" in executions[0].message
@@ -2178,12 +2158,7 @@ def test_execute_routes_creates_placeholder_for_prescription_text_without_fact_e
     executions = execute_routes([route], root=tmp_path, inbox_root=inbox_root, execute=True)
 
     placeholder_path = (
-        tmp_path
-        / "famed-vault"
-        / "Records"
-        / "dummy_alice"
-        / "History"
-        / "undated-current-meds-medications-placeholder.md"
+        tmp_path / "famed-vault" / "dummy_alice" / "undated-current-meds-medications-placeholder.md"
     )
     assert executions[0].final_state == "processed"
     assert "placeholder note" in executions[0].message
@@ -2246,7 +2221,7 @@ class TestResolvePersonInteractive:
         )
 
         assert result == "john-doe"
-        note_path = vault_root / "Persons" / "john-doe.md"
+        note_path = vault_root / "john-doe" / "john-doe.md"
         assert note_path.exists()
         assert "display_name: John Doe" in note_path.read_text()
 
@@ -2328,12 +2303,12 @@ class TestResolvePersonInteractive:
         )
 
         assert result == "dummy-charlie-brown"
-        note_path = vault_root / "Persons" / "dummy-charlie-brown.md"
+        note_path = vault_root / "dummy-charlie-brown" / "dummy-charlie-brown.md"
         assert note_path.exists()
         content = note_path.read_text()
         assert "display_name: Dummy Charlie Brown" in content
 
-        dummy_alice_note = vault_root / "Persons" / "dummy_alice.md"
+        dummy_alice_note = vault_root / "dummy_alice" / "dummy_alice.md"
         dummy_alice_content = dummy_alice_note.read_text()
         assert "dummy-charlie-brown" in dummy_alice_content
 

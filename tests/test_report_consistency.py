@@ -15,7 +15,7 @@ from famed.report_consistency import (
 
 
 def _write_genetics(vault_root: Path, rows: str) -> None:
-    reports = vault_root / "Records" / "dummy_alice" / "Reports"
+    reports = vault_root / "dummy_alice"
     reports.mkdir(parents=True, exist_ok=True)
     (reports / "genetics.md").write_text(
         "---\nperson_id: dummy_alice\n---\n\n## Medication Genes (wallet card)\n\n"
@@ -63,7 +63,7 @@ def test_genetics_contradiction_detected_when_rendered_result_is_stale(
 ) -> None:
     """genetics.md must agree with freshly computed gene results (ADR-025 #4, ADR-031)."""
     vault_root = tmp_path / "vault"
-    reports = vault_root / "Records" / "dummy_alice" / "Reports"
+    reports = vault_root / "dummy_alice"
     reports.mkdir(parents=True)
     (reports / "genetics.md").write_text(
         "---\nperson_id: dummy_alice\n---\n\n## Medication Genes (wallet card)\n\n"

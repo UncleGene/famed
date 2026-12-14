@@ -18,11 +18,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
 
-import yaml
-
-from famed.lab_sync import write_category_index_note
-from famed.person_sync import person_display_name
-
 
 class DnaSyncError(ValueError):
     pass
@@ -578,47 +573,12 @@ def upsert_dna_import(
     )
 
 
-def render_dna_vault_note(
-    person_id: str,
-    provider: str,
-    chip_version: str | None,
-    source_path: str,
-    source_file_name: str,
-    variant_count: int,
-    *,
-    imported_at: str | None = None,
-) -> str:
-    front_matter: dict[str, Any] = {
-        "person_id": person_id,
-        "record_type": "dna_profile",
-        "provider": provider,
-        "chip_version": chip_version,
-        "source_path": source_path,
-        "source_file_name": source_file_name,
-        "variant_count": variant_count,
-        "imported_at": (imported_at or datetime.now(UTC).isoformat())[:10],
-    }
-    yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
-    chip_label = f" ({chip_version})" if chip_version else ""
-    return (
-        f"---\n{yaml_block}\n---\n\n"
-        f"# DNA Profile\n\n"
-        f"[[{person_id}|← {person_id}]]\n\n"
-        f"**Provider:** {_provider_label(provider)}{chip_label}  \n"
-        f"**Variants:** {variant_count:,}  \n"
-        f"**Source:** `{source_path}`\n"
-    )
-
-
 def persist_dna_source(
     conn: sqlite3.Connection,
-    vault_root: Path,
     *,
     person_id: str,
     source_path: Path,
     canonical_source_path: str,
-    source_file_name: str,
-    note_name: str,
     imported_at: str | None = None,
     provider: str | None = None,
 ) -> int:
@@ -657,28 +617,6 @@ def persist_dna_source(
         imported_at=imported_at,
     )
 
-    genes_dir = vault_root / "Records" / person_id / "Genes"
-    genes_dir.mkdir(parents=True, exist_ok=True)
-    note_path = genes_dir / note_name
-    note_path.write_text(
-        render_dna_vault_note(
-            person_id,
-            detected_provider,
-            chip_version,
-            canonical_source_path,
-            source_file_name,
-            len(variants),
-            imported_at=imported_at,
-        ),
-        encoding="utf-8",
-    )
-    write_category_index_note(
-        genes_dir,
-        person_id,
-        "Genes",
-        note_label="DNA profile",
-        display_name=person_display_name(conn, person_id),
-    )
     return len(variants)
 
 

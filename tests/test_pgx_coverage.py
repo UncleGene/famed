@@ -220,14 +220,14 @@ def _insert_clinvar_gene_rsid(
 def _seed_person_vault_with_pgx_source_reports(tmp_path: Path) -> Path:
     vault = tmp_path / "vault"
     (vault / "Persons").mkdir(parents=True)
-    (vault / "Persons" / "dummy_alice.md").write_text(
+    (vault / "dummy_alice" / "dummy_alice.md").write_text(
         (
             "---\nrecord_type: person\nperson_id: dummy_al"
             "ice\ndisplay_name: Dummy Alice Example\n---\n"
         ),
         encoding="utf-8",
     )
-    reports_dir = vault / "Records" / "dummy_alice" / "Reports"
+    reports_dir = vault / "dummy_alice"
     reports_dir.mkdir(parents=True)
     (reports_dir / "current-medications.md").write_text(
         "---\n"
@@ -451,8 +451,8 @@ def _record_pgx(
         ledger_path,
         person_id="dummy_alice",
         rows=[_minimal_pgx_row(interpretation_state)],
-        source_reports=["Records/dummy_alice/Reports/current-medications.md"],
-        report_relative_path="Records/dummy_alice/Reports/pgx-coverage.md",
+        source_reports=["dummy_alice/current-medications.md"],
+        report_relative_path="dummy_alice/pgx-coverage.md",
         reference_db_path=ref_db,
     )
 
@@ -523,16 +523,16 @@ def test_pgx_findings_mark_disappeared_identity_stale(
         ledger_path,
         person_id="dummy_alice",
         rows=[clopidogrel, pantoprazole],
-        source_reports=["Records/dummy_alice/Reports/current-medications.md"],
-        report_relative_path="Records/dummy_alice/Reports/pgx-coverage.md",
+        source_reports=["dummy_alice/current-medications.md"],
+        report_relative_path="dummy_alice/pgx-coverage.md",
         reference_db_path=ref_db,
     )
     record_pgx_coverage_findings(
         ledger_path,
         person_id="dummy_alice",
         rows=[clopidogrel],
-        source_reports=["Records/dummy_alice/Reports/current-medications.md"],
-        report_relative_path="Records/dummy_alice/Reports/pgx-coverage.md",
+        source_reports=["dummy_alice/current-medications.md"],
+        report_relative_path="dummy_alice/pgx-coverage.md",
         reference_db_path=ref_db,
     )
 

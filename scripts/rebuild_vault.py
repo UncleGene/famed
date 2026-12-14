@@ -102,6 +102,7 @@ def main() -> int:
         RebuildError,
         rebuild_identity_layer,
         reset_existing_target_to_identity,
+        target_person_ids,
         validate_existing_identity_layer,
     )
     from famed.reprocess_sources import ReprocessError
@@ -175,11 +176,7 @@ def main() -> int:
                 target_vault=target_vault,
                 target_db=target_db,
                 template_root=root / "vault-template",
-                person_ids={
-                    path.stem
-                    for path in (target_vault / "Persons").glob("*.md")
-                    if not path.name.startswith("_")
-                },
+                person_ids=target_person_ids(target_vault),
             )
         result = rebuild_identity_layer(
             source_vault=source_vault,

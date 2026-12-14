@@ -57,7 +57,7 @@ sqlite3 data/famed.db "SELECT person_id, test_name, value, unit, observed_at FRO
 
 ## Where results show
 
-`famed-vault/Records/<person_id>/Reports/lab-results.md` lists every result,
+`famed-vault/<person_id>/lab-results.md` lists every result,
 newest first; `flagged-for-discussion.md` lists what to raise with a clinician.
 For cross-source disagreements, open `lab-conflicts.md` in the same folder and
 compare the listed retained source paths before correcting or dismissing a value.

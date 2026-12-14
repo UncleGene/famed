@@ -15,14 +15,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from famed.lab_sync import lab_range_distance, write_category_index_note
-from famed.person_sync import load_person
+from famed.lab_sync import lab_range_distance
+from famed.person_sync import load_person, refresh_person_page
 from famed.report_rendering import (
     markdown_table_cell,
     render_yaml_front_matter,
     split_front_matter,
     strip_leading_report_chrome,
 )
+from famed.vault_layout import DOCTOR_VISIT_PACKETS_DIRNAME, doctor_visit_packets_dir, person_dir
 
 
 class DoctorVisitPacketError(ValueError):
@@ -44,8 +45,6 @@ _SOURCE_REPORTS: tuple[tuple[str, str, str], ...] = (
     ("medication_conflicts", "medication-conflicts.md", "Medication conflicts"),
 )
 _CORE_KEYS = ("medical_history_summary", "current_medications", "health_advisory")
-_PACKET_SUBDIR = "doctor-visit-packets"
-_PACKET_INDEX_NAME = "_index.md"
 _PACKET_SUFFIX = "-doctor-visit-packet"
 _MAX_LABS = 12
 _MAX_IMMUNIZATIONS = 5
@@ -80,12 +79,8 @@ class LabObservation:
     severity: float
 
 
-def _reports_dir(vault_root: Path, person_id: str) -> Path:
-    return vault_root / "Records" / person_id / "Reports"
-
-
 def _packet_dir(vault_root: Path, person_id: str) -> Path:
-    return _reports_dir(vault_root, person_id) / _PACKET_SUBDIR
+    return doctor_visit_packets_dir(vault_root, person_id)
 
 
 def _validate_allowed_packet_dir(vault_root: Path, person_id: str, target_dir: Path) -> None:
@@ -94,7 +89,7 @@ def _validate_allowed_packet_dir(vault_root: Path, person_id: str, target_dir: P
     if resolved != allowed:
         raise DoctorVisitPacketError(
             "doctor-visit packet output must stay under "
-            f"Records/{person_id}/Reports/{_PACKET_SUBDIR}/"
+            f"{person_id}/{DOCTOR_VISIT_PACKETS_DIRNAME}/"
         )
 
 
@@ -105,8 +100,8 @@ def _load_report(
     filename: str,
     title: str,
 ) -> ReportInput:
-    path = _reports_dir(vault_root, person_id) / filename
-    link_path = f"Records/{person_id}/Reports/{path.stem}"
+    path = person_dir(vault_root, person_id) / filename
+    link_path = f"{person_id}/{path.stem}"
     if not path.exists():
         return ReportInput(key, filename, title, path, link_path, False, {}, "")
     front_matter, body = split_front_matter(path.read_text(encoding="utf-8"))
@@ -426,27 +421,6 @@ def _packet_filename(base_timestamp: str, existing_dir: Path) -> str:
         suffix += 1
 
 
-def write_doctor_visit_packets_index(
-    packet_dir: Path, person_id: str, *, display_name: str | None = None
-) -> Path:
-    packet_paths = sorted(
-        path for path in packet_dir.glob("*.md") if path.name != _PACKET_INDEX_NAME
-    )
-    link_lines = [f"- [[{path.stem}]]" for path in packet_paths]
-    links_block = "\n".join(link_lines) if link_lines else "_No doctor-visit packets yet._"
-    name = display_name or person_id
-    content = (
-        f"---\nperson_id: {person_id}\nrecord_type: doctor_visit_packets_index\n---\n\n"
-        f"# Doctor Visit Packets — {name}\n\n"
-        "[[../_index|← Reports]]\n\n"
-        "## Packets\n\n"
-        f"{links_block}\n"
-    )
-    index_path = packet_dir / _PACKET_INDEX_NAME
-    index_path.write_text(content, encoding="utf-8")
-    return index_path
-
-
 def write_doctor_visit_packet(
     conn: sqlite3.Connection,
     vault_root: Path,
@@ -454,9 +428,9 @@ def write_doctor_visit_packet(
     *,
     generated_at: datetime | None = None,
 ) -> Path:
-    reports_dir = _reports_dir(vault_root, person_id)
+    reports_dir = person_dir(vault_root, person_id)
     if not reports_dir.is_dir():
-        raise DoctorVisitPacketError(f"reports directory not found for {person_id}")
+        raise DoctorVisitPacketError(f"person folder not found for {person_id}")
 
     person = _load_person(conn, person_id)
     display_name = person["display_name"]
@@ -515,7 +489,7 @@ def write_doctor_visit_packet(
     content = (
         f"---\n{render_yaml_front_matter(front_matter)}\n---\n\n"
         f"# Doctor Visit Packet — {display_name}\n\n"
-        "[[../_index|← Reports]]\n\n"
+        f"[[{person_id}|← {display_name}]]\n\n"
         "> [!warning] Caregiver-prepared summary\n"
         "> Compiled from the family's records; not medical advice. Verify against the "
         "linked reports.\n\n"
@@ -523,12 +497,5 @@ def write_doctor_visit_packet(
     )
     packet_path.write_text(content, encoding="utf-8")
 
-    write_doctor_visit_packets_index(packet_dir, person_id, display_name=display_name)
-    write_category_index_note(
-        reports_dir,
-        person_id,
-        "Reports",
-        note_label="report",
-        display_name=display_name,
-    )
+    refresh_person_page(conn, vault_root, person_id)
     return packet_path

@@ -19,7 +19,6 @@ from famed.health_advisory import (
     persist_synthesized_insights,
     write_health_advisory,
 )
-from famed.lab_sync import write_category_index_note
 from famed.persist_synthesized_insights import main as persist_insights_main
 from famed.person_sync import store_person, validate_note_front_matter, write_person_page
 from famed.record_tables import replace_history_record
@@ -271,7 +270,7 @@ def _scaffold_reports(
     vault_root: Path, birth_year: int = 1970, *, conn: sqlite3.Connection | None = None
 ) -> Path:
     _write_person_note(vault_root, birth_year=birth_year, conn=conn)
-    reports_dir = vault_root / "Records" / "dummy_alice" / "Reports"
+    reports_dir = vault_root / "dummy_alice"
     _write_report(
         reports_dir,
         "dna-profile-summary.md",
@@ -321,9 +320,6 @@ def _scaffold_reports(
         "pgx_coverage",
         "PGx Coverage",
         "## Coverage\n\n- Phenotype not interpreted.\n",
-    )
-    write_category_index_note(
-        reports_dir, "dummy_alice", "Reports", display_name="Dummy Alice Example"
     )
     return reports_dir
 
@@ -727,9 +723,7 @@ def test_write_health_advisory_creates_report_with_valid_front_matter(tmp_path: 
     front_matter = yaml.safe_load(content.split("---\n", 2)[1])
     assert front_matter["report_type"] == "health_advisory"
     assert front_matter["person_id"] == "dummy_alice"
-    assert (
-        "Records/dummy_alice/Reports/dna-profile-summary.md" not in front_matter["source_reports"]
-    )
+    assert "dummy_alice/dna-profile-summary.md" not in front_matter["source_reports"]
     assert "[!note] Genetic evidence disposition" in content
     assert "Candidate allele matches: 1" in content
     assert "Accepted flags: 1" in content
@@ -1383,7 +1377,7 @@ def test_hepatitis_c_screening_annotated_already_done(tmp_path: Path) -> None:
 def test_write_health_advisory_renders_out_of_range_lab_observations(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
     _write_person_note(vault_root)
-    reports_dir = vault_root / "Records" / "dummy_alice" / "Reports"
+    reports_dir = vault_root / "dummy_alice"
     for fn, rt in [
         ("dna-profile-summary.md", "dna_profile_summary"),
         ("current-medications.md", "current_medications"),
@@ -1394,9 +1388,6 @@ def test_write_health_advisory_renders_out_of_range_lab_observations(tmp_path: P
         ("pgx-coverage.md", "pgx_coverage"),
     ]:
         _write_report(reports_dir, fn, rt, "Report", "_No data._\n")
-    write_category_index_note(
-        reports_dir, "dummy_alice", "Reports", display_name="Dummy Alice Example"
-    )
     conn = _user_conn()
     # Two readings so there is a previous value and a trend can be detected
     _insert_lab_result(
@@ -1438,7 +1429,7 @@ def test_write_health_advisory_renders_out_of_range_lab_observations(tmp_path: P
 def test_write_health_advisory_omits_lab_section_when_no_flagged_labs(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
     _write_person_note(vault_root)
-    reports_dir = vault_root / "Records" / "dummy_alice" / "Reports"
+    reports_dir = vault_root / "dummy_alice"
     for fn, rt in [
         ("dna-profile-summary.md", "dna_profile_summary"),
         ("current-medications.md", "current_medications"),
@@ -1449,9 +1440,6 @@ def test_write_health_advisory_omits_lab_section_when_no_flagged_labs(tmp_path: 
         ("pgx-coverage.md", "pgx_coverage"),
     ]:
         _write_report(reports_dir, fn, rt, "Report", "_No data._\n")
-    write_category_index_note(
-        reports_dir, "dummy_alice", "Reports", display_name="Dummy Alice Example"
-    )
     conn = _user_conn()  # empty DB — no lab rows
 
     report_path, _ = write_health_advisory(
@@ -1498,10 +1486,10 @@ def test_write_health_advisory_is_idempotent(tmp_path: Path) -> None:
     assert content1 == content2
 
 
-def test_write_health_advisory_registers_reports_index(tmp_path: Path) -> None:
+def test_write_health_advisory_is_linked_from_person_page(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
-    reports_dir = _scaffold_reports(vault_root)
     conn = _user_conn()
+    reports_dir = _scaffold_reports(vault_root, conn=conn)
 
     write_health_advisory(
         vault_root,
@@ -1511,7 +1499,7 @@ def test_write_health_advisory_registers_reports_index(tmp_path: Path) -> None:
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
-    index_content = (reports_dir / "_index.md").read_text(encoding="utf-8")
+    index_content = (reports_dir / "dummy_alice.md").read_text(encoding="utf-8")
     assert "[[health-advisory|Health advisory]]" in index_content
 
 
@@ -1575,9 +1563,7 @@ def test_generate_health_advisory_helper_reports_success(
         vault_root, "dummy_alice", [_valid_candidate()], generated_at="2023-06-24T00:00:00Z"
     )
     assert generate_advisory_main() == 0
-    content = (vault_root / "Records" / "dummy_alice" / "Reports" / "health-advisory.md").read_text(
-        encoding="utf-8"
-    )
+    content = (vault_root / "dummy_alice" / "health-advisory.md").read_text(encoding="utf-8")
     assert "synthesis_status: stale" in content
     assert "Her lab trend and family history" in content
 
@@ -2042,7 +2028,7 @@ def test_family_history_excludes_questionable_diagnosis_support_reviews(
             {"description": "Mixed hyperlipidemia", "category": "diagnosis"},
         ],
     )
-    reports_dir = vault_root / "Records" / "dummy_bob" / "Reports"
+    reports_dir = vault_root / "dummy_bob"
     reports_dir.mkdir(parents=True, exist_ok=True)
     (reports_dir / "medical-history-summary.md").write_text(
         "\n".join(
@@ -2204,7 +2190,7 @@ def _valid_candidate(**overrides: object) -> dict[str, object]:
         "statement": (
             "Her lab trend and family history together may be worth raising at the next visit."
         ),
-        "linked_evidence": ["Records/dummy_alice/Reports/health-advisory.md"],
+        "linked_evidence": ["dummy_alice/health-advisory.md"],
         "domains_linked": ["Heart & Circulation", "Systemic Interactions"],
         "evidence_tier": "E3",
         "confidence": 0.5,
@@ -2573,7 +2559,7 @@ def test_screening_skipped_for_condition_already_in_digest(tmp_path: Path) -> No
     conn = _user_conn()
     _scaffold_reports(vault_root, birth_year=1970, conn=conn)
     _write_report(
-        vault_root / "Records" / "dummy_alice" / "Reports",
+        vault_root / "dummy_alice",
         "medical-history-summary.md",
         "medical_history_summary",
         "Medical History",
@@ -2646,8 +2632,8 @@ def test_carried_over_synthesis_citations_follow_replaced_reports(tmp_path: Path
     text = text.replace(
         "## Synthesized Insights\n",
         "## Synthesized Insights\n\n- Old note "
-        "[[Records/dummy_alice/Reports/lab-trends|Lab trends]]"
-        " and [[Records/dummy_alice/Reports/pgx-coverage|PGx]].\n",
+        "[[dummy_alice/lab-trends|Lab trends]]"
+        " and [[dummy_alice/pgx-coverage|PGx]].\n",
         1,
     )
     report_path.write_text(text, encoding="utf-8")
@@ -2661,9 +2647,9 @@ def test_carried_over_synthesis_citations_follow_replaced_reports(tmp_path: Path
     )
 
     content = report_path.read_text(encoding="utf-8")
-    assert "Old note [[Records/dummy_alice/Reports/lab-results|Lab trends]]" in content
-    assert "[[Records/dummy_alice/Reports/genetics|PGx]]" in content
-    assert "Reports/lab-trends" not in content
+    assert "Old note [[dummy_alice/lab-results|Lab trends]]" in content
+    assert "[[dummy_alice/genetics|PGx]]" in content
+    assert "lab-trends" not in content
 
 
 def test_osteoporosis_screening_skipped_when_osteoporosis_in_digest(tmp_path: Path) -> None:
@@ -2671,7 +2657,7 @@ def test_osteoporosis_screening_skipped_when_osteoporosis_in_digest(tmp_path: Pa
     conn = _user_conn()
     _scaffold_reports(vault_root, birth_year=1950, conn=conn)
     _write_report(
-        vault_root / "Records" / "dummy_alice" / "Reports",
+        vault_root / "dummy_alice",
         "medical-history-summary.md",
         "medical_history_summary",
         "Medical History",

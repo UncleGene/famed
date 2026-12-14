@@ -69,7 +69,7 @@ def test_persist_immunization_rows_writes_rows_and_report_without_a_note(
         )
     ]
 
-    report_path = vault_root / "Records" / "dummy_alice" / "Reports" / "immunizations.md"
+    report_path = vault_root / "dummy_alice" / "immunizations.md"
     assert report_path.exists()
     assert "report_type: immunizations" in report_path.read_text(encoding="utf-8")
 
@@ -81,7 +81,7 @@ def test_write_immunizations_report_removes_report_without_immunizations(
     conn = sqlite3.connect(":memory:")
     conn.executescript(SCHEMA_SQL)
     vault_root = tmp_path / "vault"
-    reports_dir = vault_root / "Records" / "dummy_alice" / "Reports"
+    reports_dir = vault_root / "dummy_alice"
     reports_dir.mkdir(parents=True)
     stale = reports_dir / "immunizations.md"
     stale.write_text("---\nreport_type: immunizations\n---\n", encoding="utf-8")
@@ -152,9 +152,7 @@ def test_persist_immunization_rows_deduplicates_same_event_across_sources(tmp_pa
             ),
         )
     ]
-    report_text = (
-        vault_root / "Records" / "dummy_alice" / "Reports" / "immunizations.md"
-    ).read_text(encoding="utf-8")
+    report_text = (vault_root / "dummy_alice" / "immunizations.md").read_text(encoding="utf-8")
     assert report_text.count("| Moderna SARS-CoV-2 Vaccination") == 1
     assert "| vaccine_name | administered_date | status | cvx_code | lot_number |" in report_text
     assert "data/processed/dummy_alice/History/2023-05-30-doc0001.xml" not in report_text
@@ -277,9 +275,7 @@ def test_write_immunizations_report_omits_source_references(tmp_path: Path) -> N
             rows=_rows(),
         )
 
-    report_text = (
-        vault_root / "Records" / "dummy_alice" / "Reports" / "immunizations.md"
-    ).read_text(encoding="utf-8")
+    report_text = (vault_root / "dummy_alice" / "immunizations.md").read_text(encoding="utf-8")
     assert "| vaccine_name | administered_date | status | cvx_code | lot_number |" in report_text
     assert "sources" not in report_text
     assert archive_path not in report_text

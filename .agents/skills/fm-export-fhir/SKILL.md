@@ -23,7 +23,7 @@ metadata:
 - `person_id` for the export target.
 - Local repo with `famed-vault/` available and writable.
 - Local SQLite DB at `data/famed.db`.
-- Existing export at `Records/<person_id>/Reports/fhir-export.json` when validating only.
+- Existing export at `<person_id>/fhir-export.json` when validating only.
 
 # Procedure
 1. Verify the person exists in `famed.db` (the `persons` table); the helper stops if not.
@@ -39,7 +39,7 @@ metadata:
    python scripts/export_fhir.py --person-id <person_id> --validate-only
    ```
 
-4. Inspect `Records/<person_id>/Reports/fhir-export.json`.
+4. Inspect `<person_id>/fhir-export.json`.
 5. Report:
    - Export path
    - Validation result

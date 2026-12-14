@@ -20,9 +20,8 @@ from famed.lab_sync import (
     build_lab_observations_for_advisory,
     build_lab_trends_from_db,
     lab_analyte_keys,
-    write_category_index_note,
 )
-from famed.person_sync import load_person, person_display_name
+from famed.person_sync import load_person, person_display_name, refresh_person_page
 from famed.record_tables import load_history_facts
 from famed.report_rendering import (
     markdown_table_cell,
@@ -32,7 +31,6 @@ from famed.report_sources import (
     ReportInput,
     load_report,
     report_reference_line,
-    reports_dir,
     source_report_paths,
 )
 from famed.report_synthesis import (
@@ -45,6 +43,7 @@ from famed.report_synthesis import (
     render_synthesis_section as _render_synthesis_section,
 )
 from famed.synthesis_contract import SynthesisSection
+from famed.vault_layout import person_dir
 
 _REVIEW_STATUS_PRIORITY: dict[str, int] = {
     "practice guideline": 4,
@@ -418,7 +417,7 @@ _SCREENING_DIAGNOSES: dict[str, tuple[str, ...]] = {
 
 def _digest_conditions(vault_root: Path, person_id: str) -> set[str]:
     """Condition labels listed in the person's history Digest."""
-    summary = vault_root / "Records" / person_id / "Reports" / "medical-history-summary.md"
+    summary = person_dir(vault_root, person_id) / "medical-history-summary.md"
     try:
         lines = summary.read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -880,7 +879,7 @@ def _markdown_table_cells(line: str) -> list[str]:
 
 
 def _questionable_family_history_labels(vault_root: Path, relative_id: str) -> set[str]:
-    summary_path = vault_root / "Records" / relative_id / "Reports" / "medical-history-summary.md"
+    summary_path = person_dir(vault_root, relative_id) / "medical-history-summary.md"
     try:
         lines = summary_path.read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -1192,7 +1191,7 @@ def write_health_advisory(
     never drops live-agent synthesis; only a new live run replaces it via
     :func:`persist_synthesized_insights`.
     """
-    report_dir = reports_dir(vault_root, person_id)
+    report_dir = person_dir(vault_root, person_id)
     if not report_dir.is_dir():
         report_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1242,13 +1241,7 @@ def write_health_advisory(
         encoding="utf-8",
     )
     carry_over_synthesis_as_stale(report_path, carryover, now=generated)
-    write_category_index_note(
-        report_dir,
-        person_id,
-        "Reports",
-        note_label="report",
-        display_name=display_name,
-    )
+    refresh_person_page(conn, vault_root, person_id)
     return report_path, len(genetic_flags)
 
 

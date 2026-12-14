@@ -38,14 +38,14 @@ Per ADR-015 the user-facing interface is a skill. One invocation handles validat
    Use fm-ingest-inbox to process my inbox.
    ```
 
-4. The skill validates the person YAML, stores the person and reciprocal relationships in `famed.db`, regenerates the affected pages in `famed-vault/Persons/`, sets up record folders under `famed-vault/Records/<person_id>/`, and creates the person inbox root under `data/inbox/<person_id>/`. Unknown relationship targets are left unresolved rather than auto-created — the skill flags them for your decision.
+4. The skill validates the person YAML, stores the person and reciprocal relationships in `famed.db`, regenerates the affected person pages `famed-vault/<person_id>/<person_id>.md`, and creates the person inbox root under `data/inbox/<person_id>/`. Unknown relationship targets are left unresolved rather than auto-created — the skill flags them for your decision.
 
 You can drop multiple person YAML files at once and process them in a single skill invocation; each one becomes its own per-file outcome in the run summary.
 
 ## Changing a person
 
 Identity and relationships live in `famed.db` (ADR-045). The person page
-`famed-vault/Persons/<person_id>.md` is regenerated from it, so edits made in
+`famed-vault/<person_id>/<person_id>.md` is regenerated from it, so edits made in
 Obsidian are overwritten. To change a person, drop an updated person YAML into
 `data/inbox/persons/` and run `fm-ingest-inbox` again.
 
@@ -76,6 +76,6 @@ python scripts/add_family_member.py --no-reciprocal             # disable recipr
 # Batch import of person YAML files in data/inbox/persons/
 python scripts/import_person.py
 
-# Regenerate person pages and record indexes from famed.db
+# Regenerate person pages from famed.db
 python scripts/sync_vault.py
 ```

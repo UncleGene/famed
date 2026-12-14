@@ -40,7 +40,7 @@ def _make_db() -> sqlite3.Connection:
 
 
 def _write_person_note(vault_root: Path) -> None:
-    person_note = vault_root / "Persons" / "dummy_alice.md"
+    person_note = vault_root / "dummy_alice" / "dummy_alice.md"
     person_note.parent.mkdir(parents=True, exist_ok=True)
     person_note.write_text(
         (
@@ -52,7 +52,7 @@ def _write_person_note(vault_root: Path) -> None:
 
 
 def _fhir_resources(vault_root: Path, resource_type: str) -> list[dict[str, Any]]:
-    export_path = vault_root / "Records" / "dummy_alice" / "Reports" / "fhir-export.json"
+    export_path = vault_root / "dummy_alice" / "fhir-export.json"
     bundle = json.loads(export_path.read_text(encoding="utf-8"))
     return [
         entry["resource"]
@@ -268,9 +268,7 @@ def test_apply_lab_correction_refreshes_flagged_report(tmp_path: Path) -> None:
         reason="Corrected value",
     )
 
-    flagged = (
-        tmp_path / "Records" / "dummy_alice" / "Reports" / "flagged-for-discussion.md"
-    ).read_text(encoding="utf-8")
+    flagged = (tmp_path / "dummy_alice" / "flagged-for-discussion.md").read_text(encoding="utf-8")
     assert "Glucose" in flagged
     assert "2023-01-15" in flagged
 
@@ -425,7 +423,7 @@ def test_apply_medication_correction_updates_existing_row(tmp_path: Path) -> Non
     ).fetchone()
     assert row[0] == "2000 IU"
     assert row[1] == "user_correction"
-    reports_dir = tmp_path / "Records" / "dummy_alice" / "Reports"
+    reports_dir = tmp_path / "dummy_alice"
     assert not (reports_dir / "pgx-coverage.md").exists()
     assert not (reports_dir / "pgx-wallet-card.md").exists()
 
@@ -516,7 +514,7 @@ def test_apply_medication_correction_resolves_pending_import_conflict(tmp_path: 
         vault_root=tmp_path,
         person_id="dummy_alice",
     )
-    pending_path = tmp_path / "Records" / "dummy_alice" / "Reports" / "pending-review.md"
+    pending_path = tmp_path / "dummy_alice" / "pending-review.md"
     assert "pending_review_count: 1" in pending_path.read_text(encoding="utf-8")
 
     result = apply_medication_correction(
@@ -552,9 +550,7 @@ def test_apply_medication_correction_resolves_pending_import_conflict(tmp_path: 
         "frequency": "daily",
         "reason": "User selected the source-supported dose",
     }
-    report = (
-        tmp_path / "Records" / "dummy_alice" / "Reports" / "medication-conflicts.md"
-    ).read_text(encoding="utf-8")
+    report = (tmp_path / "dummy_alice" / "medication-conflicts.md").read_text(encoding="utf-8")
     assert "verification_status: accepted" in report
     assert "pending_review_count: 0" in report
     assert "_No conflicting medication entries found._" in report
@@ -769,9 +765,7 @@ def test_apply_medication_correction_supersedes_prior_conflict_resolution(
         """
     ).fetchone()[0]
     assert json.loads(latest_resolution)["resolution"]["frequency"] == "once daily"
-    report = (
-        tmp_path / "Records" / "dummy_alice" / "Reports" / "current-medications.md"
-    ).read_text(encoding="utf-8")
+    report = (tmp_path / "dummy_alice" / "current-medications.md").read_text(encoding="utf-8")
     assert "| dabigatran (Pradaxa) | 150 mg | once daily | active |" in report
     assert "twice daily" not in report
 
@@ -821,9 +815,7 @@ def test_revoking_medication_correction_reopens_source_conflict(tmp_path: Path) 
         """
     ).fetchone()[0]
     assert detected_count == 2
-    report = (
-        tmp_path / "Records" / "dummy_alice" / "Reports" / "medication-conflicts.md"
-    ).read_text(encoding="utf-8")
+    report = (tmp_path / "dummy_alice" / "medication-conflicts.md").read_text(encoding="utf-8")
     assert "verification_status: needs_review" in report
     assert "pending_review_count: 1" in report
     assert "Examplemed" in report
@@ -867,7 +859,7 @@ def test_revocation_reopens_source_backed_conflict_without_duplicate_replay_even
         "prescription",
         reason="User withdrew the correction",
     )
-    report_path = tmp_path / "Records" / "dummy_alice" / "Reports" / "medication-conflicts.md"
+    report_path = tmp_path / "dummy_alice" / "medication-conflicts.md"
     report = report_path.read_text(encoding="utf-8")
     assert "verification_status: needs_review" in report
 
@@ -1263,7 +1255,7 @@ def test_history_refutation_hides_label_and_date_across_sources_until_revoked(
     assert conn.execute(
         "SELECT description, recorded_date FROM history_refutations"
     ).fetchall() == [("Synthetic condition, unspecified", "2099-02-01")]
-    report = tmp_path / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
+    report = tmp_path / "dummy_alice" / "medical-history-summary.md"
     report_text = report.read_text(encoding="utf-8")
     assert "#### Synthetic condition, unspecified\nReported on: 2099-09-09\n" in report_text
     conditions = [

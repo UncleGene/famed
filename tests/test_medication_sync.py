@@ -83,7 +83,7 @@ def _db(tmp_path: Path) -> sqlite3.Connection:
 
 
 def _scaffold_person(vault_root: Path, person_id: str = "dummy_alice") -> None:
-    person_note = vault_root / "Persons" / f"{person_id}.md"
+    person_note = vault_root / person_id / f"{person_id}.md"
     person_note.parent.mkdir(parents=True, exist_ok=True)
     person_note.write_text(
         f"---\nperson_id: {person_id}\ndisplay_name: Dummy Alice\n---\n", encoding="utf-8"
@@ -511,10 +511,7 @@ class TestWriteCurrentMedicationsReport:
         conn.commit()
         report_path = write_current_medications_report(vault_root, "dummy_alice", conn)
         assert report_path is not None
-        assert (
-            report_path
-            == vault_root / "Records" / "dummy_alice" / "Reports" / "current-medications.md"
-        )
+        assert report_path == vault_root / "dummy_alice" / "current-medications.md"
         assert report_path.exists()
 
     def test_report_front_matter(self, tmp_path: Path) -> None:
@@ -539,7 +536,7 @@ class TestWriteCurrentMedicationsReport:
         self._insert_meds(conn, [{"person_id": "dummy_alice", "medication_name": "TestDrug"}])
         conn.commit()
         write_current_medications_report(vault_root, "dummy_alice", conn)
-        index_path = vault_root / "Records" / "dummy_alice" / "Reports" / "_index.md"
+        index_path = vault_root / "dummy_alice" / "dummy_alice.md"
         assert index_path.exists()
         index_content = index_path.read_text(encoding="utf-8")
         assert "current-medications" in index_content
@@ -1371,7 +1368,7 @@ class TestPersistMedicationRowsReportRefresh:
         )
         conn.commit()
 
-        report_path = vault_root / "Records" / "dummy_alice" / "Reports" / "current-medications.md"
+        report_path = vault_root / "dummy_alice" / "current-medications.md"
         assert report_path.exists()
         content = report_path.read_text(encoding="utf-8")
         assert "# Current Medications" in content
@@ -1383,7 +1380,7 @@ class TestPersistMedicationRowsReportRefresh:
         assert not (vault_root / "Records" / "dummy_alice" / "Medications").exists()
         assert "Medications/_index" not in report_path.read_text(encoding="utf-8")
 
-        reports_dir = vault_root / "Records" / "dummy_alice" / "Reports"
+        reports_dir = vault_root / "dummy_alice"
         assert not (reports_dir / "pgx-coverage.md").exists()
         assert not (reports_dir / "pgx-wallet-card.md").exists()
 
@@ -1405,9 +1402,9 @@ class TestPersistMedicationRowsReportRefresh:
                 rows=[_med_row(name="Examplemed", dose=dose)],
             )
 
-        report = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medication-conflicts.md"
-        ).read_text(encoding="utf-8")
+        report = (vault_root / "dummy_alice" / "medication-conflicts.md").read_text(
+            encoding="utf-8"
+        )
         assert "verification_status: needs_review" in report
         assert "pending_review_count: 1" in report
         event = conn.execute(
@@ -2438,13 +2435,10 @@ class TestMedicationConflictsReport:
         conn = self._setup_conflict(tmp_path)
         vault_root = tmp_path / "famed-vault"
         report_path, count = write_medication_conflicts_report(conn, vault_root, "dummy_alice")
-        assert (
-            report_path
-            == vault_root / "Records" / "dummy_alice" / "Reports" / "medication-conflicts.md"
-        )
+        assert report_path == vault_root / "dummy_alice" / "medication-conflicts.md"
         assert report_path.exists()
         assert count == 2
-        index_path = vault_root / "Records" / "dummy_alice" / "Reports" / "_index.md"
+        index_path = vault_root / "dummy_alice" / "dummy_alice.md"
         assert "medication-conflicts" in index_path.read_text(encoding="utf-8")
 
     def test_write_records_one_idempotent_pending_review_event(self, tmp_path: Path) -> None:
@@ -2908,7 +2902,7 @@ class TestReprocessRetainedSupplementSource:
         names = {r[0] for r in rows}
         assert "Vitamin D" in names
         assert "CoQ10" in names
-        report = vault_root / "Records" / "dummy_alice" / "Reports" / "current-medications.md"
+        report = vault_root / "dummy_alice" / "current-medications.md"
         assert report.exists()
 
     def test_status_flip_propagates_to_db(self, tmp_path: Path) -> None:

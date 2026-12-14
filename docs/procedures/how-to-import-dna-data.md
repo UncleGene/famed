@@ -35,7 +35,7 @@ Import one person's consumer DNA file and refresh the dependent DNA-derived repo
 
 ## What refreshes automatically
 
-- `Records/<person_id>/Reports/genetics.md` (DNA source, gene-centric PGx wallet card, carrier status when a carrier is found; ADR-031)
+- `<person_id>/genetics.md` (DNA source, gene-centric PGx wallet card, carrier status when a carrier is found; ADR-031)
 - Imputation readiness is printed on demand by `fm-imputation-readiness`; it is not a vault note
 
 ## Notes

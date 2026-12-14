@@ -33,7 +33,7 @@ they were a current queue.
    Treat `unsupported_event_counts` only as a coverage warning; never convert
    those historical event counts into current items.
 4. For each person requested, verify
-   `Records/<person_id>/Reports/pending-review.md` exists and that its
+   `<person_id>/pending-review.md` exists and that its
    `pending_review_count` matches the corresponding `people` entry's `items`
    count. Use that entry's `display_name` in human-facing output; keep
    `person_id` only for paths and internal lookup.

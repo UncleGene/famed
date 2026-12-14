@@ -70,7 +70,7 @@ interpretation, and live report-time gnomAD requests are excluded (ADR-023).
 - Drug-gene alerts: PharmGKB evidence level.
 
 Current implemented report (ADR-031): medication ingestion, DNA ingestion, and
-successful reference-cache refreshes update `Records/<person_id>/Reports/genetics.md`
+successful reference-cache refreshes update `<person_id>/genetics.md`
 automatically; `fm-genetics` is available for explicit regeneration or inspection.
 The coverage states below are computed internally and drive the Genetics report's
 medication column and the PGx findings ledger.
@@ -104,7 +104,7 @@ rules.
   severity ordering exists across metabolizer and Function vocabularies.
 
 Current implemented wallet card: the gene-centric table in
-`Records/<person_id>/Reports/genetics.md` lists every CPIC gene the chip can call,
+`<person_id>/genetics.md` lists every CPIC gene the chip can call,
 with the current medications each affects, so it serves future prescriptions too.
 
 - It reuses the same medication, CPIC, and genotype-readiness states as PGx coverage.
@@ -166,7 +166,7 @@ Source/model contract:
   missing-variant handling, and aggregate reportable model/input coverage.
   Missing-variant and coverage findings are descriptive unless the pinned source
   model supplies thresholds.
-- `Records/<person_id>/Reports/prs-validation.md` is the validation-only surface
+- `<person_id>/prs-validation.md` is the validation-only surface
   produced by `fm-prs-validation` for an explicit local pinned model package. It
   reports aggregate metadata and compatibility counts only, never rsIDs,
   genotype rows, weights, source paths, ancestry inference, disease-risk

@@ -15,6 +15,7 @@ from famed.fhir_export import (
     write_fhir_export,
 )
 from famed.person_sync import load_person
+from famed.vault_layout import person_dir
 
 
 def parse_args() -> argparse.Namespace:
@@ -52,7 +53,7 @@ def main() -> int:
     args = parse_args()
     vault_root = Path(args.vault_path)
     db_path = Path(args.db_path)
-    export_path = vault_root / "Records" / args.person_id / "Reports" / FHIR_EXPORT_FILENAME
+    export_path = person_dir(vault_root, args.person_id) / FHIR_EXPORT_FILENAME
 
     if args.validate_only:
         return _print_validation_result(export_path, validate_fhir_export_file(export_path))

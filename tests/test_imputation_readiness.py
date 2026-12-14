@@ -237,4 +237,4 @@ def test_cli_prints_report_without_writing_vault(
 
     assert generate_imputation_readiness_main() == 0
     assert "Imputation Readiness" in capsys.readouterr().out
-    assert not (vault_root / "Records" / "dummy_alice" / "Reports").exists()
+    assert not (vault_root / "dummy_alice").exists()

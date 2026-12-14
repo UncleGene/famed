@@ -13,14 +13,14 @@ from typing import Literal
 import yaml
 
 from famed.lab_rejections import current_lab_rejection_gaps, retained_lab_archive_source
-from famed.lab_sync import write_category_index_note
 from famed.medication_sync import (
     build_medication_conflicts_from_db,
     medication_conflict_groups,
 )
-from famed.person_sync import person_display_name, person_is_stored
+from famed.person_sync import person_display_name, person_is_stored, refresh_person_page
 from famed.query import list_person_ids
 from famed.record_tables import load_history_records
+from famed.vault_layout import person_dir
 
 PENDING_REVIEW_ITEM_SCHEMA = "famed.pending-review-item.v1"
 ReviewKind = Literal[
@@ -147,7 +147,7 @@ def _medication_conflict_items(
     groups = medication_conflict_groups(rows)
 
     items: list[PendingReviewItem] = []
-    detail_report = f"Records/{person_id}/Reports/medication-conflicts.md"
+    detail_report = f"{person_id}/medication-conflicts.md"
     for key, group_rows in sorted(groups.items()):
         sources = tuple(sorted({str(row.get("source_path") or "") for row in group_rows}))
         candidates = tuple(
@@ -184,7 +184,7 @@ def _medication_conflict_items(
 def _history_source_items(conn: sqlite3.Connection, person_id: str) -> list[PendingReviewItem]:
     """Project History records awaiting extraction into the current review queue."""
     items: list[PendingReviewItem] = []
-    detail_report = f"Records/{person_id}/Reports/medical-history-summary.md"
+    detail_report = f"{person_id}/medical-history-summary.md"
     for record in load_history_records(conn, person_id):
         if record["verification_status"] != "needs_review":
             continue
@@ -490,7 +490,7 @@ def write_pending_review_report(
         vault_root=vault_root,
     )
     items = snapshot.items_for_person(person_id)
-    reports_dir = vault_root / "Records" / person_id / "Reports"
+    reports_dir = person_dir(vault_root, person_id)
     reports_dir.mkdir(parents=True, exist_ok=True)
     report_path = reports_dir / "pending-review.md"
     display_name = person_display_name(conn, person_id)
@@ -498,13 +498,7 @@ def write_pending_review_report(
         render_pending_review_report(person_id, items, display_name=display_name),
         encoding="utf-8",
     )
-    write_category_index_note(
-        reports_dir,
-        person_id,
-        "Reports",
-        note_label="report",
-        display_name=display_name,
-    )
+    refresh_person_page(conn, vault_root, person_id)
     return report_path, len(items)
 
 

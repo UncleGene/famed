@@ -13,6 +13,7 @@ from famed.report_rendering import (
     split_front_matter,
     strip_leading_report_chrome,
 )
+from famed.vault_layout import person_dir
 
 
 @dataclass(frozen=True)
@@ -28,10 +29,6 @@ class ReportInput:
     body: str
 
 
-def reports_dir(vault_root: Path, person_id: str) -> Path:
-    return vault_root / "Records" / person_id / "Reports"
-
-
 def load_report(
     vault_root: Path,
     person_id: str,
@@ -39,8 +36,8 @@ def load_report(
     filename: str,
     title: str,
 ) -> ReportInput:
-    path = reports_dir(vault_root, person_id) / filename
-    source_path = f"Records/{person_id}/Reports/{filename}"
+    path = person_dir(vault_root, person_id) / filename
+    source_path = f"{person_id}/{filename}"
     link_path = str(Path(source_path).with_suffix(""))
     if not path.exists():
         return ReportInput(

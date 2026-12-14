@@ -30,7 +30,8 @@ python scripts/setup.py
    - `data/inbox/<person_id>/`
 5. Open Obsidian and choose **Open folder as vault**.
 6. Select `famed-vault/`.
-7. Verify the top-level folders: `Persons/` and `Records/`.
+7. Verify the household index `_index.md` and one `<person_id>/` folder per
+   family member, each holding its person page `<person_id>.md`.
 
 ## Troubleshooting
 

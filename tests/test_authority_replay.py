@@ -210,12 +210,12 @@ def test_overlay_rolls_back_db_and_vault_together(
     target_db = _database(tmp_path / "target.db")
     target_vault = tmp_path / "target-vault"
     _write_person(target_vault)
-    original_note = target_vault / "Records" / PERSON / "existing.md"
+    original_note = target_vault / PERSON / "existing.md"
     original_note.parent.mkdir(parents=True, exist_ok=True)
     original_note.write_text("before overlay", encoding="utf-8")
 
     def fail_refresh(_conn: sqlite3.Connection, vault: Path, person_id: str) -> None:
-        partial = vault / "Records" / person_id / "Reports" / "partial.md"
+        partial = vault / person_id / "partial.md"
         partial.parent.mkdir(parents=True, exist_ok=True)
         partial.write_text("partial", encoding="utf-8")
         raise ValueError("overlay refresh failed")
@@ -229,7 +229,7 @@ def test_overlay_rolls_back_db_and_vault_together(
         assert conn.execute("SELECT COUNT(*) FROM user_history_updates").fetchone() == (0,)
 
     assert original_note.read_text(encoding="utf-8") == "before overlay"
-    assert not (target_vault / "Records" / PERSON / "Reports" / "partial.md").exists()
+    assert not (target_vault / PERSON / "partial.md").exists()
 
 
 def test_overlay_applies_history_refutations_to_rebuilt_records(

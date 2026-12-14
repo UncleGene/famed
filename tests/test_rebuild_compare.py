@@ -258,13 +258,10 @@ def test_source_vault_and_ledger_differences_remain_visible(tmp_path: Path) -> N
     assert audit["working_storage_unchanged"] is True
 
 
-def test_vault_category_checks_reports_before_template_records() -> None:
-    assert (
-        _vault_category("Records/_person_id/Reports/medical-history-summary.md")
-        == "derived_artifact"
-    )
-    assert _vault_category("Records/dummy_person/Reports/summary.md") == "derived_artifact"
-    assert _vault_category("Records/dummy_person/History/entry.md") == "canonical_data"
+def test_vault_category_treats_only_review_placeholders_as_data() -> None:
+    assert _vault_category("_person_id/medical-history-summary.md") == "derived_artifact"
+    assert _vault_category("dummy_person/summary.md") == "derived_artifact"
+    assert _vault_category("dummy_person/entry-history-placeholder.md") == "canonical_data"
 
 
 def test_path_only_needs_review_note_remains_review_triage(tmp_path: Path) -> None:
@@ -279,7 +276,7 @@ def test_path_only_needs_review_note_remains_review_triage(tmp_path: Path) -> No
         encoding="utf-8",
     )
 
-    assert _vault_triage("Records/dummy_person/Vitals/review.md", note) == (
+    assert _vault_triage("dummy_person/review-vitals-placeholder.md", note) == (
         "review_item",
         "needs_review",
     )
@@ -300,7 +297,7 @@ def test_accepted_to_needs_review_mismatch_remains_candidate_bug(tmp_path: Path)
         )
 
     assert _mismatched_vault_triage(
-        "Records/dummy_person/History/entry.md",
+        "dummy_person/entry-history-placeholder.md",
         accepted,
         needs_review,
     ) == ("canonical_data", "candidate_bug")
@@ -331,12 +328,12 @@ def test_clinical_interpreter_history_difference_remains_review_triage(
         encoding="utf-8",
     )
 
-    assert _vault_triage("Records/dummy_person/History/entry.md", redriven) == (
+    assert _vault_triage("dummy_person/entry-history-placeholder.md", redriven) == (
         "review_item",
         "needs_review",
     )
     assert _mismatched_vault_triage(
-        "Records/dummy_person/History/entry.md",
+        "dummy_person/entry-history-placeholder.md",
         working,
         redriven,
     ) == ("review_item", "needs_review")
@@ -668,7 +665,7 @@ def test_refresh_rolls_back_database_and_person_tree_on_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     target_vault = tmp_path / "vault"
-    record = target_vault / "Records" / "dummy_person" / "Reports" / "report.md"
+    record = target_vault / "dummy_person" / "report.md"
     record.parent.mkdir(parents=True)
     record.write_text("before", encoding="utf-8")
     target_db = tmp_path / "target.db"

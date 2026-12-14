@@ -38,7 +38,7 @@ metadata:
      --statement "<finding>" \
      --evidence-tier E3 \
      --confidence 0.70 \
-     --source-path Records/<person_id>/Reports/genetics.md
+     --source-path <person_id>/genetics.md
    ```
 
 4. For supersession, append a supersession event instead of editing the old row:
@@ -55,7 +55,7 @@ metadata:
    ```bash
    python scripts/findings_ledger.py stale-source \
      --person-id <person_id> \
-     --source-path Records/<person_id>/Reports/current-medications.md \
+     --source-path <person_id>/current-medications.md \
      --reason "<why>"
    ```
 

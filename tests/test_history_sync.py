@@ -138,7 +138,7 @@ def _scaffold(tmp_path: Path, person_id: str) -> tuple[Path, Path]:
     vault_root = tmp_path / "vault"
     history_dir = vault_root / "Records" / person_id / "History"
     history_dir.mkdir(parents=True)
-    (vault_root / "Records" / person_id / "Reports").mkdir(parents=True)
+    (vault_root / person_id).mkdir(parents=True)
     return vault_root, history_dir
 
 
@@ -198,9 +198,7 @@ def test_medical_history_summary_reads_mirrored_records(tmp_path: Path) -> None:
     pending.unlink()
 
     assert write_medical_history_summary_report(conn, vault_root, "dummy_alice") == 2
-    report = (history_dir.parent / "Reports" / "medical-history-summary.md").read_text(
-        encoding="utf-8"
-    )
+    report = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(encoding="utf-8")
     assert "Colon cancer screening" in report
     assert "needs source check: date inferred from context" in report
     assert "2 low-confidence finding(s) were not included" in report
@@ -245,7 +243,7 @@ def test_write_medical_history_summary_report_creates_report() -> None:
 
         count = _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
+        report = vault_root / "dummy_alice" / "medical-history-summary.md"
         assert report.exists()
         assert count == 1
         content = report.read_text(encoding="utf-8")
@@ -284,9 +282,7 @@ def test_write_medical_history_summary_report_sorts_dated_before_undated() -> No
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text()
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text()
         june_pos = content.index("June Visit")
         bobh_pos = content.index("Bobh Visit")
         undated_pos = content.index("Undated Visit")
@@ -308,9 +304,7 @@ def test_write_medical_history_summary_report_null_dates_shown_as_undated() -> N
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text()
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text()
         assert "## Sources Still Needing Review" in content
         assert "- undated: Unknown Date (needs_review; no accepted facts)" in content
 
@@ -351,15 +345,15 @@ def test_history_summary_compacts_multiple_archive_members_to_archive_path() -> 
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert "Reported on: 2023-02-03" in content
         assert "#DOC0001.XML" not in content
         assert "#DOC0002.XML" not in content
 
 
-def test_write_medical_history_summary_report_registers_in_reports_index() -> None:
+def test_write_medical_history_summary_report_is_linked_from_person_page() -> None:
 
     with tempfile.TemporaryDirectory() as td:
         tmp_path = Path(td)
@@ -372,9 +366,11 @@ def test_write_medical_history_summary_report_registers_in_reports_index() -> No
             source_file_name="v.pdf",
         )
 
-        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
+        conn = _schema_conn()
+        conn.execute("INSERT INTO persons (id, display_name) VALUES ('dummy_alice', 'Alice')")
+        _write_summary_from_note_fixtures(conn, vault_root, "dummy_alice")
 
-        index = vault_root / "Records" / "dummy_alice" / "Reports" / "_index.md"
+        index = vault_root / "dummy_alice" / "dummy_alice.md"
         assert index.exists()
         assert "medical-history-summary" in index.read_text(encoding="utf-8")
 
@@ -395,7 +391,7 @@ def test_write_medical_history_summary_report_is_idempotent() -> None:
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
+        report = vault_root / "dummy_alice" / "medical-history-summary.md"
         content = report.read_text(encoding="utf-8")
         assert content.count("Visit") == 1
 
@@ -409,7 +405,7 @@ def test_write_medical_history_summary_report_returns_zero_for_no_notes() -> Non
         count = _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         assert count == 0
-        report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
+        report = vault_root / "dummy_alice" / "medical-history-summary.md"
         assert not report.exists()
 
 
@@ -443,9 +439,7 @@ def test_write_medical_history_summary_report_skips_index_and_non_history_notes(
         count = _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         assert count == 1
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text()
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text()
         assert "Real Visit" in content
         assert "Something Else" not in content
 
@@ -459,7 +453,7 @@ def test_backfill_history_reports_covers_all_persons_with_history() -> None:
         for person_id in ("dummy_alice", "dummy_bob"):
             history_dir = vault_root / "Records" / person_id / "History"
             history_dir.mkdir(parents=True)
-            (vault_root / "Records" / person_id / "Reports").mkdir(parents=True)
+            (vault_root / person_id).mkdir(parents=True)
             _make_history_note(
                 history_dir,
                 "2021-01-01-note.md",
@@ -470,8 +464,10 @@ def test_backfill_history_reports_covers_all_persons_with_history() -> None:
 
         # dummy_carol has no history records
         (vault_root / "Records" / "dummy_carol" / "History").mkdir(parents=True)
-        (vault_root / "Records" / "dummy_carol" / "Reports").mkdir(parents=True)
+        (vault_root / "dummy_carol").mkdir(parents=True)
         conn = _schema_conn()
+        for person_id in ("dummy_alice", "dummy_bob", "dummy_carol"):
+            conn.execute("INSERT INTO persons (id) VALUES (?)", (person_id,))
         for person_id in ("dummy_alice", "dummy_bob"):
             _load_history_fixtures(conn, vault_root, person_id)
 
@@ -480,9 +476,7 @@ def test_backfill_history_reports_covers_all_persons_with_history() -> None:
         assert set(result.keys()) == {"dummy_alice", "dummy_bob"}
         assert result["dummy_alice"] == 1
         assert result["dummy_bob"] == 1
-        assert not (
-            vault_root / "Records" / "dummy_carol" / "Reports" / "medical-history-summary.md"
-        ).exists()
+        assert not (vault_root / "dummy_carol" / "medical-history-summary.md").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -575,9 +569,7 @@ def test_accept_history_candidates_stores_accepted_facts(tmp_path: Path) -> None
         }
     ]
     assert not (vault_root / "Records" / "dummy_alice" / "History" / "_index.md").exists()
-    pending_report = (
-        vault_root / "Records" / "dummy_alice" / "Reports" / "pending-review.md"
-    ).read_text(encoding="utf-8")
+    pending_report = (vault_root / "dummy_alice" / "pending-review.md").read_text(encoding="utf-8")
     assert "pending_review_count: 0" in pending_report
 
 
@@ -619,9 +611,7 @@ def test_remove_history_review_without_facts_deletes_the_record(tmp_path: Path) 
         "SELECT event_type, source_path FROM audit_events ORDER BY rowid DESC LIMIT 1"
     ).fetchone()
     assert event == ("history_source_reviewed_no_facts", source)
-    pending_report = (
-        vault_root / "Records" / "dummy_alice" / "Reports" / "pending-review.md"
-    ).read_text(encoding="utf-8")
+    pending_report = (vault_root / "dummy_alice" / "pending-review.md").read_text(encoding="utf-8")
     assert "pending_review_count: 0" in pending_report
 
 
@@ -664,7 +654,7 @@ def test_accept_history_candidates_regenerates_report(tmp_path: Path) -> None:
         key,
     )
 
-    report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
+    report = vault_root / "dummy_alice" / "medical-history-summary.md"
     content = report.read_text(encoding="utf-8")
     assert "Asthma" in content
     assert "J45" in content
@@ -694,7 +684,7 @@ def test_accept_history_candidates_refreshes_fhir_conditions(tmp_path: Path) -> 
         key,
     )
 
-    export_path = vault_root / "Records" / "dummy_alice" / "Reports" / "fhir-export.json"
+    export_path = vault_root / "dummy_alice" / "fhir-export.json"
     bundle = json.loads(export_path.read_text(encoding="utf-8"))
     conditions = [
         entry["resource"]
@@ -753,9 +743,7 @@ def test_write_medical_history_summary_report_shows_accepted_facts() -> None:
         count = _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
         assert count == 1
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text()
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text()
         assert "CAD" in content
         assert "I25" in content
         assert "## Medical Areas" in content
@@ -786,9 +774,7 @@ def test_summary_reads_user_history_updates_from_the_db_not_legacy_notes() -> No
 
         assert _write_summary_from_note_fixtures(conn, vault_root, "dummy_alice") == 1
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text()
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text()
         assert "Synthetic user fact" in content
         assert "History of Synthetic" not in content
         assert "Legacy note fact" not in content
@@ -840,7 +826,7 @@ def test_write_medical_history_summary_report_groups_facts_by_medical_topic() ->
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
+        report = vault_root / "dummy_alice" / "medical-history-summary.md"
         content = report.read_text(encoding="utf-8")
         diabetes_heading = content.index("#### Type 2 diabetes (ICD-10 E11)")
         assert (
@@ -902,9 +888,9 @@ def test_write_medical_history_summary_report_renders_structured_digest() -> Non
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         digest_pos = content.index("## Digest")
         medical_areas_pos = content.index("## Medical Areas")
         assert digest_pos < medical_areas_pos
@@ -950,9 +936,9 @@ def test_write_medical_history_summary_report_digest_sorted_chronologically() ->
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         digest_pos = content.index("## Digest")
         medical_areas_pos = content.index("## Medical Areas")
         digest_section = content[digest_pos:medical_areas_pos]
@@ -1015,9 +1001,9 @@ def test_write_medical_history_summary_report_routes_psychiatric_injury_respirat
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
 
         assert "### Psychiatry" in content
         assert "#### Mental Health" in content
@@ -1081,9 +1067,9 @@ def test_write_medical_history_summary_report_digest_shows_allowlist_fallback() 
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert "## Digest" in content
         assert (
             "- No active chronic background conditions identified"
@@ -1124,9 +1110,9 @@ def test_write_medical_history_summary_report_deduplicates_same_grouped_fact_acr
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert content.count("GERD (ICD-10 K21.9)") == 1
         assert "Reported on: 2021-03-10" in content
 
@@ -1164,9 +1150,9 @@ def test_write_medical_history_summary_report_deduplicates_same_dated_fact_acros
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert content.count("Omeprazole 20 mg daily — active") == 1
         assert "Reported on: 2021-03-10" in content
 
@@ -1234,9 +1220,9 @@ def test_history_summary_deduplicates_same_day_mammogram_screening_aliases() -> 
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert "Mammogram (Bilateral Screening Tomosynthesis)" in content
         assert "Breast cancer screening by mammogram" not in content
         assert "Screening mammogram for breast cancer" not in content
@@ -1276,9 +1262,9 @@ def test_history_summary_keeps_distinct_same_day_screenings() -> None:
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert "Encounter for screening for malignant neoplasm of colon" in content
         assert "Encounter for screening for malignant neoplasm of prostate" in content
 
@@ -1326,9 +1312,9 @@ def test_history_summary_deduplicates_equivalent_follow_up_facts() -> None:
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert content.count("Colonoscopy ordered") == 1
         assert "Colonoscopy ordered (colon cancer screening)" in content
         assert "Reported on: 2021-03-10" in content
@@ -1377,9 +1363,9 @@ def test_write_medical_history_summary_report_groups_related_knee_and_colonoscop
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert "### Musculoskeletal" in content
         knee_heading = content.index("#### Right Knee")
         assert content.index("Reported on: 2020-11-15, 2020-11-22", knee_heading) > knee_heading
@@ -1425,9 +1411,9 @@ def test_write_medical_history_summary_report_moves_history_entries_to_context()
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         heading = content.index("#### Right Knee")
         events_pos = content.index("Events", heading)
         context_pos = content.index("Historical context", heading)
@@ -1482,9 +1468,9 @@ def test_write_medical_history_summary_report_hides_negative_boilerplate_facts()
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert "GERD" in content
         assert "No active problems documented" not in content
         assert "No medications documented" not in content
@@ -1570,9 +1556,9 @@ def test_write_medical_history_summary_report_routes_heartburn_and_preventive_it
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         gi_heading = content.index("#### Upper GI / Reflux")
         assert content.index("Heartburn", gi_heading) > gi_heading
         exam_history_heading = content.index("#### Exam History")
@@ -1663,9 +1649,9 @@ def test_write_medical_history_summary_report_suppresses_same_day_composite_fact
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert "Mixed hyperlipidemia" in content
         assert "Mixed hyperlipidemia [review]" not in content
         assert "Encounter for screening mammogram for malignant neoplasm of breast" in content
@@ -1719,9 +1705,9 @@ def test_repeated_short_fragment_does_not_wrongly_mark_long_fact_as_composite() 
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert "Overweight with body mass index (BMI) of 26 to 26.9 in adult" in content
         assert "#### 9 in adult" not in content
 
@@ -1741,9 +1727,7 @@ def test_write_medical_history_summary_report_needs_review_no_facts_table() -> N
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text()
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text()
         assert "GP Visit" in content
         assert "needs_review" in content
         # No grouped fact sections for a needs_review entry
@@ -1766,7 +1750,7 @@ def test_write_medical_history_summary_report_ignores_deleted_no_fact_notes() ->
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        report = vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
+        report = vault_root / "dummy_alice" / "medical-history-summary.md"
         assert not report.exists()
 
 
@@ -2061,9 +2045,7 @@ def test_write_medical_history_summary_report_shows_value_unit_confidence() -> N
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text()
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text()
         assert "## Vital Signs Snapshot" in content
         assert ("| Blood pressure systolic | 118 mm Hg | 2021-01-15 | 116 mm Hg | 2 |") in content
         assert "### Measurements" not in content
@@ -2120,9 +2102,7 @@ def test_write_medical_history_summary_report_ignores_implausible_bmi_in_earlier
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text()
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text()
         assert "| BMI | 26.72 kg/m2 | 2023-06-03 | 26.13 kg/m2 | 3 |" in content
         assert "26.13-61.55 kg/m2" not in content
 
@@ -2397,9 +2377,7 @@ def test_accept_history_candidates_excluded_low_confidence_round_trip(tmp_path: 
 
     (record,) = load_history_records(conn, "dummy_alice")
     assert record["excluded_low_confidence_count"] == 3
-    report = (
-        vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-    ).read_text(encoding="utf-8")
+    report = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(encoding="utf-8")
     assert "3 low-confidence finding(s) were not included" in report
 
     _accept(conn, vault_root, rows, key)
@@ -3311,8 +3289,8 @@ def test_reprocess_retained_history_source_xml_creates_record_and_audit(
                 processed_source_path,
             ),
         )
-        report_path = vault_root / "Records" / "dummy_alice" / "Reports" / "current-medications.md"
-        report_path.parent.mkdir(parents=True)
+        report_path = vault_root / "dummy_alice" / "current-medications.md"
+        report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text("stale medication report", encoding="utf-8")
         medication_refreshes: list[str] = []
         monkeypatch.setattr(
@@ -3351,9 +3329,9 @@ def test_reprocess_retained_history_source_xml_creates_record_and_audit(
         ).fetchone() == (0,)
         assert not report_path.exists()
         assert medication_refreshes == ["dummy_alice"]
-        pending_report = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "pending-review.md"
-        ).read_text(encoding="utf-8")
+        pending_report = (vault_root / "dummy_alice" / "pending-review.md").read_text(
+            encoding="utf-8"
+        )
         assert "pending_review_count: 1" in pending_report
         assert processed_source_path in pending_report
         assert "`fm-history-extract`" in pending_report
@@ -4048,7 +4026,7 @@ def test_reprocess_retained_history_archive_removes_stale_empty_medication_membe
         assert conn.execute(
             "SELECT COUNT(*) FROM medications WHERE source_path = ?", (stale_source_path,)
         ).fetchone() == (0,)
-        report_path = vault_root / "Records" / "dummy_alice" / "Reports" / "current-medications.md"
+        report_path = vault_root / "dummy_alice" / "current-medications.md"
         # With no remaining active medications the report is not written; if it
         # exists (e.g. a pre-existing copy), "No known medications" must not appear.
         assert not report_path.exists() or "No known medications" not in report_path.read_text(
@@ -4197,9 +4175,9 @@ def test_reprocess_retained_history_archive_reapplies_deterministic_history_acce
         assert record["event_date"] == "2021-02-20"
         assert record["verification_status"] == "accepted"
         assert record["accepted_count"] > 0
-        report_text = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        report_text = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert "Hypertension" in report_text
 
 
@@ -4439,9 +4417,7 @@ def test_reprocess_history_source_removes_immunizations_the_source_no_longer_has
         )
 
         assert conn.execute("SELECT COUNT(*) FROM immunizations").fetchone() == (0,)
-        assert not (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "immunizations.md"
-        ).exists()
+        assert not (vault_root / "dummy_alice" / "immunizations.md").exists()
 
 
 def test_ccda_immunization_mapping_strips_embedded_date_lists() -> None:
@@ -4667,9 +4643,9 @@ def test_write_medical_history_summary_report_hides_encounter_metadata() -> None
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert "Mixed hyperlipidemia" in content
         assert "Annual GYN Exam with Dr. Smith" not in content
         assert "Establish Care with Dr. Jones" not in content
@@ -4726,9 +4702,9 @@ def test_write_medical_history_summary_report_suppresses_subsumed_same_day_facts
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert "Preventative health care (GYN annual exam)" in content
         assert content.count("Preventative health care (") == 1
         assert "Colonoscopy routine screening — colon cancer surveillance" in content
@@ -4778,9 +4754,9 @@ def test_write_medical_history_summary_report_shows_review_reason_marker() -> No
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert "(needs source check: date inferred from context)" in content
         assert "[review]" not in content
         assert "Hypertension" in content
@@ -4853,9 +4829,9 @@ def test_write_medical_history_summary_report_flags_questionable_diagnosis_suppo
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert "## Diagnosis Support Review" in content
         assert (
             "#### High blood pressure "
@@ -4912,9 +4888,9 @@ def test_write_medical_history_summary_report_omits_supported_hypertension_revie
 
         _write_summary_from_note_fixtures(conn, vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert "Hypertension" in content
         assert "## Diagnosis Support Review" not in content
         assert "[support review:" not in content
@@ -4964,8 +4940,8 @@ def test_reprocess_source_script_reprocesses_all_healthsummary_archives(
     reprocess_source_module.main()
 
     for person_id in ("dummy_alice", "dummy_bob"):
-        trends_path = vault_root / "Records" / person_id / "Reports" / "lab-results.md"
-        advisory_path = vault_root / "Records" / person_id / "Reports" / "health-advisory.md"
+        trends_path = vault_root / person_id / "lab-results.md"
+        advisory_path = vault_root / person_id / "health-advisory.md"
         assert trends_path.exists()
         assert advisory_path.exists()
         assert "Glucose" in trends_path.read_text(encoding="utf-8")
@@ -5022,9 +4998,9 @@ def test_history_summary_suppresses_procedure_order_when_later_result_exists() -
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert "Polypectomy" in content
         assert "Colonoscopy ordered" not in content
         assert "Suprep Bowel Prep Kit" not in content
@@ -5057,9 +5033,9 @@ def test_history_summary_keeps_procedure_order_without_later_result() -> None:
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert "MRI spine ordered" in content
 
 
@@ -5091,9 +5067,9 @@ def test_history_summary_suppresses_empty_body_chronic_issue_sections() -> None:
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert "## Digest" in content
         assert "Hypertension" in content
         assert "#### Hypertension" not in content
@@ -5146,9 +5122,9 @@ def test_history_summary_keeps_chronic_section_with_meaningful_detail() -> None:
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert "#### Hypertension" in content
         assert "Stage 2" in content
 
@@ -5207,9 +5183,9 @@ def test_history_summary_rolls_up_repeated_chronic_mentions_in_multi_condition_i
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         heading = content.index("#### Lipids and Vascular Risk")
         body = content[heading:]
         assert (
@@ -5248,9 +5224,9 @@ def test_history_summary_rolls_up_repeated_urinary_incontinence_mentions() -> No
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         heading = content.index("#### Genitourinary")
         body = content[heading:]
         assert "Urinary incontinence. First noted: 2022-07-29. Last mentioned: 2022-08-12." in body
@@ -5337,9 +5313,9 @@ def test_history_summary_keeps_single_chronic_mention_individually_dated() -> No
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         heading = content.index("#### Lipids and Vascular Risk")
         body = content[heading:]
         assert "- 2019-04-01" in body
@@ -5385,9 +5361,9 @@ def test_history_summary_suppresses_context_redundant_with_same_issue_event() ->
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         heading = content.index("#### Upper GI / Reflux")
         body = content[heading:]
         assert "controlled with PPI" in body
@@ -5416,9 +5392,9 @@ def test_history_summary_keeps_context_when_sole_evidence_for_issue() -> None:
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         heading = content.index("#### Upper GI / Reflux")
         body = content[heading:]
         assert "Historical context" in body
@@ -5470,9 +5446,9 @@ def test_history_summary_suppresses_unchanged_medication_repeat() -> None:
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         heading = content.index("#### Medication Changes")
         events_start = content.index("Events", heading)
         next_heading = content.find("####", events_start)
@@ -5496,9 +5472,9 @@ def test_history_summary_keeps_medication_dose_change() -> None:
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         heading = content.index("#### Medication Changes")
         body = content[heading:]
         # A real dose change is a different identity string, so both dates render.
@@ -5518,9 +5494,9 @@ def test_history_summary_keeps_medication_status_change() -> None:
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         heading = content.index("#### Medication Changes")
         body = content[heading:]
         # A real status change (PRN -> discontinued) is not a no-op; both render.
@@ -5584,9 +5560,9 @@ def test_history_summary_collapses_same_day_condition_aliases_to_preferred_label
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert "Paroxysmal atrial fibrillation" in content
         assert "PAF" not in content
         assert "#### PAF" not in content
@@ -5642,9 +5618,9 @@ def test_history_summary_prefers_natural_language_condition_name_over_coded_labe
 
         _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
 
-        content = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert "Prostate cancer" in content
         assert "Malignant neoplasm of prostate" not in content
         # Two dated body events plus one Digest line (ADR-029).
@@ -5718,7 +5694,7 @@ def _write_household_person_note(
     }
     store_person(conn, person)
     write_person_page(vault_root, person)
-    (vault_root / "Records" / person_id / "Reports").mkdir(parents=True, exist_ok=True)
+    (vault_root / person_id).mkdir(parents=True, exist_ok=True)
 
 
 def _link_parent_and_child(conn: sqlite3.Connection, parent_id: str, child_id: str) -> None:
@@ -5757,8 +5733,8 @@ def test_accept_history_candidates_refreshes_subject_and_blood_relative_reports(
         key,
     )
 
-    own_advisory = vault_root / "Records" / "dummy_alice" / "Reports" / "health-advisory.md"
-    child_advisory = vault_root / "Records" / "dummy_bob" / "Reports" / "health-advisory.md"
+    own_advisory = vault_root / "dummy_alice" / "health-advisory.md"
+    child_advisory = vault_root / "dummy_bob" / "health-advisory.md"
     assert "last done 2021-01-15" in own_advisory.read_text(encoding="utf-8")
     child_text = child_advisory.read_text(encoding="utf-8")
     assert "## Family History Context" in child_text
@@ -5785,7 +5761,7 @@ def test_accept_history_candidates_leaves_non_blood_relatives_untouched(
 
     _accept(conn, vault_root, [{"description": "Type 2 diabetes", "category": "diagnosis"}], key)
 
-    spouse_reports = vault_root / "Records" / "dummy_carol" / "Reports"
+    spouse_reports = vault_root / "dummy_carol"
     assert not (spouse_reports / "health-advisory.md").exists()
 
 
@@ -5876,9 +5852,9 @@ def test_identical_history_events_on_three_or_more_dates_roll_up(tmp_path: Path)
     )
 
     _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
-    content = (
-        vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-    ).read_text(encoding="utf-8")
+    content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+        encoding="utf-8"
+    )
 
     assert content.count("Mass of urinary bladder") == 1
     assert (

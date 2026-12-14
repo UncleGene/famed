@@ -12,6 +12,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from famed.lab_sync import collapse_archive_restated_lab_rows
 from famed.record_tables import load_history_facts
+from famed.vault_layout import person_dir, person_page_path
 
 
 class FhirExportError(ValueError):
@@ -193,7 +194,7 @@ def _load_family_rows(conn: sqlite3.Connection, person_id: str) -> list[dict[str
         """,
         (person_id,),
     ).fetchall()
-    source_note_path = f"Persons/{person_id}.md"
+    source_note_path = person_page_path(Path(), person_id).as_posix()
     return [
         {
             "id": str(row[0]),
@@ -983,7 +984,7 @@ def write_fhir_export(
         vault_root=vault_root,
         generated_at=generated_at,
     )
-    reports_dir = vault_root / "Records" / person_id / "Reports"
+    reports_dir = person_dir(vault_root, person_id)
     reports_dir.mkdir(parents=True, exist_ok=True)
     export_path = reports_dir / FHIR_EXPORT_FILENAME
     export_path.write_text(

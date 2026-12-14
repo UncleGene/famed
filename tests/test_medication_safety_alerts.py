@@ -10,7 +10,6 @@ import yaml
 
 from famed.findings_ledger import record_finding
 from famed.generate_medication_safety_alerts import main as generate_alerts_main
-from famed.lab_sync import write_category_index_note
 from famed.medication_safety_alerts import write_medication_safety_alerts
 from famed.person_sync import store_person, validate_note_front_matter, write_person_page
 from famed.setup import SCHEMA_SQL
@@ -109,7 +108,7 @@ def _write_report(
 
 def _scaffold_reports(vault_root: Path) -> Path:
     _write_person_note(vault_root)
-    reports_dir = vault_root / "Records" / "dummy_alice" / "Reports"
+    reports_dir = vault_root / "dummy_alice"
     _write_report(
         reports_dir,
         "current-medications.md",
@@ -152,9 +151,6 @@ def _scaffold_reports(vault_root: Path) -> Path:
         "Medical History Summary",
         "## Diagnoses / Findings\n\n- 2023-01-10: Hypertension. Status: needs_review\n",
     )
-    write_category_index_note(
-        reports_dir, "dummy_alice", "Reports", display_name="Dummy Alice Example"
-    )
     return reports_dir
 
 
@@ -175,7 +171,7 @@ def test_write_medication_safety_alerts_surfaces_conflicts_findings_and_boundari
         evidence_tier="E1",
         confidence=0.85,
         evidence_check="verified",
-        source_paths=["Records/dummy_alice/Reports/pgx-wallet-card.md"],
+        source_paths=["dummy_alice/pgx-wallet-card.md"],
     )
     record_finding(
         ledger,
@@ -185,7 +181,7 @@ def test_write_medication_safety_alerts_surfaces_conflicts_findings_and_boundari
         statement="Carrier finding should not appear.",
         evidence_tier="E3",
         confidence=0.6,
-        source_paths=["Records/dummy_alice/Reports/carrier-screening.md"],
+        source_paths=["dummy_alice/carrier-screening.md"],
     )
 
     report_path, finding_count = write_medication_safety_alerts(
@@ -220,7 +216,7 @@ def test_write_medication_safety_alerts_surfaces_conflicts_findings_and_boundari
     assert front_matter["report_type"] == "medication_safety_alerts"
     assert front_matter["active_findings_count"] == 1
     assert front_matter["unreviewed_reports"] == ["medical_history_summary"]
-    assert "Records/dummy_alice/Reports/current-medications.md" in front_matter["source_reports"]
+    assert "dummy_alice/current-medications.md" in front_matter["source_reports"]
 
 
 def test_write_medication_safety_alerts_surfaces_missing_and_stale_reports(
@@ -228,7 +224,7 @@ def test_write_medication_safety_alerts_surfaces_missing_and_stale_reports(
 ) -> None:
     vault_root = tmp_path / "vault"
     _write_person_note(vault_root)
-    reports_dir = vault_root / "Records" / "dummy_alice" / "Reports"
+    reports_dir = vault_root / "dummy_alice"
     _write_report(
         reports_dir,
         "current-medications.md",
@@ -236,9 +232,6 @@ def test_write_medication_safety_alerts_surfaces_missing_and_stale_reports(
         "Current Medications",
         "## Prescriptions\n\n_None recorded._\n",
         extra_front_matter={"processing_state": "stale"},
-    )
-    write_category_index_note(
-        reports_dir, "dummy_alice", "Reports", display_name="Dummy Alice Example"
     )
 
     report_path, finding_count = write_medication_safety_alerts(
@@ -261,7 +254,7 @@ def test_write_medication_safety_alerts_surfaces_missing_and_stale_reports(
     assert front_matter["stale_reports"] == ["current_medications"]
 
 
-def test_write_medication_safety_alerts_registers_reports_index(tmp_path: Path) -> None:
+def test_write_medication_safety_alerts_is_linked_from_person_page(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
     reports_dir = _scaffold_reports(vault_root)
 
@@ -272,7 +265,7 @@ def test_write_medication_safety_alerts_registers_reports_index(tmp_path: Path) 
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
-    index_content = (reports_dir / "_index.md").read_text(encoding="utf-8")
+    index_content = (reports_dir / "dummy_alice.md").read_text(encoding="utf-8")
     assert "[[medication-safety-alerts|Medication safety alerts]]" in index_content
 
 
@@ -383,7 +376,7 @@ def test_write_medication_safety_alerts_skips_normal_metabolizer_finding_alert(
         evidence_tier="E1",
         confidence=0.85,
         evidence_check="verified",
-        source_paths=["Records/dummy_alice/Reports/pgx-coverage.md"],
+        source_paths=["dummy_alice/pgx-coverage.md"],
     )
 
     report_path, _ = write_medication_safety_alerts(
@@ -419,7 +412,7 @@ def test_write_medication_safety_alerts_skips_normal_function_finding_alert(
         evidence_tier="E1",
         confidence=0.85,
         evidence_check="verified",
-        source_paths=["Records/dummy_alice/Reports/pgx-coverage.md"],
+        source_paths=["dummy_alice/pgx-coverage.md"],
     )
 
     report_path, _ = write_medication_safety_alerts(
@@ -444,7 +437,7 @@ def test_write_medication_safety_alerts_skips_normal_function_finding_alert(
 def _scaffold_with_medications(vault_root: Path, medication_names: list[str]) -> Path:
     """Scaffold a vault with a current-medications report listing the given drugs."""
     _write_person_note(vault_root)
-    reports_dir = vault_root / "Records" / "dummy_alice" / "Reports"
+    reports_dir = vault_root / "dummy_alice"
     med_rows = "\n".join(f"| {name} | 50 mg |" for name in medication_names)
     _write_report(
         reports_dir,
@@ -461,9 +454,6 @@ def _scaffold_with_medications(vault_root: Path, medication_names: list[str]) ->
         ("medical-history-summary.md", "medical_history_summary"),
     ]:
         _write_report(reports_dir, fn, rt, "Report", "_No data._\n")
-    write_category_index_note(
-        reports_dir, "dummy_alice", "Reports", display_name="Dummy Alice Example"
-    )
     return reports_dir
 
 

@@ -19,6 +19,7 @@ import yaml
 from famed.person_sync import (
     normalize_person_id,
     person_display_name,
+    refresh_person_page,
 )
 from famed.record_tables import load_history_facts
 from famed.reference_cache import load_loinc_analyte_keys, load_loinc_classes, lookup_loinc_code
@@ -43,6 +44,7 @@ from famed.storage_contract import (
     validate_processing_state,
 )
 from famed.user_facts import load_lab_source_remarks
+from famed.vault_layout import person_dir
 
 
 class LabSyncError(ValueError):
@@ -3003,7 +3005,7 @@ def render_lab_results_report(
         f"# Lab Results — {name}\n",
         f"[[{person_id}|← {name}]]\n",
         f"_Newest draw: {newest_draw}. Its results lead each section; older results are grey._"
-        f" See [[Records/{person_id}/Reports/flagged-for-discussion|flagged for discussion]]"
+        f" See [[{person_id}/flagged-for-discussion|flagged for discussion]]"
         " for what to raise with a clinician.\n",
     ]
     if source_remarks:
@@ -3106,7 +3108,7 @@ def write_lab_results_report(
         _remove_inapplicable_report(conn, vault_root, person_id, "lab-results.md")
         return None, 0
     display_name = person_display_name(conn, person_id)
-    reports_dir = vault_root / "Records" / person_id / "Reports"
+    reports_dir = person_dir(vault_root, person_id)
     reports_dir.mkdir(parents=True, exist_ok=True)
     report_path = reports_dir / "lab-results.md"
     report_path.write_text(
@@ -3119,9 +3121,7 @@ def write_lab_results_report(
         ),
         encoding="utf-8",
     )
-    write_category_index_note(
-        reports_dir, person_id, "Reports", note_label="report", display_name=display_name
-    )
+    refresh_person_page(conn, vault_root, person_id)
     return report_path, len(trend_rows)
 
 
@@ -3343,7 +3343,7 @@ def render_flagged_for_discussion_report(
         f"# Flagged for Discussion — {name}\n",
         f"[[{person_id}|← {name}]]\n",
         "_Out-of-range and trending results from recent lab data."
-        f" See [[Records/{person_id}/Reports/lab-results|lab results]] for all tests._\n",
+        f" See [[{person_id}/lab-results|lab results]] for all tests._\n",
         "## Out of Range\n",
     ]
     if newly_out_of_range:
@@ -3386,17 +3386,9 @@ def render_flagged_for_discussion_report(
 def _remove_inapplicable_report(
     conn: sqlite3.Connection, vault_root: Path, person_id: str, filename: str
 ) -> None:
-    """Drop a report whose inputs are absent (ADR-031 section 4) and refresh the index."""
-    reports_dir = vault_root / "Records" / person_id / "Reports"
-    (reports_dir / filename).unlink(missing_ok=True)
-    if reports_dir.is_dir():
-        write_category_index_note(
-            reports_dir,
-            person_id,
-            "Reports",
-            note_label="report",
-            display_name=person_display_name(conn, person_id),
-        )
+    """Drop a report whose inputs are absent (ADR-031 section 4) and refresh the person page."""
+    (person_dir(vault_root, person_id) / filename).unlink(missing_ok=True)
+    refresh_person_page(conn, vault_root, person_id)
 
 
 def write_flagged_for_discussion_report(
@@ -3413,7 +3405,7 @@ def write_flagged_for_discussion_report(
         return None, 0
     display_name = person_display_name(conn, person_id)
 
-    person_reports_dir = vault_root / "Records" / person_id / "Reports"
+    person_reports_dir = person_dir(vault_root, person_id)
     person_reports_dir.mkdir(parents=True, exist_ok=True)
     report_path = person_reports_dir / "flagged-for-discussion.md"
     report_path.write_text(
@@ -3425,9 +3417,7 @@ def write_flagged_for_discussion_report(
         ),
         encoding="utf-8",
     )
-    write_category_index_note(
-        person_reports_dir, person_id, "Reports", note_label="report", display_name=display_name
-    )
+    refresh_person_page(conn, vault_root, person_id)
     return report_path, len(trend_rows)
 
 
@@ -3438,14 +3428,11 @@ def write_lab_conflicts_report(
 ) -> tuple[Path, int]:
     conflict_rows = build_lab_conflicts_from_db(conn, person_id)
 
-    person_reports_dir = vault_root / "Records" / person_id / "Reports"
+    person_reports_dir = person_dir(vault_root, person_id)
     person_reports_dir.mkdir(parents=True, exist_ok=True)
     report_path = person_reports_dir / "lab-conflicts.md"
     report_path.write_text(render_lab_conflicts_report(person_id, conflict_rows), encoding="utf-8")
-    display_name = person_display_name(conn, person_id)
-    write_category_index_note(
-        person_reports_dir, person_id, "Reports", note_label="report", display_name=display_name
-    )
+    refresh_person_page(conn, vault_root, person_id)
     return report_path, len(conflict_rows)
 
 
@@ -3720,116 +3707,6 @@ def purge_non_result_lab_rows_in_db(conn: sqlite3.Connection) -> int:
     for row_id in ids:
         conn.execute("DELETE FROM lab_results WHERE id = ?", (row_id,))
     return len(ids)
-
-
-# Reports index grouped by audience (ADR-031): (group, [(stem, title,
-# reason it may be absent)]). Absent reports are named with the reason instead of
-# silently missing, so a caregiver can tell "not applicable" from "lost".
-_REPORTS_INDEX_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
-    (
-        "Needs attention",
-        (
-            ("pending-review", "Pending review", "not generated yet"),
-            ("flagged-for-discussion", "Flagged for discussion", "no lab results"),
-            ("medication-safety-alerts", "Medication safety alerts", "no medication data"),
-            ("health-advisory", "Health advisory", "not generated yet"),
-        ),
-    ),
-    (
-        "Records",
-        (
-            ("medical-history-summary", "Medical history summary", "no history recorded"),
-            ("current-medications", "Current medications", "no current medications"),
-            ("lab-results", "Lab results", "no lab results"),
-            ("immunizations", "Immunizations", "no immunizations recorded"),
-        ),
-    ),
-    ("Genetics", (("genetics", "Genetics", "no DNA imported"),)),
-    (
-        "Data review",
-        (
-            ("lab-conflicts", "Lab conflicts", "not generated yet"),
-            ("medication-conflicts", "Medication conflicts", "not generated yet"),
-        ),
-    ),
-)
-
-
-def _render_grouped_reports_index(reports_dir: Path) -> str:
-    present = {path.stem for path in reports_dir.glob("*.md") if not path.name.startswith("_")}
-    packets = reports_dir / "doctor-visit-packets" / "_index.md"
-    sections: list[str] = [
-        "## For the doctor\n\n"
-        + (
-            "- [[doctor-visit-packets/_index|Doctor visit packets]]"
-            if packets.exists()
-            else "- _Run `fm-prepare-doctor-visit` to create a printable visit packet._"
-        )
-    ]
-    listed: set[str] = set()
-    for group, entries in _REPORTS_INDEX_GROUPS:
-        lines = []
-        for stem, title, reason in entries:
-            listed.add(stem)
-            if stem in present:
-                lines.append(f"- [[{stem}|{title}]]")
-            else:
-                lines.append(f"- {title} — _not applicable: {reason}_")
-        sections.append(f"## {group}\n\n" + "\n".join(lines))
-    others = sorted(present - listed)
-    if others:
-        sections.append("## Other reports\n\n" + "\n".join(f"- [[{stem}]]" for stem in others))
-    return "\n\n".join(sections) + "\n"
-
-
-def write_category_index_note(
-    category_dir: Path,
-    person_id: str,
-    category: str,
-    *,
-    note_label: str | None = None,
-    display_name: str | None = None,
-) -> Path:
-    """Create or fully regenerate the ``_index.md`` hub for a person's category directory.
-
-    Lists every non-template note as a wiki link.  The index is regenerated from
-    scratch on every call so it stays current without requiring delta tracking.
-
-    The generated note back-links to the person profile via a human-readable display name
-    when provided, otherwise falls back to person_id.
-    """
-    note_paths = sorted(path for path in category_dir.glob("*.md") if not path.name.startswith("_"))
-    child_index_paths = sorted(
-        path / "_index.md"
-        for path in category_dir.iterdir()
-        if path.is_dir() and (path / "_index.md").exists()
-    )
-
-    link_lines = [f"- [[{path.stem}]]" for path in note_paths]
-    for path in child_index_paths:
-        link_lines.append(f"- [[{path.parent.name}/_index|{path.parent.name}]]")
-
-    label = note_label or category.lower()
-    links_block = "\n".join(link_lines) if link_lines else f"_No {label} notes yet._"
-
-    name = display_name or person_id
-    person_backlink = f"← {name}" if person_id == "_person_id" else f"[[{person_id}|← {name}]]"
-    record_type = f"{category.lower()}_index"
-    body = (
-        _render_grouped_reports_index(category_dir)
-        if category == "Reports"
-        else f"## {category} Notes\n\n{links_block}\n"
-    )
-    content = (
-        f"---\nperson_id: {person_id}\nrecord_type: {record_type}\n---\n\n"
-        f"# {category} — {name}\n\n"
-        f"{person_backlink}\n\n"
-        f"{body}"
-    )
-
-    index_path = category_dir / "_index.md"
-    index_path.write_text(content, encoding="utf-8")
-    return index_path
 
 
 def log_ingestion_event(

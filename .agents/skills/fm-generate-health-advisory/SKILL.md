@@ -91,7 +91,7 @@ metadata:
 
    Report any rejections printed by this step — a rejection means the
    statement, citation, or tier needs revising, not that the step failed.
-5. Inspect `Records/<person_id>/Reports/health-advisory.md`.
+5. Inspect `<person_id>/health-advisory.md`.
 6. Report:
    - Report path
    - Genetic risk flag count

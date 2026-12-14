@@ -375,7 +375,7 @@ def test_ensure_person_inbox_scaffold_creates_person_root_only(tmp_path: Path) -
     assert not (inbox_root / "dummy_alice" / "labs").exists()
 
 
-def test_import_person_main_creates_reports_index(
+def test_import_person_main_writes_the_person_page_in_the_person_folder(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -405,9 +405,9 @@ def test_import_person_main_creates_reports_index(
 
     assert import_person.main() == 0
 
-    reports_index = vault_root / "Records" / "dummy_alice" / "Reports" / "_index.md"
-    assert reports_index.exists()
-    assert "record_type: reports_index" in reports_index.read_text(encoding="utf-8")
+    page = vault_root / "dummy_alice" / "dummy_alice.md"
+    assert "record_type: person" in page.read_text(encoding="utf-8")
+    assert sorted(p.name for p in vault_root.rglob("*.md")) == ["dummy_alice.md"]
 
 
 def test_import_person_main_closes_reciprocal_relationships_idempotently(
@@ -455,7 +455,7 @@ def test_import_person_main_closes_reciprocal_relationships_idempotently(
     monkeypatch.setattr(sys, "argv", ["import_person"])
     assert import_person.main() == 0
 
-    dummy_bob_note = vault_root / "Persons" / "dummy_bob.md"
+    dummy_bob_note = vault_root / "dummy_bob" / "dummy_bob.md"
     dummy_bob_content = dummy_bob_note.read_text(encoding="utf-8")
     with sqlite3.connect(db_path) as conn:
         rows = conn.execute(
@@ -518,7 +518,7 @@ def test_add_family_member_adds_reciprocal_to_a_person_in_famed_db(
     assert persons["dummy_alice"]["relationships"] == [
         {"relationship_type": "parent", "target_person_id": "dummy_bob"}
     ]
-    dummy_bob_content = (vault_root / "Persons" / "dummy_bob.md").read_text(encoding="utf-8")
+    dummy_bob_content = (vault_root / "dummy_bob" / "dummy_bob.md").read_text(encoding="utf-8")
     assert "legal_name: Dummy B. Bob" in dummy_bob_content
     assert "target_person_id: dummy_alice" in dummy_bob_content
 
@@ -575,22 +575,27 @@ def test_store_person_round_trips_identity_and_relationships() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_render_person_note_includes_records_hub_links() -> None:
-    """render_person_note must include a ## Records section with hub wiki links."""
-    content = render_person_note(_make_person())
+def test_render_person_note_links_reports_in_the_person_folder(tmp_path: Path) -> None:
+    folder = tmp_path / "dummy_alice"
+    folder.mkdir()
+    (folder / "lab-results.md").write_text("# Labs\n", encoding="utf-8")
+    (folder / "family-tree.md").write_text("# Tree\n", encoding="utf-8")
+    (folder / "fhir-export.json").write_text("{}", encoding="utf-8")
 
-    assert "## Records" in content
-    for subdir in ("History", "Genes", "Insights", "Reports"):
-        assert f"[[Records/dummy_alice/{subdir}/_index|{subdir}]]" in content
+    content = render_person_note(tmp_path, _make_person())
+
+    assert "[[lab-results|Lab results]]" in content
+    assert "## Other reports\n\n- [[family-tree]]" in content
+    assert "## Exports\n\n- `fhir-export.json`" in content
+    assert "- Genetics — _not applicable: no DNA imported_" in content
+    assert "Records/" not in content
 
 
-def test_render_person_note_puts_front_matter_before_records() -> None:
-    """Front matter block must come before the ## Records section."""
-    content = render_person_note(_make_person())
+def test_render_person_note_puts_front_matter_before_report_links(tmp_path: Path) -> None:
+    content = render_person_note(tmp_path, _make_person())
 
     fm_end = content.index("---\n\n")
-    records_start = content.index("## Records")
-    assert fm_end < records_start
+    assert fm_end < content.index("## For the doctor")
 
 
 def test_write_person_page_regenerates_the_whole_page(tmp_path: Path) -> None:
@@ -601,9 +606,9 @@ def test_write_person_page_regenerates_the_whole_page(tmp_path: Path) -> None:
     write_person_page(tmp_path, {**_make_person(), "display_name": "Dummy Alice Updated"})
 
     content = page.read_text(encoding="utf-8")
-    assert page == tmp_path / "Persons" / "dummy_alice.md"
+    assert page == tmp_path / "dummy_alice" / "dummy_alice.md"
     assert "# Dummy Alice Updated" in content
-    assert "[[Records/dummy_alice/History/_index|History]]" in content
+    assert "## For the doctor" in content
     assert "Generated from famed.db" in content
     assert "Hand-written line." not in content
     assert "## Notes" not in content
@@ -961,161 +966,84 @@ def test_validate_note_front_matter_accepts_category_placeholder(tmp_path: Path)
     assert violations == []
 
 
-def test_validate_note_front_matter_keeps_legacy_person_profiles_readable(
+def test_validate_note_front_matter_requires_record_type_on_person_pages(
     tmp_path: Path,
 ) -> None:
-    """Person profiles without record_type remain valid until re-rendered."""
-    persons_dir = tmp_path / "Persons"
-    persons_dir.mkdir()
-    note_path = persons_dir / "dummy_alice.md"
+    note_path = tmp_path / "dummy_alice.md"
     note_path.write_text(
-        "---\n"
-        "person_id: dummy_alice\n"
-        "display_name: Dummy Alice\n"
-        "birth_year: 1990\n"
-        "sex: female\n"
-        "relationships: []\n"
-        "---\n\n"
-        "# Dummy Alice\n",
+        "---\nperson_id: dummy_alice\ndisplay_name: Dummy Alice\n---\n\n# Dummy Alice\n",
         encoding="utf-8",
     )
 
-    violations = validate_note_front_matter(note_path)
-
-    assert violations == []
+    assert validate_note_front_matter(note_path) == ["missing required field: record_type"]
 
 
-def test_validate_vault_notes_scans_generated_notes_and_skips_templates(
+def test_validate_vault_notes_accepts_linked_reports_and_skips_root_and_legacy_files(
     tmp_path: Path,
 ) -> None:
-    """Vault-wide validation should cover generated notes without requiring future schemas."""
     vault_root = tmp_path / "famed-vault"
-    persons_dir = vault_root / "Persons"
-    history_dir = vault_root / "Records" / "dummy_alice" / "History"
-    reports_dir = vault_root / "Records" / "dummy_alice" / "Reports"
-    template_dir = vault_root / "Records" / "_person_id" / "History"
-
-    persons_dir.mkdir(parents=True)
-    history_dir.mkdir(parents=True)
-    reports_dir.mkdir(parents=True)
-    template_dir.mkdir(parents=True)
-
-    (persons_dir / "_index.md").write_text("# Persons\n", encoding="utf-8")
-    (persons_dir / "dummy_alice.md").write_text(
-        render_person_note(_make_person()), encoding="utf-8"
-    )
-    (history_dir / "2023-04-20-visit.md").write_text(
-        "---\n"
-        "person_id: dummy_alice\n"
-        "record_type: history\n"
-        "event_date: 2023-04-20\n"
-        "source_path: data/processed/dummy_alice/History/2023-04-20-visit.pdf\n"
-        "---\n\n"
-        "# Visit\n",
+    folder = vault_root / "dummy_alice"
+    (folder / "doctor-visit-packets").mkdir(parents=True)
+    (folder / "lab-results.md").write_text(
+        "---\nperson_id: dummy_alice\nrecord_type: report\nreport_type: x\n"
+        "generated_at: '2099-01-02'\n---\n\n# Labs\n",
         encoding="utf-8",
     )
-    (history_dir / "_index.md").write_text(
-        "---\nperson_id: dummy_alice\nrecord_type: history_index\n---\n\n"
-        "# History\n\n"
-        "[[dummy_alice|Person]]\n\n"
-        "- [[2023-04-20-visit]]\n",
+    (folder / "doctor-visit-packets" / "20990102-030405-doctor-visit-packet.md").write_text(
+        "---\nperson_id: dummy_alice\nrecord_type: report\nreport_type: x\n"
+        "generated_at: '2099-01-02'\n---\n\n# Packet\n",
         encoding="utf-8",
     )
-    (reports_dir / "_index.md").write_text(
-        "---\nperson_id: dummy_alice\nrecord_type: reports_index\n---\n\n# Reports\n",
-        encoding="utf-8",
-    )
-    (template_dir / "_template.md").write_text("# Template\n", encoding="utf-8")
+    write_person_page(vault_root, _make_person())
+    (vault_root / "_index.md").write_text("# Family Members\n", encoding="utf-8")
+    legacy = vault_root / "Records" / "_person_id" / "History"
+    legacy.mkdir(parents=True)
+    (legacy / "_template.md").write_text("# Template\n", encoding="utf-8")
 
-    issues = validate_vault_notes(vault_root)
-
-    assert issues == []
+    assert validate_vault_notes(vault_root) == []
 
 
 def test_validate_vault_notes_reports_note_paths(tmp_path: Path) -> None:
     """Vault-wide validation should return path context for every violation."""
     vault_root = tmp_path / "famed-vault"
-    labs_dir = vault_root / "Records" / "dummy_alice" / "Labs"
-    labs_dir.mkdir(parents=True)
-    (labs_dir / "bad.md").write_text(
+    write_person_page(vault_root, _make_person())
+    (vault_root / "dummy_alice" / "bad.md").write_text(
         "---\nperson_id: dummy_alice\npayload: '{}'\n---\n\n# Bad\n",
         encoding="utf-8",
     )
 
     issues = validate_vault_notes(vault_root)
 
-    assert len(issues) == 3
-    assert {issue.path for issue in issues} == {
-        Path("Records/dummy_alice/Labs/bad.md"),
-        Path("Records/dummy_alice/Labs/_index.md"),
-    }
+    assert {issue.path for issue in issues} == {Path("dummy_alice/bad.md")}
     assert any("record_type" in issue.message for issue in issues)
     assert any("embedded JSON blob" in issue.message for issue in issues)
-    assert any("category index" in issue.message for issue in issues)
+    assert any("person page does not link to [[bad]]" in issue.message for issue in issues)
 
 
-def test_validate_vault_notes_reports_unlinked_record_note(tmp_path: Path) -> None:
-    """Record notes must be linked from their category index."""
+def test_validate_vault_notes_reports_unlinked_packet_by_its_folder_path(tmp_path: Path) -> None:
     vault_root = tmp_path / "famed-vault"
-    persons_dir = vault_root / "Persons"
-    labs_dir = vault_root / "Records" / "dummy_alice" / "Labs"
-    persons_dir.mkdir(parents=True)
-    labs_dir.mkdir(parents=True)
-
-    (persons_dir / "dummy_alice.md").write_text(
-        render_person_note(_make_person()), encoding="utf-8"
-    )
-    (labs_dir / "2023-04-20-panel.md").write_text(
-        "---\nperson_id: dummy_alice\nrecord_type: lab_panel\n---\n\n# Lab Panel\n",
-        encoding="utf-8",
-    )
-    (labs_dir / "_index.md").write_text(
-        "---\nperson_id: dummy_alice\nrecord_type: labs_index\n---\n\n# Labs\n",
+    write_person_page(vault_root, _make_person())
+    packets = vault_root / "dummy_alice" / "doctor-visit-packets"
+    packets.mkdir()
+    (packets / "20990102-030405-doctor-visit-packet.md").write_text(
+        "---\nperson_id: dummy_alice\nrecord_type: report\nreport_type: x\n"
+        "generated_at: '2099-01-02'\n---\n\n# Packet\n",
         encoding="utf-8",
     )
 
     issues = validate_vault_notes(vault_root)
 
-    assert any(
-        issue.path == Path("Records/dummy_alice/Labs/2023-04-20-panel.md")
-        and "does not link" in issue.message
-        for issue in issues
-    )
+    assert [issue.message for issue in issues] == [
+        "person page does not link to [[doctor-visit-packets/20990102-030405-doctor-visit-packet]]"
+    ]
 
 
-def test_validate_vault_notes_reports_category_index_missing_from_person_hub(
-    tmp_path: Path,
-) -> None:
-    """Category indexes must be reachable from the person profile."""
+def test_validate_vault_notes_ignores_folders_without_a_person_page(tmp_path: Path) -> None:
     vault_root = tmp_path / "famed-vault"
-    persons_dir = vault_root / "Persons"
-    labs_dir = vault_root / "Records" / "dummy_alice" / "Labs"
-    persons_dir.mkdir(parents=True)
-    labs_dir.mkdir(parents=True)
+    (vault_root / "Notes").mkdir(parents=True)
+    (vault_root / "Notes" / "ideas.md").write_text("# My own note\n", encoding="utf-8")
 
-    (persons_dir / "dummy_alice.md").write_text(
-        "---\n"
-        "person_id: dummy_alice\n"
-        "record_type: person\n"
-        "display_name: Dummy Alice\n"
-        "birth_year: 1990\n"
-        "sex: female\n"
-        "---\n\n"
-        "# Dummy Alice\n",
-        encoding="utf-8",
-    )
-    (labs_dir / "_index.md").write_text(
-        "---\nperson_id: dummy_alice\nrecord_type: labs_index\n---\n\n# Labs\n",
-        encoding="utf-8",
-    )
-
-    issues = validate_vault_notes(vault_root)
-
-    assert any(
-        issue.path == Path("Records/dummy_alice/Labs/_index.md")
-        and "person hub does not link" in issue.message
-        for issue in issues
-    )
+    assert validate_vault_notes(vault_root) == []
 
 
 def _rel(rel_type: str, target: str) -> dict[str, str]:

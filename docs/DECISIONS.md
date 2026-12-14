@@ -286,14 +286,22 @@ Status: accepted | Related REQs: REQ-006, REQ-007, REQ-016, REQ-021
 
 ```text
 famed-vault/
-  Persons/<person_id>.md
-  Records/<person_id>/
-    History/  Genes/  Insights/  Reports/
+  _index.md                      household index (people, relationships)
+  <person_id>/
+    <person_id>.md               person page: identity and links to every file
+    <report>.md  fhir-export.json
+    <stem>-<category>-placeholder.md
+    doctor-visit-packets/
 ```
 
-- Person data stays under `Records/<person_id>/` and `Persons/<person_id>.md`.
-  There is no shared household folder.
-- Every note is reachable from a hub or index.
+- Each person's files live in one top-level `<person_id>/` folder. There is no
+  shared household folder and no per-category subfolder or index.
+- The person page is the only per-person index: every file in the person folder
+  is linked from it. Absent reports are named with the reason they do not
+  apply (ADR-031).
+- Setup moves a vault in the earlier `Persons/` + `Records/<person_id>/` layout
+  once, after copying it to `data/backups/vault-layout-<stamp>/`; any file it
+  cannot place stops the move with nothing changed.
 - A cross-person read is allowed only through a declared feature that names its
   relationship scope and its refresh dependency on the relatives it reads
   (family-history context, ADR-028).
@@ -738,7 +746,7 @@ Status: accepted | Related REQs: REQ-010, REQ-016
 Status: accepted | Related REQs: REQ-008, REQ-016, REQ-025
 
 ### Decision
-`Records/<person_id>/Reports/flagged-for-discussion.md` has these sections:
+`<person_id>/flagged-for-discussion.md` has these sections:
 
 - **Out of Range:** latest reading outside the reference bounds that are present
   (single-sided ranges are classified by their one bound). Excluded when the
@@ -804,7 +812,7 @@ Status: accepted | Related REQs: REQ-011, REQ-012, REQ-013, REQ-014, REQ-016, RE
    when a carrier is found, and genetic-flag disposition. Imputation readiness
    and PRS validation are on-demand skill output.
 4. **Inputs-only generation.** A report exists only when its inputs exist; the
-   Reports index groups reports by audience and names absent ones with the
+   person page groups reports by audience and names absent ones with the
    reason. Review surfaces that establish absence (pending review, conflict
    reports) always exist.
 5. **One shared ranking.** The advisory, flagged report, and packet order lab
@@ -1155,7 +1163,7 @@ invisible. Persist-and-flag keeps both values visible with their sources.
 Status: accepted | Related REQs: REQ-005, REQ-006, REQ-010, REQ-016, REQ-018
 
 ### Decision
-1. Each person gets `Records/<person_id>/Reports/pending-review.md`
+1. Each person gets `<person_id>/pending-review.md`
    (`famed.pending-review-item.v1`), linked from Reports navigation, with the
    current count and actionable summaries.
 2. `fm-review-pending` is the single user workflow. It refreshes every person's
@@ -1274,10 +1282,10 @@ to change a fact, not storage.
   Retirement stops before deleting notes if a
   medication note contains hand-written remarks or a review placeholder
   conflicts with an existing History note. Setup backs up the original
-  folders and History notes under `data/backups/` and moves legacy
-  medication review placeholders into `History/` before removing the notes.
-  `History/` keeps only its index and review placeholders; new medication
-  review placeholders are written there.
+  folders and History notes under `data/backups/` and keeps legacy
+  medication review placeholders before removing the notes; the layout move
+  (ADR-010) then puts every review placeholder in the person folder, where new
+  ones are written.
 - Vitals live only in `famed.db`, keyed by `source_path` and row position;
   a re-import replaces its source's rows. Setup re-keys an older
   note-mirrored table and stops, changing nothing, if two rows would share

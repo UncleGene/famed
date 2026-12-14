@@ -13,9 +13,7 @@ from famed.synthesis_contract import (
 )
 
 
-def _vault_with_citation(
-    tmp_path: Path, relative: str = "Records/dummy_alice/Reports/health-advisory.md"
-) -> Path:
+def _vault_with_citation(tmp_path: Path, relative: str = "dummy_alice/health-advisory.md") -> Path:
     path = tmp_path / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("# Health Advisory\n", encoding="utf-8")
@@ -28,7 +26,7 @@ def _insight(**overrides: object) -> SynthesizedInsight:
             "Her recent LDL elevation combines with a heterozygous genetic risk flag "
             "to suggest discussing lipid-focused follow-up at the next visit."
         ),
-        "linked_evidence": ("Records/dummy_alice/Reports/health-advisory.md",),
+        "linked_evidence": ("dummy_alice/health-advisory.md",),
         "domains_linked": ("Heart & Circulation", "Systemic Interactions"),
         "evidence_tier": "E2",
         "confidence": 0.6,
@@ -82,7 +80,7 @@ def test_rejects_empty_linked_evidence(tmp_path: Path) -> None:
 
 
 def test_rejects_unresolved_citation(tmp_path: Path) -> None:
-    insight = _insight(linked_evidence=("Records/dummy_alice/Reports/does-not-exist.md",))
+    insight = _insight(linked_evidence=("dummy_alice/does-not-exist.md",))
     reasons = validate_insight(insight, vault_root=tmp_path, weakest_cited_tier="E2")
     assert any("unresolved citation" in reason for reason in reasons)
 

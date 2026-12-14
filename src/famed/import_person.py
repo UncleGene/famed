@@ -11,14 +11,11 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from famed.lab_sync import write_category_index_note
 from famed.person_sync import (
-    PERSON_RECORD_SUBDIRS,
     PersonSyncError,
     apply_relationship_closure,
     check_relationship_age_plausibility,
     ensure_person_inbox_scaffold,
-    ensure_person_record_scaffold,
     load_person_from_yaml,
     load_persons,
     merge_relationships,
@@ -79,7 +76,6 @@ def main() -> int:
     inbox_root = (root / "data/inbox").resolve()
 
     inbox_dir.mkdir(parents=True, exist_ok=True)
-    (vault_root / "Persons").mkdir(parents=True, exist_ok=True)
 
     yaml_files = collect_yaml_files(inbox_dir, args.person_file)
     if not yaml_files:
@@ -102,18 +98,7 @@ def main() -> int:
                     )
                 persons_by_id[person["person_id"]] = person
                 imported_person_ids.add(person["person_id"])
-                ensure_person_record_scaffold(vault_root, person["person_id"])
                 ensure_person_inbox_scaffold(inbox_root, person["person_id"])
-                # Ensure every category hub index exists and is current.
-                person_records_dir = vault_root / "Records" / person["person_id"]
-                for subdir in PERSON_RECORD_SUBDIRS:
-                    category_dir = person_records_dir / subdir
-                    write_category_index_note(
-                        category_dir,
-                        person["person_id"],
-                        subdir,
-                        display_name=person["display_name"],
-                    )
             except (OSError, sqlite3.Error, PersonSyncError) as exc:
                 errors.append(f"{yaml_file.name}: {exc}")
 

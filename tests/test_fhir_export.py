@@ -243,7 +243,7 @@ def test_write_fhir_export_writes_patient_and_lab_observations(tmp_path: Path) -
     assert condition_count == 0
     assert family_member_history_count == 0
     assert immunization_count == 0
-    assert export_path == vault_root / "Records" / "dummy_alice" / "Reports" / FHIR_EXPORT_FILENAME
+    assert export_path == vault_root / "dummy_alice" / FHIR_EXPORT_FILENAME
     bundle = json.loads(export_path.read_text(encoding="utf-8"))
     assert validate_fhir_bundle(bundle) == []
     assert bundle["resourceType"] == "Bundle"
@@ -670,7 +670,7 @@ def test_build_fhir_bundle_includes_family_member_history_resources() -> None:
     assert parent["sex"] == {"text": "male"}
     assert {
         "url": FHIR_SOURCE_PATH_EXTENSION_URL,
-        "valueString": "Persons/dummy_alice.md",
+        "valueString": "dummy_alice/dummy_alice.md",
     } in parent["extension"]
     assert {
         "url": FHIR_SOURCE_TYPE_EXTENSION_URL,
@@ -788,7 +788,7 @@ def test_write_fhir_export_does_not_replace_valid_file_for_invalid_immunization(
     _insert_person(conn)
     _insert_immunization(conn, status="unknown")
     vault_root = tmp_path / "vault"
-    export_path = vault_root / "Records" / "dummy_alice" / "Reports" / FHIR_EXPORT_FILENAME
+    export_path = vault_root / "dummy_alice" / FHIR_EXPORT_FILENAME
     export_path.parent.mkdir(parents=True)
     export_path.write_text("previous valid export\n", encoding="utf-8")
 
@@ -1064,7 +1064,7 @@ def test_export_fhir_validate_only_reports_validation_errors(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     vault_root = tmp_path / "vault"
-    export_path = vault_root / "Records" / "dummy_alice" / "Reports" / FHIR_EXPORT_FILENAME
+    export_path = vault_root / "dummy_alice" / FHIR_EXPORT_FILENAME
     export_path.parent.mkdir(parents=True)
     export_path.write_text('{"resourceType": "Bundle"}\n', encoding="utf-8")
     monkeypatch.setattr(

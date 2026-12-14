@@ -9,13 +9,14 @@ from typing import Any
 
 from famed.findings_ledger import EvidenceTier
 from famed.report_rendering import render_yaml_front_matter, split_front_matter
-from famed.report_sources import reports_dir, vault_link_for_source_path
+from famed.report_sources import vault_link_for_source_path
 from famed.synthesis_contract import (
     SynthesisSection,
     SynthesisStatus,
     SynthesizedInsight,
     validate_insight,
 )
+from famed.vault_layout import person_dir
 
 SYNTHESIS_HEADING = "## Synthesized Insights"
 DEFAULT_SYNTHESIS_INSERT_BEFORE: tuple[str, ...] = ("## Source Reports",)
@@ -158,7 +159,7 @@ def persist_report_synthesized_insights(
     generated_at: str | None = None,
 ) -> tuple[SynthesisSection, tuple[str, ...]]:
     """Validate live-agent-authored candidates and persist accepted insights."""
-    report_path = reports_dir(vault_root, person_id) / report_filename
+    report_path = person_dir(vault_root, person_id) / report_filename
     if not report_path.is_file():
         raise FileNotFoundError(f"{report_path} does not exist yet; generate the report first")
 
@@ -233,7 +234,7 @@ REPORT_SUCCESSORS: dict[str, str] = {
     "dna-profile-summary": "genetics",
 }
 _RETIRED_REPORT_LINK_RE = re.compile(
-    r"(Reports/)(" + "|".join(map(re.escape, REPORT_SUCCESSORS)) + r")(?=(?:\.md)?[|\]#])"
+    r"([\[/])(" + "|".join(map(re.escape, REPORT_SUCCESSORS)) + r")(?=(?:\.md)?[|\]#])"
 )
 
 

@@ -15,7 +15,7 @@ Use fm-export-fhir for dummy_alice.
 Output:
 
 ```text
-Records/<person_id>/Reports/fhir-export.json
+<person_id>/fhir-export.json
 ```
 
 ## Validate the existing export

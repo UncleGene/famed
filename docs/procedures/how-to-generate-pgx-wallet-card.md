@@ -17,7 +17,7 @@ Use fm-genetics for dummy_alice.
 The card is written to:
 
 ```text
-Records/<person_id>/Reports/genetics.md
+<person_id>/genetics.md
 ```
 
 Related readiness findings may also be recorded in:

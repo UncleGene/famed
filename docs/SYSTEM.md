@@ -68,7 +68,7 @@ Authority: `user_correction / user_update > retained source > famed.db` (ADR-003
 | Index | `data/famed.db` | The only store of lab, medication, vitals and History records (`lab_results`, `medications`, `vitals`, `history_records`, `history_facts`; ADR-038, ADR-045) and of user-authored facts; other source-derived tables are rebuildable from higher layers. |
 | History and vitals tables | `history_records`, `history_facts`, `vitals` in `famed.db` (`record_tables.py`) | One History record per retained `source_path` and `event_date` (`''` when undated) with its accepted and refuted facts, written by `history_sync.py`. A record awaiting review stores no document text: extraction re-reads the retained source and fails closed when it is unavailable. Vitals are one row per source row keyed by `source_path` and position, written by `vital_sync.py`. The medical history summary, pending review and question context read these tables. |
 | User-authored facts | `famed.db` only: `user_update`/`user_correction` rows in `lab_results` and `medications`, plus `user_history_updates`, `history_refutations` and `lab_source_remarks` (`user_facts.py`) | No note or retained copy (ADR-045). Each user write backs up the DB to `data/backups/` (five newest kept) and refreshes `data/exports/<person_id>-user-facts.md`; `scripts/setup.py` refreshes every export. |
-| Medication review placeholders | `Records/<person_id>/History/` | Setup relocates legacy placeholders from `Medications/` and regenerates the History index (ADR-045). |
+| Review placeholders | `famed-vault/<person_id>/<stem>-<category>-placeholder.md` | A retained source awaiting extraction; linked from the person page under "Awaiting review" and deleted when its source is imported (ADR-010). |
 | Reference cache | `data/reference/`, `famed-reference.db` | RxNorm, LOINC, CPIC, ClinVar, GenCC, targeted gnomAD (ADR-011). |
 | Findings ledger | `ledger/findings.jsonl` | Append-only (ADR-027). |
 | Audit | `audit_events` view over `audit_event_rows` and `audit_texts` (each repeated text stored once; the view's triggers are the write path) | Append-only; never treated as current state (ADR-043). |
@@ -91,20 +91,24 @@ carry `user_update:<person_id>/<date>/<category>` instead (ADR-005).
 
 ```text
 famed-vault/
-  Persons/<person_id>.md
-  Records/<person_id>/
-    History/        review placeholders + index
-    Genes/          DNA source notes
-    Insights/
-    Reports/        derived reports, doctor-visit-packets/
+  _index.md               household index
+  <person_id>/
+    <person_id>.md        person page: identity, links to every report
+    *.md, fhir-export.json   generated reports and exports
+    *-placeholder.md      review placeholders
+    doctor-visit-packets/
 ```
+
+- The person page groups report links (for the doctor, needs attention,
+  records, genetics, data review, awaiting review, other, exports) and names
+  each absent report with its reason (ADR-010, ADR-031). DNA imports have no
+  note: `genetics.md` shows the DNA source from `dna_imports`.
 
 - Person data is partitioned; cross-person reads only through declared
   features (family-history context, ADR-028).
 - Lab and medication records have no notes: `lab-results.md` and
   `current-medications.md` are their views (ADR-038). Hand-written lab source
   remarks render in `lab-results.md`.
-- Generated sections regenerate in place; user-authored sections survive.
 
 ## Report Graph
 

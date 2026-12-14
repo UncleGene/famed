@@ -39,7 +39,7 @@ metadata:
    python scripts/generate_medication_safety_alerts.py --person-id <person_id>
    ```
 
-3. Inspect `Records/<person_id>/Reports/medication-safety-alerts.md`.
+3. Inspect `<person_id>/medication-safety-alerts.md`.
 4. Report:
    - Report path
    - Medication/PGx findings included

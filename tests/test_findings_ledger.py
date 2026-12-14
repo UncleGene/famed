@@ -32,8 +32,8 @@ def test_record_finding_appends_jsonl_with_sources(tmp_path: Path) -> None:
         confidence=0.95,
         evidence_check="verified",
         source_paths=[
-            "Records/dummy_alice/Reports/pgx-coverage.md",
-            "Records/dummy_alice/Reports/pgx-coverage.md",
+            "dummy_alice/pgx-coverage.md",
+            "dummy_alice/pgx-coverage.md",
         ],
     )
 
@@ -41,7 +41,7 @@ def test_record_finding_appends_jsonl_with_sources(tmp_path: Path) -> None:
     payload = json.loads(lines[0])
     assert event.finding_id == "finding-1"
     assert payload["event_type"] == "finding_recorded"
-    assert payload["source_paths"] == ["Records/dummy_alice/Reports/pgx-coverage.md"]
+    assert payload["source_paths"] == ["dummy_alice/pgx-coverage.md"]
     assert payload["status"] == "active"
     assert active_findings(ledger)[0].statement == "Clopidogrel has CPIC coverage for CYP2C19."
 
@@ -70,7 +70,7 @@ def test_record_finding_requires_sources_and_verified_high_evidence(
             statement="High evidence but unchecked.",
             evidence_tier="E1",
             confidence=0.9,
-            source_paths=["Records/dummy_alice/Reports/pgx-coverage.md"],
+            source_paths=["dummy_alice/pgx-coverage.md"],
         )
 
 
@@ -84,7 +84,7 @@ def test_supersede_appends_without_mutating_original(tmp_path: Path) -> None:
         statement="Old finding.",
         evidence_tier="E3",
         confidence=0.6,
-        source_paths=["Records/dummy_alice/Reports/pgx-coverage.md"],
+        source_paths=["dummy_alice/pgx-coverage.md"],
     )
     record_finding(
         ledger,
@@ -94,7 +94,7 @@ def test_supersede_appends_without_mutating_original(tmp_path: Path) -> None:
         statement="New finding.",
         evidence_tier="E3",
         confidence=0.7,
-        source_paths=["Records/dummy_alice/Reports/pgx-coverage.md"],
+        source_paths=["dummy_alice/pgx-coverage.md"],
     )
 
     supersede_finding(
@@ -122,7 +122,7 @@ def test_supersede_requires_existing_active_findings(tmp_path: Path) -> None:
         statement="Old finding.",
         evidence_tier="E3",
         confidence=0.6,
-        source_paths=["Records/dummy_alice/Reports/pgx-coverage.md"],
+        source_paths=["dummy_alice/pgx-coverage.md"],
     )
 
     with pytest.raises(FindingsLedgerError, match="finding not found: new"):
@@ -146,7 +146,7 @@ def test_mark_findings_stale_for_source_only_marks_matching_active_findings(
         statement="Uses corrected source.",
         evidence_tier="E3",
         confidence=0.6,
-        source_paths=["Records/dummy_alice/Reports/current-medications.md"],
+        source_paths=["dummy_alice/current-medications.md"],
     )
     record_finding(
         ledger,
@@ -156,7 +156,7 @@ def test_mark_findings_stale_for_source_only_marks_matching_active_findings(
         statement="Same source path but different person.",
         evidence_tier="E3",
         confidence=0.6,
-        source_paths=["Records/dummy_alice/Reports/current-medications.md"],
+        source_paths=["dummy_alice/current-medications.md"],
     )
     record_finding(
         ledger,
@@ -166,13 +166,13 @@ def test_mark_findings_stale_for_source_only_marks_matching_active_findings(
         statement="Different source.",
         evidence_tier="E3",
         confidence=0.6,
-        source_paths=["Records/dummy_alice/Reports/pgx-coverage.md"],
+        source_paths=["dummy_alice/pgx-coverage.md"],
     )
 
     events = mark_findings_stale_for_source(
         ledger,
         person_id="dummy_alice",
-        source_path="Records/dummy_alice/Reports/current-medications.md",
+        source_path="dummy_alice/current-medications.md",
         reason="medication correction",
     )
 
@@ -197,7 +197,7 @@ def test_mark_orphaned_findings_stale_is_scoped_to_person_and_domain(
         statement="Other domain.",
         evidence_tier="E3",
         confidence=0.6,
-        source_paths=["Records/dummy_alice/Reports/carrier-screening.md"],
+        source_paths=["dummy_alice/carrier-screening.md"],
     )
     record_finding(
         ledger,
@@ -207,7 +207,7 @@ def test_mark_orphaned_findings_stale_is_scoped_to_person_and_domain(
         statement="Other person.",
         evidence_tier="E3",
         confidence=0.6,
-        source_paths=["Records/dummy_bob/Reports/pgx-coverage.md"],
+        source_paths=["dummy_bob/pgx-coverage.md"],
     )
 
     events = mark_orphaned_findings_stale(
@@ -247,7 +247,7 @@ def test_cli_records_and_lists_current_findings(
                 "--confidence",
                 "0.7",
                 "--source-path",
-                "Records/dummy_alice/Reports/pgx-coverage.md",
+                "dummy_alice/pgx-coverage.md",
             ]
         )
         == 0
@@ -269,7 +269,7 @@ def _record(ledger_path: Path, finding_id: str) -> None:
         evidence_tier="E1",
         confidence=0.85,
         evidence_check="verified",
-        source_paths=["Records/dummy_alice/Reports/pgx-coverage.md"],
+        source_paths=["dummy_alice/pgx-coverage.md"],
     )
 
 

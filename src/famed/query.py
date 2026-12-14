@@ -12,6 +12,7 @@ import yaml
 
 from famed.record_tables import load_history_facts
 from famed.report_rendering import markdown_table_cell
+from famed.vault_layout import PLACEHOLDER_SUFFIX, person_dir
 
 _FRONT_MATTER_RE = re.compile(r"^---\n(.*?)\n---", re.DOTALL)
 
@@ -58,7 +59,8 @@ def _report_blocks(reports_dir: Path) -> list[ContextBlock]:
         return []
     blocks: list[ContextBlock] = []
     for path in sorted(reports_dir.glob("*.md")):
-        if path.name.startswith("_"):
+        # The person page is navigation and identity, and placeholders are not reports.
+        if path.stem == reports_dir.name or path.name.endswith(PLACEHOLDER_SUFFIX):
             continue
         try:
             content = path.read_text(encoding="utf-8")
@@ -125,7 +127,7 @@ def collect_person_context(
     conn: sqlite3.Connection, vault_root: Path, person_id: str
 ) -> list[ContextBlock]:
     """Return the person's reports, then their labs, medications and History facts."""
-    reports = _report_blocks(vault_root / "Records" / person_id / "Reports")
+    reports = _report_blocks(person_dir(vault_root, person_id))
     return [*reports, *_record_blocks(conn, person_id)]
 
 

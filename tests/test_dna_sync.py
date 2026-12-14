@@ -18,7 +18,6 @@ from famed.dna_sync import (
     extract_chip_version,
     is_already_imported,
     parse_dna_variants,
-    render_dna_vault_note,
     replace_genotypes_for_source_path,
     upsert_dna_import,
 )
@@ -592,43 +591,6 @@ def test_dna_file_checksum_differs_on_different_content(tmp_path: Path) -> None:
     p1 = _write(tmp_path, "a.txt", _23ANDME_SAMPLE)
     p2 = _write(tmp_path, "b.txt", _ANCESTRYDNA_SAMPLE)
     assert dna_file_checksum(p1) != dna_file_checksum(p2)
-
-
-# ---------------------------------------------------------------------------
-# render_dna_vault_note
-# ---------------------------------------------------------------------------
-
-
-def test_render_vault_note_front_matter() -> None:
-    note = render_dna_vault_note("dummy_alice", "23andme", "v5", "src.txt", "genome.txt", 500)
-    assert "record_type: dna_profile" in note
-    assert "provider: 23andme" in note
-    assert "variant_count: 500" in note
-
-
-def test_render_vault_note_provider_label() -> None:
-    note = render_dna_vault_note("dummy_alice", "23andme", None, "src.txt", "genome.txt", 100)
-    assert "23andMe" in note
-
-
-def test_render_vault_note_chip_version() -> None:
-    note = render_dna_vault_note("dummy_alice", "23andme", "v5", "src.txt", "genome.txt", 100)
-    assert "v5" in note
-
-
-def test_render_vault_note_no_chip_version() -> None:
-    note = render_dna_vault_note("dummy_alice", "23andme", None, "src.txt", "genome.txt", 100)
-    assert "chip_version: null" in note or "chip_version:" in note
-
-
-def test_render_vault_note_does_not_list_manual_dna_outputs() -> None:
-    note = render_dna_vault_note("dummy_alice", "23andme", None, "src.txt", "genome.txt", 100)
-
-    assert "Available DNA Outputs" not in note
-    assert "fm-carrier-screening" not in note
-    assert "fm-pgx-coverage" not in note
-    assert "fm-pgx-wallet-card" not in note
-    assert "PGx and carrier outputs become available once annotation data is built" not in note
 
 
 # ---------------------------------------------------------------------------

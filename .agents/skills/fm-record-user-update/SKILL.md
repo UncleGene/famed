@@ -166,9 +166,9 @@ User updates recorded:
   Export:  data/exports/<person_id>-user-facts.md
 
 Artifacts regenerated:
-  - Records/<person_id>/Reports/current-medications.md       (if medications recorded)
-  - Records/<person_id>/Reports/lab-results.md               (if labs recorded)
-  - Records/<person_id>/Reports/medical-history-summary.md   (if history recorded)
+  - <person_id>/current-medications.md       (if medications recorded)
+  - <person_id>/lab-results.md               (if labs recorded)
+  - <person_id>/medical-history-summary.md   (if history recorded)
 
 Note: These updates outrank imported sources and are preserved across
 re-imports and vault rebuilds.

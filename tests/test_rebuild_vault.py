@@ -62,7 +62,7 @@ def _source(tmp_path: Path) -> tuple[Path, Path]:
 
 def test_identity_rebuild_is_isolated_fk_clean_and_idempotent(tmp_path: Path) -> None:
     source_vault, source_db = _source(tmp_path)
-    source_note = source_vault / "Persons" / "dummy_alice.md"
+    source_note = source_vault / "dummy_alice" / "dummy_alice.md"
     source_note_before = source_note.read_bytes()
     source_db_before = source_db.read_bytes()
     target_vault = tmp_path / "target-vault"
@@ -97,11 +97,11 @@ def test_identity_rebuild_is_isolated_fk_clean_and_idempotent(tmp_path: Path) ->
     assert first.person_count == 2
     assert first.family_link_count == 2
     assert validate_vault_notes(target_vault) == []
-    assert "Generated from famed.db" in (target_vault / "Persons" / "dummy_alice.md").read_text(
+    assert "Generated from famed.db" in (target_vault / "dummy_alice" / "dummy_alice.md").read_text(
         encoding="utf-8"
     )
-    assert (target_vault / "Records" / "dummy_alice" / "History" / "_index.md").exists()
-    assert not (target_vault / "Records" / "dummy_alice" / "Labs").exists()
+    assert not (target_vault / "Records").exists()
+    assert not (target_vault / "Persons").exists()
     with sqlite3.connect(target_db) as conn:
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         links = conn.execute(
@@ -135,7 +135,7 @@ def test_existing_identity_validation_allows_medical_resume(tmp_path: Path) -> N
         target_db=target_db,
         template_root=TEMPLATE_ROOT,
     )
-    medical_note = target_vault / "Records" / "dummy_alice" / "History" / "visit.md"
+    medical_note = target_vault / "dummy_alice" / "visit.md"
     medical_note.write_text("synthetic medical artifact", encoding="utf-8")
     with sqlite3.connect(target_db) as conn:
         conn.execute(
@@ -173,7 +173,7 @@ def test_resume_refreshes_static_vault_templates(tmp_path: Path) -> None:
     target_vault = tmp_path / "target-vault"
     target_db = tmp_path / "target.db"
     template_root = tmp_path / "vault-template"
-    person_template = template_root / "Persons" / "_template.md"
+    person_template = template_root / "_template" / "_template.md"
     person_template.parent.mkdir(parents=True)
     person_template.write_text("old template\n", encoding="utf-8")
     rebuild_identity_layer(
@@ -192,7 +192,7 @@ def test_resume_refreshes_static_vault_templates(tmp_path: Path) -> None:
         person_ids={"dummy_alice", "dummy_bob"},
     )
 
-    assert (target_vault / "Persons" / "_template.md").read_text(
+    assert (target_vault / "_template" / "_template.md").read_text(
         encoding="utf-8"
     ) == "current template\n"
 
@@ -208,7 +208,7 @@ def test_resume_preflight_failure_preserves_existing_medical_target(tmp_path: Pa
         target_db=target_db,
         template_root=TEMPLATE_ROOT,
     )
-    medical_note = target_vault / "Records" / "dummy_alice" / "History" / "visit.md"
+    medical_note = target_vault / "dummy_alice" / "visit.md"
     medical_note.write_text("synthetic medical artifact", encoding="utf-8")
     with sqlite3.connect(target_db) as conn:
         conn.execute(
@@ -555,7 +555,7 @@ def test_identity_rebuild_rejects_dirty_same_person_target_vault(tmp_path: Path)
         target_db=target_db,
         template_root=TEMPLATE_ROOT,
     )
-    stale_note = target_vault / "Records" / "dummy_alice" / "History" / "stale.md"
+    stale_note = target_vault / "dummy_alice" / "stale.md"
     stale_note.write_text("stale medical content", encoding="utf-8")
 
     with pytest.raises(RebuildError, match="non-identity artifacts"):

@@ -33,7 +33,7 @@ def _db(tmp_path: Path) -> sqlite3.Connection:
 
 
 def _scaffold_person(vault_root: Path, person_id: str = "dummy_alice") -> None:
-    person_note = vault_root / "Persons" / f"{person_id}.md"
+    person_note = vault_root / person_id / f"{person_id}.md"
     person_note.parent.mkdir(parents=True, exist_ok=True)
     person_note.write_text(
         f"---\nperson_id: {person_id}\ndisplay_name: Dummy Alice\n---\n",
@@ -46,7 +46,7 @@ def _insert_db_person(conn: sqlite3.Connection, person_id: str = "dummy_alice") 
 
 
 def _fhir_resources(vault_root: Path, resource_type: str) -> list[dict]:
-    export_path = vault_root / "Records" / "dummy_alice" / "Reports" / "fhir-export.json"
+    export_path = vault_root / "dummy_alice" / "fhir-export.json"
     bundle = json.loads(export_path.read_text(encoding="utf-8"))
     return [
         entry["resource"]
@@ -325,9 +325,9 @@ class TestRecordUserUpdateMedications:
         assert conn.execute(
             "SELECT rxnorm_cui FROM medications WHERE person_id = 'dummy_alice'"
         ).fetchone() == ("100001",)
-        current = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "current-medications.md"
-        ).read_text(encoding="utf-8")
+        current = (vault_root / "dummy_alice" / "current-medications.md").read_text(
+            encoding="utf-8"
+        )
         assert "| 100001 |" in current
         statements = _fhir_resources(vault_root, "MedicationStatement")
         assert statements[0]["medicationCodeableConcept"]["coding"][0]["code"] == "100001"
@@ -448,9 +448,9 @@ class TestRecordUserUpdateMedications:
         assert conn.execute(
             "SELECT rxnorm_cui FROM medications WHERE person_id = 'dummy_alice'"
         ).fetchone() == (None,)
-        current = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "current-medications.md"
-        ).read_text(encoding="utf-8")
+        current = (vault_root / "dummy_alice" / "current-medications.md").read_text(
+            encoding="utf-8"
+        )
         assert "| unresolved |" in current
 
     def test_authoritative_update_clears_pending_medication_conflict_report(
@@ -798,9 +798,9 @@ class TestRecordUserUpdateMedications:
             """
         ).fetchall()
         assert rows == [(None, "daily", "user_update")]
-        current = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "current-medications.md"
-        ).read_text(encoding="utf-8")
+        current = (vault_root / "dummy_alice" / "current-medications.md").read_text(
+            encoding="utf-8"
+        )
         assert "10 mg" not in current
         assert conn.execute(
             """
@@ -823,7 +823,7 @@ class TestRecordUserUpdateMedications:
         assert len(rows) == 1
         assert rows[0] == ("Zetia", "user_update")
 
-        reports_dir = vault_root / "Records" / "dummy_alice" / "Reports"
+        reports_dir = vault_root / "dummy_alice"
         assert not (reports_dir / "pgx-coverage.md").exists()
         assert not (reports_dir / "pgx-wallet-card.md").exists()
 
@@ -1092,9 +1092,9 @@ class TestRecordUserUpdateLabFacts:
         ).fetchall()
         assert len(rows) == 1
         assert rows[0] == ("Glucose", 95.0, "mg/dL", "user_update")
-        flagged = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "flagged-for-discussion.md"
-        ).read_text(encoding="utf-8")
+        flagged = (vault_root / "dummy_alice" / "flagged-for-discussion.md").read_text(
+            encoding="utf-8"
+        )
         assert "Glucose" in flagged
         assert "2023-05-04" in flagged
 
@@ -1170,9 +1170,9 @@ class TestRecordUserUpdateHistoryFacts:
             }
         ]
         assert conn.execute("SELECT COUNT(*) FROM history_facts").fetchone() == (0,)
-        summary = (
-            vault_root / "Records" / "dummy_alice" / "Reports" / "medical-history-summary.md"
-        ).read_text(encoding="utf-8")
+        summary = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
         assert "Seasonal allergies" in summary
 
     def test_same_day_history_dedup(self, tmp_path: Path) -> None:

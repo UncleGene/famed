@@ -30,10 +30,10 @@ The skill's `SKILL.md` is the authoritative workflow.
 Each configured person's persistent report is:
 
 ```text
-famed-vault/Records/<person_id>/Reports/pending-review.md
+famed-vault/<person_id>/pending-review.md
 ```
 
-Open that report from the person's Reports index. Unassigned files are shown
+Open that report from the person's page (`<person_id>/<person_id>.md`). Unassigned files are shown
 only in the skill output and are not written to a cross-person vault note.
 
 ## Resolve an item

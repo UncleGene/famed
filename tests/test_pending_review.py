@@ -242,7 +242,7 @@ def test_snapshot_includes_history_records_awaiting_extraction(tmp_path: Path) -
     assert items[0].subject == "History: synthetic-report.pdf"
     assert items[0].source_paths == (source_path,)
     assert items[0].resolution_skill == "fm-history-extract"
-    assert items[0].detail_report == ("Records/person_one/Reports/medical-history-summary.md")
+    assert items[0].detail_report == ("person_one/medical-history-summary.md")
     assert items[0].reason == (
         "Retained history source has not produced accepted structured facts."
     )
@@ -298,20 +298,20 @@ def test_reports_are_idempotent_and_link_detail_without_inlining(tmp_path: Path)
     )
 
     snapshot = refresh_pending_review_reports(conn, root=tmp_path, vault_root=vault_root)
-    report_path = vault_root / "Records" / "person_one" / "Reports" / "pending-review.md"
+    report_path = vault_root / "person_one" / "pending-review.md"
     first = report_path.read_bytes()
     refresh_pending_review_reports(conn, root=tmp_path, vault_root=vault_root)
 
     report = report_path.read_text(encoding="utf-8")
     assert report_path.read_bytes() == first
     assert "pending_review_count: 1" in report
-    assert "[[Records/person_one/Reports/medication-conflicts.md|" in report
+    assert "[[person_one/medication-conflicts.md|" in report
     assert "10 mg" not in report
     assert "20 mg" not in report
     body = report.split("---", 2)[2]
     assert "# Pending Review — Example Person" in body
     assert "| person |" not in body
-    assert "pending-review" in (report_path.parent / "_index.md").read_text(encoding="utf-8")
+    assert "pending-review" in (report_path.parent / "person_one.md").read_text(encoding="utf-8")
     assert validate_note_front_matter(report_path) == []
     assert len(snapshot.items_for_person("person_one")) == 1
 
@@ -340,7 +340,7 @@ def test_person_scoped_quarantine_immediately_refreshes_report(
         "Synthetic validation failure.",
     )
 
-    report_path = vault_root / "Records" / "person_one" / "Reports" / "pending-review.md"
+    report_path = vault_root / "person_one" / "pending-review.md"
     report = report_path.read_text(encoding="utf-8")
     assert "pending_review_count: 1" in report
     assert "Synthetic validation failure." in report

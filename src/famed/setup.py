@@ -14,7 +14,11 @@ from pathlib import Path
 from typing import Any
 
 from famed.person_page_migration import PersonPageMigrationError, migrate_person_pages
-from famed.record_note_retirement import RecordNoteRetirementError, retire_record_notes
+from famed.record_note_retirement import (
+    RecordNoteRetirementError,
+    refresh_record_reports,
+    retire_record_notes,
+)
 from famed.record_tables import (
     RECORD_TABLE_STATEMENTS,
     RecordTablesError,
@@ -30,6 +34,7 @@ from famed.storage_contract import (
 )
 from famed.user_fact_migration import migrate_legacy_user_fact_notes
 from famed.user_facts import USER_FACT_STATEMENTS, backup_database, write_user_facts_export
+from famed.vault_layout_migration import VaultLayoutMigrationError, migrate_vault_layout
 
 # Genotype calls are stored compactly: per-source facts (person, provider,
 # path, build) once in genotype_sources, per-call facts in genotype_calls keyed
@@ -762,6 +767,18 @@ def main() -> int:
             print(f"Record notes were not retired, nothing deleted: {error}")
             print("Resolve the note issue above, then rerun setup.")
             return 1
+        except VaultLayoutMigrationError as error:
+            print(f"Record notes were retired; the vault was not moved to person folders: {error}")
+            print("Resolve the file above, then rerun setup; it refreshes every report.")
+            return 1
+        try:
+            layout = migrate_vault_layout(conn, vault_root, db_path.parent / "backups")
+        except VaultLayoutMigrationError as error:
+            print(f"Vault was not moved to person folders, nothing changed: {error}")
+            return 1
+        if layout.backup:  # moved reports may predate notes an earlier run retired
+            person_ids = {row[0] for row in conn.execute("SELECT id FROM persons")}
+            refresh_record_reports(conn, vault_root, person_ids, person_ids)
         # famed.db is the only copy of user facts: keep every person's export current.
         for (person_id,) in conn.execute("SELECT id FROM persons ORDER BY id").fetchall():
             write_user_facts_export(conn, person_id, db_path.parent / "exports")
@@ -770,6 +787,7 @@ def main() -> int:
         or migrated.rekeyed_rows
         or migrated.removed_files
         or retired.removed_files
+        or layout.backup
     ):
         backup.unlink(missing_ok=True)
     if moved_people.pages:
@@ -777,6 +795,12 @@ def main() -> int:
             f"Moved identity from {moved_people.pages} person page(s) into famed.db "
             f"({moved_people.changed_persons} changed); pages copied to {moved_people.backup} "
             "and regenerated from famed.db."
+        )
+    if layout.backup:
+        print(
+            f"Moved the vault to one folder per person: {len(layout.moved)} file(s) moved, "
+            f"{len(layout.removed)} index, DNA profile and old page file(s) removed; "
+            f"originals copied to {layout.backup}."
         )
     if retired.removed_files:
         print(
@@ -794,7 +818,7 @@ def main() -> int:
                 "famed.db; replaced rows are listed in record_note_retired audit events."
             )
         if retired.moved_placeholders:
-            print(f"Moved medication placeholders to History ({retired.moved_placeholders}).")
+            print(f"Kept {retired.moved_placeholders} medication review placeholder(s).")
         if retired.moved_remarks:
             print(f"{retired.moved_remarks} hand-written lab note line(s) kept as source remarks.")
         if retired.unmatched_rows:

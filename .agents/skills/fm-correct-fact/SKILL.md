@@ -160,8 +160,8 @@ Correction applied:
   Export:    data/exports/<person_id>-user-facts.md
 
 Reports regenerated:
-  - Records/<person_id>/Reports/<report1>.md
-  - Records/<person_id>/Reports/<report2>.md
+  - <person_id>/<report1>.md
+  - <person_id>/<report2>.md
 
 Note: Corrected value will be preserved across re-imports. Use `fm-correct-fact revoke` to restore source authority.
 ```

@@ -14,7 +14,6 @@ from famed.dna_sync import (
     detect_dna_file,
     persist_dna_source,
 )
-from famed.import_labs import slugify_filename
 from famed.reprocess_sources import restore_person_vault_tree, snapshot_person_vault_tree
 
 _RETAINED_DATE_PREFIX = re.compile(r"^(?P<date>\d{4}-\d{2}-\d{2})-(?P<name>.+)$")
@@ -33,8 +32,6 @@ class _ReplaySource:
     path: Path
     person_id: str
     canonical_source_path: str
-    source_file_name: str
-    note_name: str
     imported_at: str
     provider: str
 
@@ -67,8 +64,6 @@ def _discover_sources(processed_root: Path, known_person_ids: set[str]) -> list[
                     canonical_source_path=str(
                         Path("data/processed") / path.relative_to(processed_root)
                     ),
-                    source_file_name=match.group("name"),
-                    note_name=f"{slugify_filename(path.stem)}-dna.md",
                     imported_at=imported_at,
                     provider=detection.provider,
                 )
@@ -98,12 +93,9 @@ def replay_retained_dna_sources(
         for source in sources:
             variant_count = persist_dna_source(
                 conn,
-                vault_root,
                 person_id=source.person_id,
                 source_path=source.path,
                 canonical_source_path=source.canonical_source_path,
-                source_file_name=source.source_file_name,
-                note_name=source.note_name,
                 imported_at=source.imported_at,
                 provider=source.provider,
             )

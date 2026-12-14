@@ -48,7 +48,6 @@ from famed.medication_sync import (
     write_current_medications_report,
     write_medication_conflicts_report,
 )
-from famed.person_sync import ensure_person_record_scaffold
 from famed.reference_cache import load_rxnorm_index
 from famed.reprocess_sources import ReprocessError
 from famed.storage_contract import (
@@ -94,7 +93,6 @@ def record_user_update_medications(
     if not medications:
         return 0
     medications = [dict(med) for med in medications]
-    ensure_person_record_scaffold(vault_root, person_id)
     note_relative = user_update_source_key(person_id, date_str, "medications")
 
     medications_by_identity: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -413,7 +411,6 @@ def record_user_update_lab_facts(
     """
     if not lab_facts:
         return 0
-    ensure_person_record_scaffold(vault_root, person_id)
     note_relative = user_update_source_key(person_id, date_str, "labs")
 
     existing = _query_user_update_lab_rows(conn, note_relative, person_id)
@@ -538,7 +535,6 @@ def record_user_update_history_facts(
     """
     if not history_facts:
         return 0
-    ensure_person_record_scaffold(vault_root, person_id)
     inserted = add_user_history_updates(conn, person_id, date_str, history_facts)
     if inserted:
         log_audit_event(

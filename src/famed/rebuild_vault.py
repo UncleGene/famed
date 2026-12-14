@@ -7,11 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from famed.lab_sync import write_category_index_note
 from famed.person_sync import (
-    PERSON_RECORD_SUBDIRS,
     apply_relationship_closure,
-    ensure_person_record_scaffold,
     load_persons,
     replace_relationships,
     store_person,
@@ -19,6 +16,7 @@ from famed.person_sync import (
     write_person_page,
 )
 from famed.setup import copy_template_tree, initialize_database
+from famed.vault_layout import person_page_path
 
 EXPECTED_TARGET_TABLES = frozenset(
     {
@@ -121,12 +119,7 @@ def _load_source_people(source_db: Path) -> dict[str, dict[str, Any]]:
 
 
 def _reject_unexpected_target_people(target_vault: Path, source_person_ids: set[str]) -> None:
-    target_persons_dir = target_vault / "Persons"
-    if not target_persons_dir.exists():
-        return
-    target_ids = {
-        path.stem for path in target_persons_dir.glob("*.md") if not path.name.startswith("_")
-    }
+    target_ids = target_person_ids(target_vault)
     unexpected = sorted(target_ids - source_person_ids)
     if unexpected:
         raise RebuildError(
@@ -159,13 +152,19 @@ def _identity_vault_paths(template_root: Path, person_ids: set[str]) -> set[Path
     allowed = {
         path.relative_to(template_root) for path in template_root.rglob("*") if path.is_file()
     }
-    allowed.update(Path("Persons") / f"{person_id}.md" for person_id in person_ids)
-    allowed.update(
-        Path("Records") / person_id / category / "_index.md"
-        for person_id in person_ids
-        for category in PERSON_RECORD_SUBDIRS
-    )
+    allowed.update(person_page_path(Path(), person_id) for person_id in person_ids)
     return allowed
+
+
+def target_person_ids(target_vault: Path) -> set[str]:
+    """Person ids whose generated person page exists in the target vault."""
+    if not target_vault.exists():
+        return set()
+    return {
+        folder.name
+        for folder in target_vault.iterdir()
+        if folder.is_dir() and person_page_path(target_vault, folder.name).is_file()
+    }
 
 
 def _reject_unexpected_target_db_people(target_db: Path, source_person_ids: set[str]) -> None:
@@ -256,11 +255,7 @@ def validate_existing_identity_layer(
     )
     persons = _load_source_people(source_db)
     source_ids = set(persons)
-    target_ids = {
-        path.stem
-        for path in (target_vault / "Persons").glob("*.md")
-        if not path.name.startswith("_")
-    }
+    target_ids = target_person_ids(target_vault)
     if target_ids != source_ids:
         raise RebuildError("existing target person notes do not match the rebuild source")
     expected_relationships = _relationship_keys(persons)
@@ -344,18 +339,8 @@ def rebuild_identity_layer(
     copy_template_tree(template_root, target_vault)
     initialize_database(target_db)
 
-    target_persons_dir = target_vault / "Persons"
-    target_persons_dir.mkdir(parents=True, exist_ok=True)
-    for person_id, person in sorted(persons.items()):
+    for _person_id, person in sorted(persons.items()):
         write_person_page(target_vault, person)
-        ensure_person_record_scaffold(target_vault, person_id)
-        for category in PERSON_RECORD_SUBDIRS:
-            write_category_index_note(
-                target_vault / "Records" / person_id / category,
-                person_id,
-                category,
-                display_name=person["display_name"],
-            )
 
     vault_issues = validate_vault_notes(target_vault)
     if vault_issues:

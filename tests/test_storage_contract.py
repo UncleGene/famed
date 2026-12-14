@@ -147,7 +147,7 @@ def test_mark_dependent_output_stale_records_audit_event() -> None:
 
     mark_dependent_output_stale(
         conn,
-        output_path="Records/dummy_alice/Reports/latest-lab-results.md",
+        output_path="dummy_alice/latest-lab-results.md",
         reason="lab value corrected",
         source_path="data/processed/dummy_alice/Labs/2023-04-20-panel.csv",
         person_id="dummy_alice",
@@ -166,7 +166,7 @@ def test_mark_dependent_output_stale_records_audit_event() -> None:
         "dummy_alice",
         "data/processed/dummy_alice/Labs/2023-04-20-panel.csv",
         "stale",
-        "Records/dummy_alice/Reports/latest-lab-results.md: lab value corrected",
+        "dummy_alice/latest-lab-results.md: lab value corrected",
     )
 
 
@@ -176,7 +176,7 @@ def test_mark_dependent_output_stale_requires_reason() -> None:
     with pytest.raises(ValueError, match="reason is required"):
         mark_dependent_output_stale(
             conn,
-            output_path="Records/dummy_alice/Reports/latest-lab-results.md",
+            output_path="dummy_alice/latest-lab-results.md",
             reason=" ",
         )
 

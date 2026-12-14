@@ -14,8 +14,10 @@ from typing import Any
 import yaml
 
 from famed.dependent_reports import refresh_fhir_dependent_export
-from famed.lab_sync import log_ingestion_event, write_category_index_note
-from famed.person_sync import ensure_person_record_scaffold, person_display_name
+from famed.lab_sync import log_ingestion_event
+from famed.person_sync import (
+    refresh_person_page,
+)
 from famed.source_paths import prune_superseded_healthsummary_source_paths
 from famed.storage_contract import (
     AUDIT_IMMUNIZATION_IMPORT_ACCEPTED,
@@ -24,6 +26,7 @@ from famed.storage_contract import (
     log_audit_event,
     mark_dependent_output_stale,
 )
+from famed.vault_layout import person_dir
 
 
 class ImmunizationSyncError(ValueError):
@@ -388,19 +391,12 @@ def write_immunizations_report(
     conn: sqlite3.Connection,
 ) -> Path | None:
     """Write immunizations.md, or remove it when the person has none (ADR-031)."""
-    person_reports_dir = vault_root / "Records" / person_id / "Reports"
+    person_reports_dir = person_dir(vault_root, person_id)
     report_path = person_reports_dir / "immunizations.md"
     rows = _query_immunization_rows(conn, person_id)
     if not rows:
         report_path.unlink(missing_ok=True)
-        if person_reports_dir.is_dir():
-            write_category_index_note(
-                person_reports_dir,
-                person_id,
-                "Reports",
-                note_label="report",
-                display_name=person_display_name(conn, person_id),
-            )
+        refresh_person_page(conn, vault_root, person_id)
         return None
     person_reports_dir.mkdir(parents=True, exist_ok=True)
     front_matter: dict[str, Any] = {
@@ -433,10 +429,7 @@ def write_immunizations_report(
         f"---\n{yaml_block}\n---\n\n# Immunizations\n\n{table}",
         encoding="utf-8",
     )
-    display_name = person_display_name(conn, person_id)
-    write_category_index_note(
-        person_reports_dir, person_id, "Reports", note_label="report", display_name=display_name
-    )
+    refresh_person_page(conn, vault_root, person_id)
     return report_path
 
 
@@ -456,7 +449,6 @@ def persist_immunization_rows(
 
     Returns the number of rows stored.
     """
-    ensure_person_record_scaffold(vault_root, person_id)
     normalized_rows = [
         {**row, "vaccine_name": normalize_vaccine_name(str(row.get("vaccine_name") or ""))}
         for row in rows
@@ -468,7 +460,7 @@ def persist_immunization_rows(
     if retained_source:
         mark_dependent_output_stale(
             conn,
-            output_path=f"Records/{person_id}/Reports/immunizations.md",
+            output_path=f"{person_id}/immunizations.md",
             reason="retained immunization source reprocessed",
             source_path=processed_source_path,
             person_id=person_id,

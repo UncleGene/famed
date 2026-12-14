@@ -14,6 +14,7 @@ from pathlib import Path
 
 from famed.pgx_coverage import build_gene_results
 from famed.report_rendering import split_front_matter
+from famed.vault_layout import person_dir
 
 
 @dataclass(frozen=True)
@@ -44,7 +45,7 @@ def find_genetics_contradictions(
     ref_db_path: Path,
 ) -> list[PhenotypeContradiction]:
     """Compare genetics.md gene results against freshly computed calls (ADR-031)."""
-    report_path = vault_root / "Records" / person_id / "Reports" / "genetics.md"
+    report_path = person_dir(vault_root, person_id) / "genetics.md"
     if not report_path.is_file():
         return []
     _, body = split_front_matter(report_path.read_text(encoding="utf-8"))

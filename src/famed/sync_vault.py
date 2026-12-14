@@ -16,15 +16,12 @@ from famed.lab_sync import (
     backfill_lab_units_in_db,
     fill_blank_loinc_codes_in_db,
     purge_non_result_lab_rows_in_db,
-    write_category_index_note,
     write_flagged_for_discussion_report,
     write_lab_results_report,
 )
 from famed.medication_sync import fill_blank_rxnorm_cuis_in_db
 from famed.person_sync import (
-    PERSON_RECORD_SUBDIRS,
     ensure_person_inbox_scaffold,
-    ensure_person_record_scaffold,
     load_persons,
     validate_vault_notes,
     write_person_page,
@@ -94,22 +91,12 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def repair_navigation(conn: sqlite3.Connection, vault_root: Path) -> tuple[int, int]:
-    """Regenerate person pages and person-scoped category indexes from famed.db."""
+def repair_navigation(conn: sqlite3.Connection, vault_root: Path) -> int:
+    """Regenerate every person page (each person's only index) from famed.db."""
     persons = load_persons(conn)
-    regenerated_indexes = 0
-    for person_id, person in persons.items():
+    for person in persons.values():
         write_person_page(vault_root, person)
-        ensure_person_record_scaffold(vault_root, person_id)
-        for subdir in PERSON_RECORD_SUBDIRS:
-            write_category_index_note(
-                vault_root / "Records" / person_id / subdir,
-                person_id,
-                subdir,
-                display_name=person["display_name"],
-            )
-            regenerated_indexes += 1
-    return len(persons), regenerated_indexes
+    return len(persons)
 
 
 def main() -> int:
@@ -216,17 +203,13 @@ def main() -> int:
 
     try:
         with sqlite3.connect(db_path) as conn:
-            repaired_persons, regenerated_indexes = repair_navigation(conn, vault_root)
+            repaired_persons = repair_navigation(conn, vault_root)
             for person_id in load_persons(conn):
                 ensure_person_inbox_scaffold(inbox_root, person_id)
     except (OSError, sqlite3.Error) as exc:
         print(f"Navigation repair failed: {exc}")
         return 1
-    print(
-        "Navigation repair completed: "
-        f"{repaired_persons} person page(s), "
-        f"{regenerated_indexes} category index note(s)."
-    )
+    print(f"Navigation repair completed: {repaired_persons} person page(s).")
     return 0
 
 

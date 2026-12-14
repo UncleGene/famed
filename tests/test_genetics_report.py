@@ -39,7 +39,7 @@ def test_genetics_report_is_gene_centric_wallet_card() -> None:
     assert "| CYP2D6 |" not in report
     assert "Not interpreted from this DNA data: CYP2D6." in report
     assert "rarer alleles" not in report
-    assert "[[Records/dummy_alice/Reports/health-advisory#Genetic Risk Flags" in report
+    assert "[[dummy_alice/health-advisory#Genetic Risk Flags" in report
 
 
 def test_genetics_report_names_unmeasured_alleles() -> None:
@@ -81,7 +81,7 @@ def test_carrier_section_only_when_a_carrier_is_found() -> None:
 
 def test_write_genetics_report_skips_people_without_dna(tmp_path: Path) -> None:
     vault_root = tmp_path / "famed-vault"
-    reports = vault_root / "Records" / "dummy_alice" / "Reports"
+    reports = vault_root / "dummy_alice"
     reports.mkdir(parents=True)
     (reports / "genetics.md").write_text("stale\n", encoding="utf-8")
     conn = sqlite3.connect(":memory:")

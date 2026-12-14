@@ -18,9 +18,7 @@ from typing import Any
 
 import yaml
 
-from famed.history_sync import refresh_history_category_index, write_medical_history_summary_report
-from famed.lab_sync import write_category_index_note
-from famed.person_sync import person_display_name
+from famed.history_sync import write_medical_history_summary_report
 from famed.storage_contract import (
     AUDIT_USER_FACT_NOTE_MIGRATED,
     STATE_PROCESSED,
@@ -350,15 +348,6 @@ def migrate_legacy_user_fact_notes(
         path.unlink(missing_ok=True)
         summary.removed_files.append(path)
     for person_id in sorted(summary.person_ids):
-        display_name = person_display_name(conn, person_id)
-        for folder, label in (("Medications", None), ("Labs", "lab")):
-            directory = vault_root / "Records" / person_id / folder
-            if directory.is_dir():
-                write_category_index_note(
-                    directory, person_id, folder, note_label=label, display_name=display_name
-                )
-        if (vault_root / "Records" / person_id / "History").is_dir():
-            refresh_history_category_index(conn, vault_root, person_id)
         write_medical_history_summary_report(conn, vault_root, person_id)
     conn.commit()
     return summary

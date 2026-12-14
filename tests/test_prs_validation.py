@@ -255,7 +255,7 @@ def test_write_report_registers_reports_index(tmp_path: Path) -> None:
     conn = _user_conn()
     _insert_genotype(conn, "dummy_alice", "rs100")
     vault_root = tmp_path / "vault"
-    person_dir = vault_root / "Records" / "dummy_alice" / "Reports"
+    person_dir = vault_root / "dummy_alice"
     person_dir.mkdir(parents=True)
     conn.execute(
         "INSERT INTO persons (id, display_name) VALUES ('dummy_alice', 'Dummy Alice Example')"
@@ -271,7 +271,7 @@ def test_write_report_registers_reports_index(tmp_path: Path) -> None:
     assert validation.state == "model/input validation complete"
     assert report_path == person_dir / "prs-validation.md"
     validate_note_front_matter(report_path)
-    assert "[[prs-validation]]" in (person_dir / "_index.md").read_text(encoding="utf-8")
+    assert "[[prs-validation]]" in (person_dir / "dummy_alice.md").read_text(encoding="utf-8")
 
 
 def test_write_report_rejects_traversal_person_id(tmp_path: Path) -> None:
@@ -308,7 +308,7 @@ def test_cli_writes_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     )
 
     assert generate_prs_validation_main() == 0
-    assert (vault_root / "Records" / "dummy_alice" / "Reports" / "prs-validation.md").is_file()
+    assert (vault_root / "dummy_alice" / "prs-validation.md").is_file()
 
 
 def test_cli_rejects_missing_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

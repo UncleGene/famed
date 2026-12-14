@@ -410,7 +410,7 @@ def test_composite_refresh_removes_retired_report_notes(
     vault_root = tmp_path / "famed-vault"
     conn = sqlite3.connect(":memory:")
     _add_person(conn, vault_root)
-    reports_dir = vault_root / "Records" / "dummy_alice" / "Reports"
+    reports_dir = vault_root / "dummy_alice"
     reports_dir.mkdir(parents=True, exist_ok=True)
     for filename in dependent_reports.RETIRED_REPORT_FILENAMES:
         (reports_dir / filename).write_text("old\n", encoding="utf-8")

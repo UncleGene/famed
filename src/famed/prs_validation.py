@@ -10,9 +10,9 @@ from pathlib import Path
 from typing import Any, Literal
 
 from famed.imputation_readiness import ImputationReadinessError, validate_imputation_person_id
-from famed.lab_sync import write_category_index_note
-from famed.person_sync import person_display_name
+from famed.person_sync import person_display_name, refresh_person_page
 from famed.report_rendering import markdown_table_cell, render_yaml_front_matter
+from famed.vault_layout import person_dir
 
 PRS_VALIDATION_FILENAME = "prs-validation.md"
 
@@ -183,14 +183,11 @@ def validate_prs_person_id(person_id: str) -> None:
 
 def _reports_dir(vault_root: Path, person_id: str) -> Path:
     validate_prs_person_id(person_id)
-    records_root = (vault_root / "Records").resolve()
-    person_root = vault_root / "Records" / person_id
-    if person_root.exists() and not person_root.resolve().is_relative_to(records_root):
-        raise PRSValidationError("report output must stay under Records/<person_id>/Reports")
-    reports_dir = person_root / "Reports"
-    if reports_dir.exists() and not reports_dir.resolve().is_relative_to(records_root):
-        raise PRSValidationError("report output must stay under Records/<person_id>/Reports")
-    return reports_dir
+    vault = vault_root.resolve()
+    folder = person_dir(vault_root, person_id)
+    if folder.exists() and folder.resolve().parent != vault:
+        raise PRSValidationError("report output must stay in the vault's <person_id>/ folder")
+    return folder
 
 
 def _local_genotype_rows(conn: sqlite3.Connection, person_id: str) -> list[_LocalGenotype]:
@@ -320,7 +317,7 @@ def render_prs_validation_report(
         "model_source": validation.model.source,
         "model_release": validation.model.release,
         "model_genome_build": validation.model.genome_build,
-        "source_reports": [f"Records/{person_id}/Reports/imputation-readiness.md"],
+        "source_reports": [f"{person_id}/imputation-readiness.md"],
     }
     lines: list[str] = [
         f"---\n{render_yaml_front_matter(front_matter)}\n---\n",
@@ -382,7 +379,7 @@ def write_prs_validation_report(
     person_id: str,
     model_path: Path,
 ) -> tuple[Path, PRSValidation]:
-    """Write Records/<person_id>/Reports/prs-validation.md and refresh the index."""
+    """Write <person_id>/prs-validation.md and refresh the person page."""
     model = load_prs_model(model_path)
     validation = build_prs_validation(conn, person_id, model)
     display_name = person_display_name(conn, person_id)
@@ -397,11 +394,5 @@ def write_prs_validation_report(
         ),
         encoding="utf-8",
     )
-    write_category_index_note(
-        person_reports_dir,
-        person_id,
-        "Reports",
-        note_label="report",
-        display_name=display_name,
-    )
+    refresh_person_page(conn, vault_root, person_id)
     return report_path, validation

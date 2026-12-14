@@ -25,7 +25,7 @@ from famed.correctness_audit import (
 
 VALID_KWARGS = dict(
     category="labs",
-    local_record="Records/dummy_alice/Reports/latest-lab-results.md",
+    local_record="dummy_alice/latest-lab-results.md",
     local_field="loinc_code",
     local_value="2571-8",
     retrieved_value="10886-0",
@@ -383,7 +383,7 @@ def test_cli_record_and_list_open(tmp_path: Path) -> None:
             "--category",
             "labs",
             "--local-record",
-            "Records/dummy_alice/Reports/latest-lab-results.md",
+            "dummy_alice/latest-lab-results.md",
             "--local-field",
             "loinc_code",
             "--local-value",
@@ -416,7 +416,7 @@ def test_cli_rejects_query_containing_person_id(tmp_path: Path) -> None:
             "--category",
             "labs",
             "--local-record",
-            "Records/dummy_alice/Reports/latest-lab-results.md",
+            "dummy_alice/latest-lab-results.md",
             "--local-field",
             "loinc_code",
             "--local-value",

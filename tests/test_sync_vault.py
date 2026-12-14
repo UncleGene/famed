@@ -22,24 +22,24 @@ def _make_person(person_id: str = "dummy_alice") -> dict[str, object]:
     }
 
 
-def test_vault_templates_use_space_indented_yaml() -> None:
+def test_vault_template_holds_only_the_household_index() -> None:
     repo_root = Path(__file__).resolve().parents[1]
-    template_paths = sorted((repo_root / "vault-template").rglob("_template.md"))
-    assert template_paths
-
-    for template_path in template_paths:
-        content = template_path.read_text(encoding="utf-8")
-        front_matter = content.split("---\n", 2)[1]
-        assert "\t" not in front_matter
+    files = sorted(
+        p.relative_to(repo_root / "vault-template").as_posix()
+        for p in (repo_root / "vault-template").rglob("*")
+        if p.is_file()
+    )
+    assert files == ["_index.md"]
 
 
 def test_person_index_has_expected_columns() -> None:
     repo_root = Path(__file__).resolve().parents[1]
-    content = (repo_root / "vault-template" / "Persons" / "_index.md").read_text(encoding="utf-8")
+    content = (repo_root / "vault-template" / "_index.md").read_text(encoding="utf-8")
 
     assert 'file.link AS "Person"' in content
-    assert 'record_type = "lab_result"' not in content  # lab notes are retired
-    assert "lab-results.md" in content
+    assert 'WHERE record_type = "person"' in content
+    assert '"Persons"' not in content
+    assert "Records/" not in content
 
 
 def _db_with_person(
@@ -52,17 +52,14 @@ def _db_with_person(
     return conn
 
 
-def test_sync_vault_main_creates_reports_index(
+def test_sync_vault_main_writes_person_pages_in_person_folders(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     vault_root = tmp_path / "famed-vault"
-    persons_dir = vault_root / "Persons"
-    records_dir = vault_root / "Records"
-    persons_dir.mkdir(parents=True)
-    records_dir.mkdir(parents=True)
+    vault_root.mkdir()
 
     _db_with_person(data_dir / "famed.db").close()
 
@@ -71,10 +68,9 @@ def test_sync_vault_main_creates_reports_index(
 
     assert sync_vault.main() == 0
 
-    reports_index = vault_root / "Records" / "dummy_alice" / "Reports" / "_index.md"
-    assert reports_index.exists()
-    assert "record_type: reports_index" in reports_index.read_text(encoding="utf-8")
-    assert "Generated from famed.db" in (persons_dir / "dummy_alice.md").read_text(encoding="utf-8")
+    page = vault_root / "dummy_alice" / "dummy_alice.md"
+    assert "Generated from famed.db" in page.read_text(encoding="utf-8")
+    assert sorted(p.name for p in vault_root.rglob("*.md")) == ["dummy_alice.md"]
 
 
 def test_sync_vault_validate_only_reports_vault_note_violations(
@@ -83,8 +79,13 @@ def test_sync_vault_validate_only_reports_vault_note_violations(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     vault_root = tmp_path / "famed-vault"
-    labs_dir = vault_root / "Records" / "dummy_alice" / "Labs"
+    labs_dir = vault_root / "dummy_alice"
     labs_dir.mkdir(parents=True)
+    (labs_dir / "dummy_alice.md").write_text(
+        "---\nperson_id: dummy_alice\nrecord_type: person\ndisplay_name: Dummy Alice\n"
+        "---\n\n# Dummy Alice\n\n- [[bad]]\n",
+        encoding="utf-8",
+    )
     (labs_dir / "bad.md").write_text(
         "---\n"
         "person_id: dummy_alice\n"
@@ -102,83 +103,30 @@ def test_sync_vault_validate_only_reports_vault_note_violations(
 
     captured = capsys.readouterr()
     assert "Vault note validation failed:" in captured.out
-    assert "Records/dummy_alice/Labs/bad.md" in captured.out
+    assert "dummy_alice/bad.md" in captured.out
     assert "source_path" in captured.out
 
 
-def test_repair_navigation_backfills_person_links_and_category_indexes(
-    tmp_path: Path,
-) -> None:
+def test_repair_navigation_regenerates_person_pages_idempotently(tmp_path: Path) -> None:
     vault_root = tmp_path / "famed-vault"
-    persons_dir = vault_root / "Persons"
-    history_dir = vault_root / "Records" / "dummy_alice" / "History"
-    persons_dir.mkdir(parents=True)
-    history_dir.mkdir(parents=True)
-
-    (persons_dir / "dummy_alice.md").write_text("# Stale page\n", encoding="utf-8")
-    (history_dir / "2023-04-20-visit.md").write_text(
-        "---\n"
-        "person_id: dummy_alice\n"
-        "record_type: history\n"
-        "event_date: 2023-04-20\n"
-        "---\n\n"
-        "# Visit\n",
+    folder = vault_root / "dummy_alice"
+    folder.mkdir(parents=True)
+    (folder / "dummy_alice.md").write_text("# Stale page\n", encoding="utf-8")
+    (folder / "lab-results.md").write_text(
+        "---\nperson_id: dummy_alice\nrecord_type: report\nreport_type: lab_results\n"
+        "generated_at: '2099-01-02'\n---\n\n# Labs\n",
         encoding="utf-8",
     )
-
-    repaired_persons, regenerated_indexes = repair_navigation(_db_with_person(), vault_root)
-
-    assert repaired_persons == 1
-    assert regenerated_indexes == 4
-    person_content = (persons_dir / "dummy_alice.md").read_text(encoding="utf-8")
-    assert "record_type: person" in person_content
-    assert "[[Records/dummy_alice/History/_index|History]]" in person_content
-    assert "Labs/_index" not in person_content
-    assert "Vitals/_index" not in person_content
-    assert "Immunizations/_index" not in person_content
-    assert "Stale page" not in person_content
-
-    history_index = history_dir / "_index.md"
-    assert history_index.exists()
-    assert "[[2023-04-20-visit]]" in history_index.read_text(encoding="utf-8")
-    assert validate_vault_notes(vault_root) == []
-
-
-def test_repair_navigation_regenerates_category_indexes_idempotently(
-    tmp_path: Path,
-) -> None:
-    vault_root = tmp_path / "famed-vault"
-    persons_dir = vault_root / "Persons"
-    history_dir = vault_root / "Records" / "dummy_alice" / "History"
-    persons_dir.mkdir(parents=True)
-    history_dir.mkdir(parents=True)
-
     conn = _db_with_person()
-    (history_dir / "2023-04-20-visit.md").write_text(
-        "---\nperson_id: dummy_alice\nrecord_type: history\nevent_date: 2023-04-20\n---\n\n"
-        "# Visit\n",
-        encoding="utf-8",
-    )
-    history_index = history_dir / "_index.md"
-    history_index.write_text(
-        "---\nperson_id: dummy_alice\nrecord_type: history_index\n---\n\n"
-        "# History\n\n"
-        "- [[stale-visit]]\n"
-        "- [[2023-04-20-visit]]\n"
-        "- [[2023-04-20-visit]]\n",
-        encoding="utf-8",
-    )
 
-    first_result = repair_navigation(conn, vault_root)
-    first_index_content = history_index.read_text(encoding="utf-8")
+    assert repair_navigation(conn, vault_root) == 1
+    first = (folder / "dummy_alice.md").read_text(encoding="utf-8")
+    assert repair_navigation(conn, vault_root) == 1
 
-    second_result = repair_navigation(conn, vault_root)
-    second_index_content = history_index.read_text(encoding="utf-8")
-
-    assert first_result == second_result == (1, 4)
-    assert second_index_content == first_index_content
-    assert "stale-visit" not in second_index_content
-    assert second_index_content.count("[[2023-04-20-visit]]") == 1
+    assert (folder / "dummy_alice.md").read_text(encoding="utf-8") == first
+    assert "record_type: person" in first
+    assert "[[lab-results|Lab results]]" in first
+    assert "Stale page" not in first
     assert validate_vault_notes(vault_root) == []
 
 

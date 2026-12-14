@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from famed import setup as famed_setup
-from famed.person_sync import render_person_note
 from famed.record_note_retirement import RecordNoteRetirementError, retire_record_notes
 from famed.record_tables import load_history_record, replace_history_record
 from famed.setup import initialize_database
@@ -40,15 +39,8 @@ def _store(tmp_path: Path, lab_notes: str = "") -> tuple[sqlite3.Connection, Pat
     vault = tmp_path / "vault"
     (vault / "Persons").mkdir(parents=True)
     (vault / "Persons" / f"{PERSON}.md").write_text(
-        render_person_note(
-            {
-                "person_id": PERSON,
-                "display_name": "Dummy Alice",
-                "birth_year": 1990,
-                "sex": "female",
-                "relationships": [],
-            }
-        ).replace(f"Records/{PERSON}/Reports/_index", f"Records/{PERSON}/Labs/_index"),
+        f"---\nperson_id: {PERSON}\nrecord_type: person\ndisplay_name: Dummy Alice\n---\n\n"
+        f"# Dummy Alice\n\n- [[Records/{PERSON}/Labs/_index|Labs]]\n",
         encoding="utf-8",
     )
     labs = vault / "Records" / PERSON / "Labs"
@@ -106,9 +98,11 @@ def test_retire_record_notes_backs_up_audits_unmatched_rows_and_deletes(tmp_path
     lab_message, med_message = _audit_messages(conn)
     assert "1 row(s) only in this note: test_name=Other Analyte, value=7.5" in lab_message
     assert "only in this note" not in med_message
-    person_note = (vault / "Persons" / f"{PERSON}.md").read_text(encoding="utf-8")
+    person_note = (vault / PERSON / f"{PERSON}.md").read_text(encoding="utf-8")
     assert "Labs/_index" not in person_note
-    assert (vault / "Records" / PERSON / "Reports" / "lab-results.md").exists()
+    assert (vault / PERSON / "lab-results.md").exists()
+    assert not (vault / "Records").exists()
+    assert not (vault / "Persons").exists()
 
     again = retire_record_notes(conn, vault, tmp_path / "backups")
     assert (again.notes, again.removed_files) == (0, [])
@@ -162,13 +156,15 @@ def test_retire_record_notes_preserves_legacy_medication_placeholder(tmp_path: P
 
     summary = retire_record_notes(conn, vault, tmp_path / "backups")
 
-    assert new.read_text(encoding="utf-8") == content
+    moved = vault / PERSON / new.name  # the layout move puts it in the person folder
+    assert moved.read_text(encoding="utf-8") == content
     assert not old.exists()
     assert summary.backup is not None
     assert (summary.backup / old.relative_to(vault)).read_text(encoding="utf-8") == content
-    assert f"[[{new.stem}]]" in (new.parent / "_index.md").read_text(encoding="utf-8")
+    person_page = (vault / PERSON / f"{PERSON}.md").read_text(encoding="utf-8")
+    assert f"[[{new.stem}]]" in person_page
     assert retire_record_notes(conn, vault, tmp_path / "backups").removed_files == []
-    assert new.read_text(encoding="utf-8") == content
+    assert moved.read_text(encoding="utf-8") == content
 
 
 def test_retire_record_notes_refuses_conflicting_placeholder_destination(tmp_path: Path) -> None:
@@ -198,7 +194,7 @@ def test_retire_record_notes_moves_hand_written_lab_lines_to_remarks(tmp_path: P
     ] == [(LAB_SOURCE, "", remark)]
     lab_message = _audit_messages(conn)[0]
     assert "1 Notes line(s) moved to lab source remarks" in lab_message
-    report = (vault / "Records" / PERSON / "Reports" / "lab-results.md").read_text(encoding="utf-8")
+    report = (vault / PERSON / "lab-results.md").read_text(encoding="utf-8")
     assert remark in report
 
 
@@ -328,7 +324,7 @@ def test_retire_vitals_notes_moves_rows_famed_db_lacks_then_deletes(tmp_path: Pa
     assert summary.backup is not None
     assert (summary.backup / "Records" / PERSON / "Vitals" / "_index.md").exists()
     assert any("2 row(s) written to famed.db" in message for message in _audit_messages(conn))
-    assert "Vitals/_index" not in person_note.read_text(encoding="utf-8")
+    assert "Vitals/_index" not in (vault / PERSON / f"{PERSON}.md").read_text(encoding="utf-8")
 
     again = retire_record_notes(conn, vault, tmp_path / "backups")
     assert (again.notes, again.removed_files) == (0, [])
@@ -480,8 +476,9 @@ def test_retire_history_notes_writes_the_note_over_the_stored_record(tmp_path: P
     assert (record["title"], record["source_file_name"]) == ("Synthetic Summary", "summary.zip")
     assert not note.exists()
     assert not template.exists()
-    assert placeholder.exists()
-    assert "undated-summary-placeholder" in (history / "_index.md").read_text(encoding="utf-8")
+    assert (vault / PERSON / placeholder.name).exists()
+    person_page = (vault / PERSON / f"{PERSON}.md").read_text(encoding="utf-8")
+    assert "[[undated-summary-placeholder]]" in person_page
     assert summary.backup is not None
     assert (summary.backup / note.relative_to(vault)).read_text(encoding="utf-8")
     assert (summary.backup / template.relative_to(vault)).exists()
@@ -490,12 +487,12 @@ def test_retire_history_notes_writes_the_note_over_the_stored_record(tmp_path: P
     assert "Stale condition" in message
     assert "only in this note: | date | event | | | 2099-01-05 | Synthetic visit |" in message
     assert "Synthetic Name" not in message
-    report = vault / "Records" / PERSON / "Reports" / "medical-history-summary.md"
+    report = vault / PERSON / "medical-history-summary.md"
     assert "Synthetic condition" in report.read_text(encoding="utf-8")
 
     again = retire_record_notes(conn, vault, tmp_path / "backups")
     assert (again.notes, again.removed_files) == (0, [])
-    assert placeholder.exists()
+    assert (vault / PERSON / placeholder.name).exists()
 
 
 def test_retire_history_notes_leaves_a_matching_record_alone(tmp_path: Path) -> None:

@@ -11,10 +11,8 @@ import yaml
 from famed.doctor_visit_packet import (
     DoctorVisitPacketError,
     write_doctor_visit_packet,
-    write_doctor_visit_packets_index,
 )
 from famed.history_sync import write_medical_history_summary_report
-from famed.lab_sync import write_category_index_note
 from famed.person_sync import store_person, validate_note_front_matter, write_person_page
 from famed.record_tables import replace_history_record
 from famed.report_rendering import markdown_table_cell
@@ -70,7 +68,7 @@ def _write_report(
 
 
 def _scaffold_reports(vault_root: Path, person_id: str = "dummy_alice") -> Path:
-    reports_dir = vault_root / "Records" / person_id / "Reports"
+    reports_dir = vault_root / person_id
     _write_person_note(
         vault_root,
         person_id,
@@ -115,12 +113,11 @@ def _scaffold_reports(vault_root: Path, person_id: str = "dummy_alice") -> Path:
         "Medication Conflicts",
         "_No conflicting medication entries found._\n",
     )
-    write_category_index_note(reports_dir, person_id, "Reports", display_name="Dummy Alice Example")
     return reports_dir
 
 
 def _write_rich_reports(vault_root: Path, person_id: str = "dummy_alice") -> None:
-    reports_dir = vault_root / "Records" / person_id / "Reports"
+    reports_dir = vault_root / person_id
     _write_report(
         reports_dir,
         "medical-history-summary.md",
@@ -256,7 +253,7 @@ def test_packet_carries_calcium_and_record_status_without_generated_questions(
     assert "Agatston coronary calcium score: 12.3 Agatston score" in calcium
     assert "Flagged for discussion" in calcium
     status = content.split("## Record Status", 1)[1].split("## ", 1)[0]
-    assert "Sources disagree: [[Records/dummy_alice/Reports/lab-conflicts|Lab conflicts]]" in status
+    assert "Sources disagree: [[dummy_alice/lab-conflicts|Lab conflicts]]" in status
     assert "Medication conflicts" not in status
     front_matter = yaml.safe_load(content.split("---\n", 2)[1])
     assert "question_buckets" not in front_matter
@@ -264,9 +261,7 @@ def test_packet_carries_calcium_and_record_status_without_generated_questions(
 
 def test_packet_states_missing_inputs_instead_of_failing(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
-    reports_dir = vault_root / "Records" / "dummy_alice" / "Reports"
     _write_person_note(vault_root, "dummy_alice", relationships=[])
-    reports_dir.mkdir(parents=True)
 
     packet_path = write_doctor_visit_packet(
         _conn(vault_root),
@@ -303,76 +298,41 @@ def test_write_doctor_visit_packet_collision_suffix(tmp_path: Path) -> None:
     assert second.name == "20230507-020000-doctor-visit-packet-2.md"
 
 
-def test_write_doctor_visit_packets_index_and_reports_index_include_nested_links(
-    tmp_path: Path,
-) -> None:
-    vault_root = tmp_path / "vault"
-    reports_dir = _scaffold_reports(vault_root)
-
-    packet_path = write_doctor_visit_packet(
-        _conn(vault_root),
-        vault_root,
-        "dummy_alice",
-        generated_at=datetime(2023, 5, 7, 3, 0, 0, tzinfo=UTC),
-    )
-
-    top_index = reports_dir / "_index.md"
-    nested_index = reports_dir / "doctor-visit-packets" / "_index.md"
-    top_content = top_index.read_text(encoding="utf-8")
-    nested_content = nested_index.read_text(encoding="utf-8")
-    assert "[[doctor-visit-packets/_index|Doctor visit packets]]" in top_content
-    assert f"[[{packet_path.stem}]]" in nested_content
-
-
-def test_top_level_reports_index_keeps_nested_packet_link_after_report_regeneration(
+def test_person_page_links_new_packet_and_keeps_it_after_report_regeneration(
     tmp_path: Path,
 ) -> None:
     vault_root = tmp_path / "vault"
     person_id = "dummy_alice"
-    _write_person_note(vault_root, person_id, relationships=[])
-    reports_dir = vault_root / "Records" / person_id / "Reports"
-    reports_dir.mkdir(parents=True, exist_ok=True)
-    _write_report(
-        reports_dir,
-        "current-medications.md",
-        "current_medications",
-        "Current Medications",
-        "## Prescriptions\n\n_None recorded._\n",
-    )
-    _write_report(
-        reports_dir,
-        "latest-lab-results.md",
-        "latest_lab_results",
-        "Latest Lab Results",
-        "## Results\n\n_No labs recorded._\n",
-    )
-    write_category_index_note(reports_dir, person_id, "Reports", display_name="Dummy Alice Example")
+    reports_dir = _scaffold_reports(vault_root, person_id)
 
-    write_doctor_visit_packet(
+    packet_path = write_doctor_visit_packet(
         _conn(vault_root),
         vault_root,
         person_id,
-        generated_at=datetime(2023, 5, 7, 4, 0, 0, tzinfo=UTC),
+        generated_at=datetime(2023, 5, 7, 3, 0, 0, tzinfo=UTC),
     )
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-    replace_history_record(
-        conn,
-        {
-            "source_path": f"data/processed/{person_id}/History/visit.pdf",
-            "event_date": "2023-01-15",
-            "person_id": person_id,
-            "source_file_name": "visit.pdf",
-            "title": "Annual Visit",
-            "verification_status": "accepted",
-        },
-    )
-    write_medical_history_summary_report(conn, vault_root, person_id)
+    page = reports_dir / f"{person_id}.md"
+    packet_link = f"[[doctor-visit-packets/{packet_path.stem}|Visit packet 2023-05-07 03:00 UTC]]"
+    assert packet_link in page.read_text(encoding="utf-8")
+    assert not (reports_dir / "doctor-visit-packets" / "_index.md").exists()
 
-    top_index = reports_dir / "_index.md"
-    top_content = top_index.read_text(encoding="utf-8")
-    assert "[[medical-history-summary|Medical history summary]]" in top_content
-    assert "[[doctor-visit-packets/_index|Doctor visit packets]]" in top_content
+    with closing(_conn(vault_root)) as conn:
+        replace_history_record(
+            conn,
+            {
+                "source_path": f"data/processed/{person_id}/History/visit.pdf",
+                "event_date": "2023-01-15",
+                "person_id": person_id,
+                "source_file_name": "visit.pdf",
+                "title": "Annual Visit",
+                "verification_status": "accepted",
+            },
+        )
+        write_medical_history_summary_report(conn, vault_root, person_id)
+
+    content = page.read_text(encoding="utf-8")
+    assert "[[medical-history-summary|Medical history summary]]" in content
+    assert packet_link in content
 
 
 def test_markdown_table_cell_escapes_pipes_and_newlines() -> None:
@@ -398,15 +358,5 @@ def test_packet_output_dir_allowlist_rejects_noncanonical_path(tmp_path: Path) -
         _validate_allowed_packet_dir(
             vault_root,
             "dummy_alice",
-            vault_root / "Records" / "dummy_bob" / "Reports",
+            vault_root / "dummy_bob",
         )
-
-
-def test_write_doctor_visit_packets_index_empty_state(tmp_path: Path) -> None:
-    packet_dir = tmp_path / "vault" / "Records" / "dummy_alice" / "Reports" / "doctor-visit-packets"
-    packet_dir.mkdir(parents=True)
-    index_path = write_doctor_visit_packets_index(
-        packet_dir, "dummy_alice", display_name="Dummy Alice"
-    )
-    content = index_path.read_text(encoding="utf-8")
-    assert "_No doctor-visit packets yet._" in content

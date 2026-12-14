@@ -2,8 +2,8 @@
 
 ```dataview
 TABLE display_name AS "Name", birth_year AS "Birth Year", sex AS "Sex"
-FROM "Persons"
-WHERE person_id
+FROM ""
+WHERE record_type = "person"
 SORT display_name ASC
 ```
 
@@ -14,14 +14,15 @@ TABLE WITHOUT ID
     file.link AS "Person",
     rel.relationship_type AS "Relationship",
     link(rel.target_person_id) AS "Related Person"
-FROM "Persons"
+FROM ""
+WHERE record_type = "person"
 FLATTEN relationships AS rel
-WHERE rel
 SORT display_name ASC
 ```
 
-## Lab Results
+## Reports
 
-Each person's lab results are in their reports: `lab-results.md` (all results,
-newest first) and `flagged-for-discussion.md` (what to raise with a clinician),
-linked from `Records/<person_id>/Reports/_index`.
+Each person has one folder named by their person id. Its person page
+(`<person_id>/<person_id>.md`) links every report: lab results, flagged items
+to raise with a clinician, medications, history, genetics and doctor-visit
+packets.

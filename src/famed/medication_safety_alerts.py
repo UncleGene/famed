@@ -9,9 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from famed.findings_ledger import FINDINGS_LEDGER_PATH, CurrentFinding, active_findings
-from famed.lab_sync import write_category_index_note
 from famed.medication_sync import write_current_medications_report
-from famed.person_sync import load_person, person_display_name
+from famed.person_sync import load_person, person_display_name, refresh_person_page
 from famed.report_rendering import markdown_table_cell, render_yaml_front_matter
 from famed.report_sources import (
     ReportInput,
@@ -21,9 +20,9 @@ from famed.report_sources import (
     needs_review,
     render_findings,
     report_reference_line,
-    reports_dir,
     source_report_paths,
 )
+from famed.vault_layout import person_dir
 
 
 class MedicationSafetyAlertsError(ValueError):
@@ -666,7 +665,7 @@ def render_medication_safety_alerts(
     return (
         f"---\n{render_yaml_front_matter(front_matter)}\n---\n\n"
         f"# Medication Safety Alerts - {display_name}\n\n"
-        "[[_index|<- Reports]]\n\n"
+        f"[[{person_id}|<- {display_name}]]\n\n"
         "> [!warning] Clinical Safety\n"
         "> These are conservative caregiver-prepared review alerts from existing vault "
         "reports and active findings. They are not medical advice, do not recommend "
@@ -712,7 +711,7 @@ def write_medication_safety_alerts(
     generated_at: datetime | None = None,
     conn: sqlite3.Connection,
 ) -> tuple[Path, int]:
-    report_dir = reports_dir(vault_root, person_id)
+    report_dir = person_dir(vault_root, person_id)
     if not report_dir.is_dir():
         raise MedicationSafetyAlertsError(f"reports directory not found for {person_id}")
     if load_person(conn, person_id) is None:
@@ -745,11 +744,5 @@ def write_medication_safety_alerts(
         ),
         encoding="utf-8",
     )
-    write_category_index_note(
-        report_dir,
-        person_id,
-        "Reports",
-        note_label="report",
-        display_name=display_name,
-    )
+    refresh_person_page(conn, vault_root, person_id)
     return report_path, len(_relevant_findings(findings, person_id))

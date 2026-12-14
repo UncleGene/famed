@@ -16,8 +16,7 @@ from typing import Any
 from famed.carrier_screening import CarrierGeneResult, build_carrier_screening_results
 from famed.dna_sync import provider_label
 from famed.findings_ledger import mark_orphaned_findings_stale
-from famed.lab_sync import write_category_index_note
-from famed.person_sync import person_display_name
+from famed.person_sync import person_display_name, refresh_person_page
 from famed.pgx_coverage import (
     GeneResult,
     build_gene_results,
@@ -25,6 +24,7 @@ from famed.pgx_coverage import (
     record_pgx_coverage_findings,
 )
 from famed.report_rendering import markdown_table_cell, render_yaml_front_matter
+from famed.vault_layout import person_dir
 
 GENETICS_FILENAME = "genetics.md"
 
@@ -152,7 +152,7 @@ def render_genetics_report(
         [
             "",
             "## Genetic Risk Flags\n",
-            f"See [[Records/{person_id}/Reports/health-advisory#Genetic Risk Flags"
+            f"See [[{person_id}/health-advisory#Genetic Risk Flags"
             "|Health advisory: genetic risk flags]].",
             "",
         ]
@@ -174,9 +174,9 @@ def write_genetics_report(
     used to record; finding identities do not depend on the cited report, so
     existing findings carry over (ADR-025 section 3, ADR-031).
     """
-    reports_dir = vault_root / "Records" / person_id / "Reports"
+    reports_dir = person_dir(vault_root, person_id)
     report_path = reports_dir / GENETICS_FILENAME
-    relative_path = f"Records/{person_id}/Reports/{GENETICS_FILENAME}"
+    relative_path = f"{person_id}/{GENETICS_FILENAME}"
     imports = _load_imports(conn, person_id)
     if not imports:
         report_path.unlink(missing_ok=True)
@@ -203,9 +203,7 @@ def write_genetics_report(
         ),
         encoding="utf-8",
     )
-    write_category_index_note(
-        reports_dir, person_id, "Reports", note_label="report", display_name=display_name
-    )
+    refresh_person_page(conn, vault_root, person_id)
     if findings_ledger_path is not None:
         record_pgx_coverage_findings(
             findings_ledger_path,

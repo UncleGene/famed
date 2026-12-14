@@ -16,6 +16,7 @@ from famed.findings_ledger import FINDINGS_LEDGER_PATH
 from famed.person_sync import validate_vault_notes
 from famed.rebuild_vault import RebuildError
 from famed.reprocess_sources import restore_person_vault_tree, snapshot_person_vault_tree
+from famed.vault_layout import PLACEHOLDER_SUFFIX
 
 AUDIT_SCHEMA = "rebuild-diff-v1"
 SAMPLE_LIMIT = 10
@@ -621,11 +622,11 @@ def _markdown_difference_kind(working: bytes, redriven: bytes) -> str:
 def _vault_category(path: str) -> str:
     if path.startswith(".obsidian/") or path in {".DS_Store", "famed.db"}:
         return "operational_metadata"
-    if "/Reports/" in f"/{path}" or path.startswith("Reports/"):
-        return "derived_artifact"
-    if Path(path).name == "_index.md":
-        return "derived_artifact"
-    return "canonical_data"
+    # The vault holds only generated files (ADR-045); review placeholders mark
+    # retained sources still awaiting extraction and are triaged as data.
+    if path.endswith(PLACEHOLDER_SUFFIX):
+        return "canonical_data"
+    return "derived_artifact"
 
 
 def _vault_triage(path: str, note_path: Path) -> tuple[str, str]:

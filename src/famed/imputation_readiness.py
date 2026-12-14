@@ -11,6 +11,7 @@ from typing import Any, Literal
 
 from famed.dna_sync import DEFAULT_IMPUTED_QUALITY_FLOOR
 from famed.report_rendering import markdown_table_cell, render_yaml_front_matter
+from famed.vault_layout import person_dir
 
 ReadinessState = Literal[
     "no DNA data",
@@ -64,14 +65,11 @@ def validate_imputation_person_id(person_id: str) -> None:
 
 def _reports_dir(vault_root: Path, person_id: str) -> Path:
     validate_imputation_person_id(person_id)
-    records_root = (vault_root / "Records").resolve()
-    person_root = vault_root / "Records" / person_id
-    if person_root.exists() and not person_root.resolve().is_relative_to(records_root):
-        raise ImputationReadinessError("report output must stay under Records/<person_id>/Reports")
-    reports_dir = person_root / "Reports"
-    if reports_dir.exists() and not reports_dir.resolve().is_relative_to(records_root):
-        raise ImputationReadinessError("report output must stay under Records/<person_id>/Reports")
-    return reports_dir
+    vault = vault_root.resolve()
+    folder = person_dir(vault_root, person_id)
+    if folder.exists() and folder.resolve().parent != vault:
+        raise ImputationReadinessError("report output must stay in the vault's <person_id>/ folder")
+    return folder
 
 
 def build_imputation_readiness(

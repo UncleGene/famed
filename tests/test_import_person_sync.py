@@ -19,8 +19,7 @@ def test_import_person_merges_relationships_already_in_famed_db(
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     vault_root = tmp_path / "famed-vault"
-    persons_dir = vault_root / "Persons"
-    persons_dir.mkdir(parents=True)
+    vault_root.mkdir()
     db_path = data_dir / "famed.db"
     with sqlite3.connect(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
@@ -57,7 +56,7 @@ def test_import_person_merges_relationships_already_in_famed_db(
 
     assert import_person.main() == 0
 
-    note_content = (persons_dir / "dummy_alice.md").read_text(encoding="utf-8")
+    note_content = (vault_root / "dummy_alice" / "dummy_alice.md").read_text(encoding="utf-8")
     assert "target_person_id: dummy_bob" in note_content
     assert "target_person_id: dummy_carol" in note_content
 

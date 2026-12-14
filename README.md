@@ -119,8 +119,8 @@ python scripts/setup.py               # creates the vault, database, and folders
 | `data/backups/`, `data/exports/` | Automatic database copies, a readable list of your entered facts (refreshed on each update or correction), and the reviewed decision bundle that replay needs |
 
 All of these are git-ignored. On an existing vault, setup also backs up and
-retires legacy lab, medication, vitals, immunization and History record notes, and moves medication review
-placeholders into each person's History folder. On Linux, or to skip the macOS
+retires legacy lab, medication, vitals, immunization and History record notes, and moves an
+older `Persons/` + `Records/` vault into one `<person_id>/` folder per person. On Linux, or to skip the macOS
 Keychain step, use
 `python scripts/setup.py --skip-keychain`. To check dependencies at any time:
 `python scripts/setup.py --check` (add `--skip-keychain` on Linux).
@@ -165,9 +165,9 @@ example `parent:dummy_alice`), then ask:
 Use fm-ingest-inbox to process my inbox.
 ```
 
-Each person is stored in `famed.db` and gets a generated page in
-`famed-vault/Persons/`, a record folder in
-`famed-vault/Records/<person_id>/`, and a drop folder `data/inbox/<person_id>/`.
+Each person is stored in `famed.db` and gets a folder `famed-vault/<person_id>/`
+holding a generated person page that links every report, and a drop folder
+`data/inbox/<person_id>/`.
 Relationships are mirrored automatically. Details:
 [how-to-add-a-family-member.md](docs/procedures/how-to-add-a-family-member.md).
 
@@ -188,8 +188,9 @@ reason.
 
 ### 3. Read the record
 
-In Obsidian, open a person's note and follow the links to Reports (lab results,
-current medications and the other reports), History, and Genes.
+In Obsidian, open a person's page `<person_id>/<person_id>.md` and follow its
+grouped links to the reports (lab results, current medications and the others),
+doctor-visit packets and exports.
 
 ## Everyday Workflows
 

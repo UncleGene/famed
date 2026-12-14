@@ -36,7 +36,7 @@ metadata:
    python scripts/generate_genetics.py --person-id <person_id>
    ```
 
-3. Inspect `Records/<person_id>/Reports/genetics.md`. The helper also records the
+3. Inspect `<person_id>/genetics.md`. The helper also records the
    deterministic, source-cited PGx findings in `ledger/findings.jsonl`; repeat runs
    do not append duplicate active findings.
 4. Report:

@@ -38,7 +38,7 @@ metadata:
    python scripts/generate_prs_validation.py --person-id <person_id> --model-path <model.json>
    ```
 
-4. Inspect `Records/<person_id>/Reports/prs-validation.md`.
+4. Inspect `<person_id>/prs-validation.md`.
 5. Report:
    - Report path
    - Validation state
@@ -49,7 +49,7 @@ metadata:
 # Skeptic pass
 - Stop if the user DB is missing or does not hold the person, or the local model file is missing.
 - Stop if the model package lacks pinned score ID, source, release, genome build, trait, development/validation population, published metrics, license, variant weights, or effect/other alleles.
-- Stop if the report would be written outside `Records/<person_id>/Reports/`.
+- Stop if the report would be written outside `<person_id>/`.
 - Do not surface rsIDs, genotype values, variant weights, source file paths, dates, person names, or bulk DNA data.
 - Treat missing variants and coverage as descriptive unless the pinned source model supplies its own thresholds.
 - Do not infer risk, disease probability, ancestry, clinical action, percentile, confidence interval, calibration, or treatment relevance from validation metadata.

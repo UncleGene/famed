@@ -50,12 +50,9 @@ from famed.immunization_sync import (
     immunization_row_id,
     normalize_vaccine_name,
 )
-from famed.lab_sync import write_category_index_note
 from famed.medication_sync import write_current_medications_report
 from famed.person_sync import (
-    category_placeholder_note_path,
     load_persons,
-    person_display_name,
     write_person_page,
 )
 from famed.record_tables import (
@@ -69,6 +66,7 @@ from famed.record_tables import (
 from famed.storage_contract import AUDIT_RECORD_NOTE_RETIRED, STATE_PROCESSED, log_audit_event
 from famed.user_fact_migration import _split, _table_rows
 from famed.user_facts import add_lab_source_remark
+from famed.vault_layout_migration import migrate_vault_layout
 
 RETIRED_FOLDERS = ("Labs", "Medications", "Vitals", "Immunizations")
 HISTORY_TEMPLATE = Path("Records/_person_id/History/_template.md")
@@ -423,9 +421,8 @@ def _check_note(
 
 
 def _medication_placeholder_destination(path: Path, vault_root: Path) -> Path:
-    destination = category_placeholder_note_path(
-        path.parent.parent, "Medications", path.stem.removesuffix("-placeholder")
-    )
+    stem = path.stem.removesuffix("-placeholder")
+    destination = path.parent.parent / "History" / f"{stem}-medications-placeholder.md"
     if destination.is_symlink() or (
         destination.exists()
         and (not destination.is_file() or destination.read_bytes() != path.read_bytes())
@@ -518,28 +515,19 @@ def retire_record_notes(
     for path in retired_files:
         path.unlink()
         summary.removed_files.append(path)
-    history_dirs = {destination.parent for destination in placeholders.values()}
-    history_dirs.update(path.parent for path in retired_history)
-    for history_dir in sorted(history_dirs):
-        person_id = history_dir.parent.name
-        write_category_index_note(
-            history_dir,
-            person_id,
-            "History",
-            display_name=person_display_name(conn, person_id),
-        )
-    _refresh_navigation_and_reports(
-        conn, vault_root, summary.person_ids, summary.history_person_ids
-    )
+    # Reports are regenerated only in person folders, so the legacy tree moves first.
+    migrate_vault_layout(conn, vault_root, backup_dir)
+    refresh_record_reports(conn, vault_root, summary.person_ids, summary.history_person_ids)
     return summary
 
 
-def _refresh_navigation_and_reports(
+def refresh_record_reports(
     conn: sqlite3.Connection,
     vault_root: Path,
     person_ids: set[str],
     history_person_ids: set[str],
 ) -> None:
+    """Regenerate person pages and the lab, medication and History report cascades."""
     for person in load_persons(conn).values():
         write_person_page(vault_root, person)
     for person_id in sorted(person_ids | history_person_ids):

@@ -11,7 +11,6 @@ from typing import Any
 from famed.person_sync import (
     PersonSyncError,
     ensure_person_inbox_scaffold,
-    ensure_person_record_scaffold,
     infer_parent_relationships_from_siblings,
     load_persons,
     merge_relationships,
@@ -214,7 +213,6 @@ def main() -> int:
                 store_person(conn, changed_person)
             conn.commit()
         for changed_person in changed:
-            ensure_person_record_scaffold(vault_root, changed_person["person_id"])
             ensure_person_inbox_scaffold(inbox_root, changed_person["person_id"])
             write_person_page(vault_root, changed_person)
     except (OSError, sqlite3.Error, PersonSyncError) as exc:

@@ -68,7 +68,7 @@ Rules:
 
 - Source files remain locally available for reprocessing until the user deletes them.
 - `famed.db` is the canonical store; the Obsidian vault holds reports and person pages generated from it.
-- Reports, person pages, category hubs, and stale-state markers are regenerated from `famed.db` and never read back as authority.
+- Reports, person pages, and stale-state markers are regenerated from `famed.db` and never read back as authority.
 - Ambiguity a source cannot settle halts the affected record and requires user resolution or quarantine.
 - Non-interactive runs skip or quarantine unresolved ambiguity rather than auto-picking a winner.
 

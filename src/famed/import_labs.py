@@ -35,7 +35,6 @@ from famed.lab_sync import (
     source_file_checksum,
 )
 from famed.person_sync import (
-    ensure_person_record_scaffold,
     person_is_stored,
 )
 from famed.reference_cache import load_loinc_index, lookup_loinc_code
@@ -2060,7 +2059,6 @@ def persist_lab_rows(
     (same person_id, test_name, observed_at, value) is skipped; ``dedup_stats``
     and the audit event below make that outcome discoverable instead of silent.
     """
-    ensure_person_record_scaffold(vault_root, person_id)
 
     # ADR-035: drop non-result narrative rows (instrument lot numbers,
     # kit expiration dates, internal-control flags) before persistence.
@@ -2088,7 +2086,7 @@ def persist_lab_rows(
                 continue
             mark_dependent_output_stale(
                 conn,
-                output_path=f"Records/{person_id}/Reports/{output_name}",
+                output_path=f"{person_id}/{output_name}",
                 reason="retained lab source reprocessed",
                 source_path=processed_source_path,
                 person_id=person_id,

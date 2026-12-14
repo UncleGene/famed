@@ -47,7 +47,7 @@ from famed.immunization_sync import (
     persist_immunization_rows,
     validate_immunization_rows_for_persistence,
 )
-from famed.lab_sync import log_ingestion_event, source_file_checksum, write_category_index_note
+from famed.lab_sync import log_ingestion_event, source_file_checksum
 from famed.medication_sync import (
     MedicationSyncError,
     build_supplement_extraction,
@@ -61,11 +61,10 @@ from famed.medication_sync import (
 )
 from famed.person_sync import (
     apply_relationship_closure,
-    category_placeholder_note_path,
     check_relationship_age_plausibility,
     create_person_interactive,
-    ensure_person_record_scaffold,
     load_persons,
+    refresh_person_page,
     store_person,
     write_person_page,
 )
@@ -82,6 +81,7 @@ from famed.storage_contract import (
     configured_storage_roots,
     log_audit_event,
 )
+from famed.vault_layout import PLACEHOLDER_SUFFIX, person_dir, placeholder_note_path
 from famed.vital_sync import (
     persist_vital_rows,
     vital_document_date,
@@ -1368,14 +1368,9 @@ def _execute_dna_route(route: InboxRoute, root: Path) -> InboxExecution:
             processed_source_str = str(processed_dest.relative_to(root))
             variant_count = persist_dna_source(
                 conn,
-                vault_root,
                 person_id=person_id,
                 source_path=route.source_path,
                 canonical_source_path=processed_source_str,
-                source_file_name=route.source_path.name,
-                note_name=(
-                    f"{today}-{import_labs.slugify_filename(route.source_path.stem)}-dna.md"
-                ),
                 imported_at=today,
                 provider=provider,
             )
@@ -1467,7 +1462,7 @@ def _execute_medication_csv_route(route: InboxRoute, root: Path) -> InboxExecuti
                 source_type=source_type,
                 rows=rows,
             )
-            _delete_superseded_placeholder(vault_root, person_id, "History", source_file)
+            _delete_superseded_placeholder(conn, vault_root, person_id, source_file)
             conn.commit()
             return InboxExecution(
                 route=route,
@@ -2114,7 +2109,7 @@ def _process_medication_fact_extraction(
                 source_type=source_type,
                 rows=rows,
             )
-            _delete_superseded_placeholder(vault_root, person_id, "History", source_file)
+            _delete_superseded_placeholder(conn, vault_root, person_id, source_file)
             conn.commit()
             return processed_source_path
         except (OSError, sqlite3.Error, MedicationSyncError) as exc:
@@ -2232,14 +2227,12 @@ def _process_multi_category_placeholder_source(route: InboxRoute, root: Path) ->
     source_path = str(retained_source.relative_to(root))
     source_type = route.source_path.suffix.lower().lstrip(".") or "file"
 
-    ensure_person_record_scaffold(vault_root, route.person_id)
     note_paths = []
     for category_dir_name in category_dir_names:
-        note_path = category_placeholder_note_path(
-            vault_root / "Records" / route.person_id, category_dir_name, retained_source.stem
+        note_path = placeholder_note_path(
+            vault_root, route.person_id, category_dir_name, retained_source.stem
         )
-        category_dir = note_path.parent
-        category_dir.mkdir(parents=True, exist_ok=True)
+        note_path.parent.mkdir(parents=True, exist_ok=True)
         _write_placeholder_note(
             note_path,
             person_id=route.person_id,
@@ -2248,16 +2241,11 @@ def _process_multi_category_placeholder_source(route: InboxRoute, root: Path) ->
             source_file_name=retained_source.name,
             source_type=source_type,
         )
-        display_name = (
-            _household_persons(root).get(route.person_id, {}).get("display_name", route.person_id)
-        )
-        write_category_index_note(
-            category_dir, route.person_id, category_dir.name, display_name=display_name
-        )
         note_paths.append(str(note_path.relative_to(vault_root)))
 
     message = f"placeholder notes: {', '.join(note_paths)}"
     with sqlite3.connect(db_path) as conn:
+        refresh_person_page(conn, vault_root, route.person_id)
         log_ingestion_event(
             conn,
             source_type=source_type,
@@ -2313,12 +2301,10 @@ def _process_placeholder_source(route: InboxRoute, root: Path) -> str:
     source_path = str(retained_source.relative_to(root))
     source_type = route.source_path.suffix.lower().lstrip(".") or "file"
 
-    ensure_person_record_scaffold(vault_root, route.person_id)
-    note_path = category_placeholder_note_path(
-        vault_root / "Records" / route.person_id, category_dir_name, retained_source.stem
+    note_path = placeholder_note_path(
+        vault_root, route.person_id, category_dir_name, retained_source.stem
     )
-    category_dir = note_path.parent
-    category_dir.mkdir(parents=True, exist_ok=True)
+    note_path.parent.mkdir(parents=True, exist_ok=True)
     _write_placeholder_note(
         note_path,
         person_id=route.person_id,
@@ -2327,15 +2313,10 @@ def _process_placeholder_source(route: InboxRoute, root: Path) -> str:
         source_file_name=retained_source.name,
         source_type=source_type,
     )
-    display_name = (
-        _household_persons(root).get(route.person_id, {}).get("display_name", route.person_id)
-    )
-    write_category_index_note(
-        category_dir, route.person_id, category_dir.name, display_name=display_name
-    )
     note_source_path = str(note_path.relative_to(vault_root))
 
     with sqlite3.connect(db_path) as conn:
+        refresh_person_page(conn, vault_root, route.person_id)
         log_ingestion_event(
             conn,
             source_type=source_type,
@@ -2370,9 +2351,9 @@ def _processed_placeholder_source_path(
 
 
 def _delete_superseded_placeholder(
+    conn: sqlite3.Connection,
     vault_root: Path,
     person_id: str,
-    category_dir: str,
     source_file: Path,
 ) -> None:
     """Delete any category_placeholder note whose source_path matches source_file.
@@ -2381,7 +2362,7 @@ def _delete_superseded_placeholder(
     linger in the vault alongside the authoritative canonical note.
     """
     source_path_str = str(source_file)
-    candidates = (vault_root / "Records" / person_id / category_dir).glob("*-placeholder.md")
+    candidates = person_dir(vault_root, person_id).glob(f"*{PLACEHOLDER_SUFFIX}")
     for candidate in candidates:
         try:
             text = candidate.read_text(encoding="utf-8")
@@ -2389,6 +2370,7 @@ def _delete_superseded_placeholder(
             continue
         if "record_type: category_placeholder" in text and source_path_str in text:
             candidate.unlink(missing_ok=True)
+    refresh_person_page(conn, vault_root, person_id)
 
 
 def _write_placeholder_note(
