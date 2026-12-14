@@ -85,7 +85,7 @@ data/inbox/<person>/  ──►  your AI agent runs fm-ingest-inbox
 ## Requirements
 
 - macOS (recommended) or Linux, Python 3.11+.
-- [Obsidian](https://obsidian.md) with the **Dataview** community plugin.
+- [Obsidian](https://obsidian.md) to read the generated vault (no plugins needed).
 - An AI coding agent that can read repository skills, for example
   [Claude Code](https://claude.com/claude-code), Codex CLI, or Gemini CLI.
 - Optional: [Tesseract](https://github.com/tesseract-ocr/tesseract) for scanned
@@ -125,8 +125,7 @@ Keychain step, use
 `python scripts/setup.py --skip-keychain`. To check dependencies at any time:
 `python scripts/setup.py --check` (add `--skip-keychain` on Linux).
 
-Then open Obsidian, choose **Open folder as vault**, select `famed-vault/`, and
-enable the Dataview plugin.
+Then open Obsidian, choose **Open folder as vault**, and select `famed-vault/`.
 
 ### Reference data (recommended)
 

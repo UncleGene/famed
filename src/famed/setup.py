@@ -233,7 +233,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Run dependency/plugin readiness checks only.",
+        help="Run dependency readiness checks only.",
     )
     parser.add_argument(
         "--skip-keychain",
@@ -548,13 +548,6 @@ def _python_pkg_status(dist_name: str, min_version: str) -> tuple[str, str]:
     return "OK", f"installed {installed}"
 
 
-def _dataview_status(vault_root: Path) -> tuple[str, str]:
-    plugin_dir = vault_root / ".obsidian" / "plugins" / "dataview"
-    if plugin_dir.exists():
-        return "OK", f"found at {plugin_dir}"
-    return "MISSING", "install Obsidian Dataview plugin in this vault"
-
-
 def _keychain_status(skip_keychain: bool) -> tuple[str, str]:
     if skip_keychain:
         return "OK", "skipped by --skip-keychain"
@@ -644,7 +637,7 @@ def _reference_cache_status() -> tuple[str, str]:
         return "MISSING", f"could not determine cache status: {exc}"
 
 
-def run_dependency_check(vault_root: Path, skip_keychain: bool) -> int:
+def run_dependency_check(skip_keychain: bool) -> int:
     checks: list[dict[str, Any]] = [
         {
             "name": "PyYAML",
@@ -657,12 +650,6 @@ def run_dependency_check(vault_root: Path, skip_keychain: bool) -> int:
             "required_for": "PDF import",
             "failure_mode": "Block",
             "status": _python_pkg_status("pypdf", "4.3.0"),
-        },
-        {
-            "name": "Obsidian Dataview plugin",
-            "required_for": "Vault browsing",
-            "failure_mode": "Block",
-            "status": _dataview_status(vault_root),
         },
         {
             "name": "macOS Keychain",
@@ -714,7 +701,7 @@ def main() -> int:
     db_path = (root / args.db_path).resolve()
 
     if args.check:
-        return run_dependency_check(vault_root, skip_keychain=args.skip_keychain)
+        return run_dependency_check(skip_keychain=args.skip_keychain)
 
     vault_root.mkdir(parents=True, exist_ok=True)
     ensure_data_directories(root)
@@ -815,7 +802,7 @@ def main() -> int:
     print(f"Vault: {vault_root}")
     print(f"Database: {db_path}")
     print(keychain_status)
-    return run_dependency_check(vault_root, skip_keychain=args.skip_keychain)
+    return run_dependency_check(skip_keychain=args.skip_keychain)
 
 
 if __name__ == "__main__":

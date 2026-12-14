@@ -229,13 +229,13 @@ Status: accepted | Related REQs: REQ-001, REQ-003, REQ-004, REQ-006, REQ-008, RE
 Status: accepted | Related REQs: REQ-017, REQ-019, REQ-020
 
 ### Decision
-- **Stack:** Python, SQLite (standard-library `sqlite3`), Obsidian with Dataview,
+- **Stack:** Python, SQLite (standard-library `sqlite3`), Obsidian (no plugins),
   macOS Keychain for secrets. Orchestration frameworks, retrieval libraries,
   medical NLP toolkits, and a web frontend are not adopted; each needs its own
   decision when a concrete need appears.
 - **Readiness check:** `python scripts/setup.py --check` reports `OK`,
   `MISSING`, or `OUTDATED` per dependency with remediation. Required items
-  (Python packages, Dataview, Keychain) block; optional tools (Tesseract OCR,
+  (Python packages, Keychain) block; optional tools (Tesseract OCR,
   PLINK) warn.
 - **Performance budget:** on a recent Apple Silicon laptop, an interactive query
   stays within p95 ≤ 10 s for up to 10 people, 100k lab rows, and one DNA profile
@@ -271,8 +271,8 @@ Status: accepted | Related REQs: REQ-006
 - YAML front matter holds compact metadata only (`person_id`, dates, tags,
   categories, status, source references). No embedded JSON blobs.
 - Substantive content lives in the Markdown body.
-- Metadata stays flat or shallow for Dataview and deterministic validation.
-- Every vault note is generated (reports, person pages, indexes) and idempotent:
+- Metadata stays flat or shallow for deterministic validation.
+- Every vault note is generated (reports and person pages) and idempotent:
   it is regenerated in place and holds no user-authored section.
 
 ---

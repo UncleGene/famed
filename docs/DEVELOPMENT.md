@@ -77,7 +77,7 @@ famed-specific review gates are in [AGENTS.md](../AGENTS.md).
 |---|---|
 | Language | Python 3.11+ (`PyYAML`, `pypdf`; optional `pytesseract`/`Pillow` for OCR) |
 | Storage | SQLite via the standard-library `sqlite3` module |
-| Vault | Obsidian + Dataview |
+| Vault | Obsidian (no plugins) |
 | Secrets | macOS Keychain (setup creates a placeholder slot; `--skip-keychain` elsewhere) |
 | AI | The executing agent; no provider SDKs in the runtime (ADR-013) |
 | Optional tools | Tesseract OCR; PLINK for advanced genetics workflows |

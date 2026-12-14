@@ -18,7 +18,7 @@ person pages generated from it.
 | Data | Retained source files, Obsidian vault, SQLite index, rebuildable reference cache, append-only findings ledger. |
 | Processing | Inbox orchestrator, category handlers, canonicalizers, report generators, vault validators (`src/famed/`). |
 | AI | Business logic skills (`.agents/skills/fm-*`) executed by the live agent. No model-provider layer ships in the runtime (ADR-013). |
-| Interface | Agent skills for every user workflow (ADR-015); Obsidian + Dataview for reading. The vault is also the AI's context for reports and queries (ADR-014). |
+| Interface | Agent skills for every user workflow (ADR-015); Obsidian for reading. The vault is also the AI's context for reports and queries (ADR-014). |
 
 ## Ingestion Pipeline
 
