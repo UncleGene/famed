@@ -86,10 +86,10 @@ def main() -> None:
         retained_decisions = (root / retained_decisions).resolve()
 
     from famed.annotation_cache import REFERENCE_DB_FILENAME
-    from famed.dependent_reports import has_composite_report_surface
     from famed.health_advisory import write_health_advisory
     from famed.history_sync import HistorySyncError, apply_reviewed_archive_labs
     from famed.lab_sync import LabSyncError, write_lab_results_report
+    from famed.person_sync import person_is_stored
     from famed.reprocess_sources import ReprocessError
     from famed.retained_replay import (
         build_retained_reprocess_registry,
@@ -106,7 +106,7 @@ def main() -> None:
         person_id: str,
     ) -> tuple[Path | None, Path | None]:
         trend_path, _ = write_lab_results_report(conn, vault_root, person_id)
-        if not has_composite_report_surface(vault_root, person_id):
+        if not person_is_stored(conn, person_id):
             return trend_path, None
         advisory_path, _ = write_health_advisory(
             vault_root=vault_root,

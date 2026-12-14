@@ -257,15 +257,8 @@ def test_write_report_registers_reports_index(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
     person_dir = vault_root / "Records" / "dummy_alice" / "Reports"
     person_dir.mkdir(parents=True)
-    (vault_root / "Persons").mkdir(parents=True)
-    (vault_root / "Persons" / "dummy_alice.md").write_text(
-        "---\n"
-        "person_id: dummy_alice\n"
-        "record_type: person\n"
-        "display_name: Dummy Alice Example\n"
-        "---\n"
-        "# Dummy Alice Example\n",
-        encoding="utf-8",
+    conn.execute(
+        "INSERT INTO persons (id, display_name) VALUES ('dummy_alice', 'Dummy Alice Example')"
     )
 
     report_path, validation = write_prs_validation_report(
@@ -293,14 +286,12 @@ def test_cli_writes_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     conn = sqlite3.connect(db_path)
     conn.executescript(SCHEMA_SQL)
     _insert_genotype(conn, "dummy_alice", "rs100")
+    conn.execute(
+        "INSERT INTO persons (id, display_name) VALUES ('dummy_alice', 'Dummy Alice Example')"
+    )
     conn.commit()
     conn.close()
     vault_root = tmp_path / "vault"
-    (vault_root / "Persons").mkdir(parents=True)
-    (vault_root / "Persons" / "dummy_alice.md").write_text(
-        "---\nperson_id: dummy_alice\nrecord_type: person\n---\n# Dummy Alice Example\n",
-        encoding="utf-8",
-    )
     monkeypatch.setattr(
         "sys.argv",
         [
@@ -324,14 +315,12 @@ def test_cli_rejects_missing_model(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     db_path = tmp_path / "famed.db"
     conn = sqlite3.connect(db_path)
     conn.executescript(SCHEMA_SQL)
+    conn.execute(
+        "INSERT INTO persons (id, display_name) VALUES ('dummy_alice', 'Dummy Alice Example')"
+    )
     conn.commit()
     conn.close()
     vault_root = tmp_path / "vault"
-    (vault_root / "Persons").mkdir(parents=True)
-    (vault_root / "Persons" / "dummy_alice.md").write_text(
-        "---\nperson_id: dummy_alice\nrecord_type: person\n---\n# Dummy Alice Example\n",
-        encoding="utf-8",
-    )
     monkeypatch.setattr(
         "sys.argv",
         [

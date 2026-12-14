@@ -22,12 +22,12 @@ metadata:
 - Do not use when the user asks about a report that needs regenerating; run the relevant ingestion or sync workflow first.
 
 # Inputs
-- `person_id` - required. The vault person identifier, for example `dummy_alice`. If unknown, ask the user or enumerate available IDs with `list_person_ids`.
+- `person_id` - required. The person identifier, for example `dummy_alice`. If unknown, ask the user or enumerate stored IDs with `list_person_ids(conn)`.
 - `question` - required. The plain-language question to answer.
 - Local repo with `famed-vault/` and `data/famed.db` available.
 
 # Procedure
-1. Verify the person exists in `famed-vault/Persons/<person_id>.md`. If not found, list available person IDs and ask the user to clarify.
+1. Verify the person exists in `famed.db` (the `persons` table); the helper stops if not. If not found, list available person IDs and ask the user to clarify.
 2. Read `docs/references/model-capability-matrix.md` and apply its live-agent-session rule: the agent executing this skill performs the C3 reasoning itself and does not invoke a separately configured model.
 3. Assemble the person's context: run `python scripts/query_context.py --person-id <person_id>`. It prints the generated reports first, then the person's lab results, medications and accepted History facts from `famed.db` (ADR-045), each row with its retained source path or user-update key. History facts from notes marked `needs_review` come in a separate block labeled `[UNVERIFIED]`. Do not read record notes under `Labs/`, `Medications/` or `History/` as evidence; the database is the record. Exclude stale artifacts from evidence; mention them only as a coverage gap that may require regeneration.
 4. Check for missing expected reports: `lab-results.md`, `current-medications.md`, and `medical-history-summary.md`. If any are absent, preserve that gap and tell the user before presenting the answer.

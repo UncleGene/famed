@@ -17,17 +17,12 @@ from famed.imputation_readiness import (
     render_imputation_readiness_report,
     validate_imputation_person_id,
 )
-from famed.person_sync import load_person_display_name
+from famed.person_sync import load_person, person_display_name
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Generate a DNA imputation-readiness report.")
     parser.add_argument("--person-id", required=True, help="Vault person_id to report on.")
-    parser.add_argument(
-        "--vault-path",
-        default="famed-vault",
-        help="Path to the Obsidian vault (default: famed-vault).",
-    )
     parser.add_argument(
         "--db-path",
         default="data/famed.db",
@@ -38,7 +33,6 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    vault_root = Path(args.vault_path)
     db_path = Path(args.db_path)
     try:
         validate_imputation_person_id(args.person_id)
@@ -46,26 +40,26 @@ def main() -> int:
         print(f"Invalid person_id: {exc}", file=sys.stderr)
         return 1
 
-    person_note = vault_root / "Persons" / f"{args.person_id}.md"
-    if not person_note.is_file():
-        print(f"Person note not found: {person_note}", file=sys.stderr)
-        return 1
     if not db_path.is_file():
         print(f"Database not found: {db_path}", file=sys.stderr)
         return 1
 
     with sqlite3.connect(db_path) as conn:
+        if load_person(conn, args.person_id) is None:
+            print(f"Person not found in famed.db: {args.person_id}", file=sys.stderr)
+            return 1
         try:
             readiness = build_imputation_readiness(conn, args.person_id)
         except ImputationReadinessError as exc:
             print(str(exc), file=sys.stderr)
             return 1
+        display_name = person_display_name(conn, args.person_id)
 
     print(
         render_imputation_readiness_report(
             args.person_id,
             readiness,
-            display_name=load_person_display_name(vault_root, args.person_id),
+            display_name=display_name,
         )
     )
     print(f"State: {readiness.state}")

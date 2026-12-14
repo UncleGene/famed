@@ -25,7 +25,7 @@ metadata:
 - Imported genotype rows for the person, if any.
 
 # Procedure
-1. Verify the person exists in `famed-vault/Persons/<person_id>.md`.
+1. Verify the person exists in `famed.db` (the `persons` table); the helper stops if not.
 2. Invoke the internal helper from the repo root:
 
    ```bash
@@ -41,7 +41,7 @@ metadata:
    - Any missing genome-build or imputation-quality metadata counts
 
 # Skeptic pass
-- Stop if the person note or user DB is missing.
+- Stop if the user DB is missing or does not hold the person.
 - Stop if the helper writes any vault file; readiness output is printed only (ADR-031).
 - Do not surface rsIDs, genotype values, source file paths, or bulk DNA data.
 - Treat direct/genotyped-only consumer data as insufficient for PRS readiness; recommend user-initiated external imputation before PRS work.

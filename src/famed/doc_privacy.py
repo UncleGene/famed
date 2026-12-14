@@ -8,21 +8,31 @@ generic phrasing or the literal ``<person_id>`` placeholder instead.
 from __future__ import annotations
 
 import re
+import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
 
-from famed.person_sync import load_person_display_name
+from famed.person_sync import person_display_name
 from famed.query import list_person_ids
 
 
-def household_name_pattern(vault_root: Path) -> re.Pattern[str] | None:
+def household_name_pattern(db_path: Path) -> re.Pattern[str] | None:
     """Return a case-insensitive whole-word pattern matching any household
-    member's person ID or display name, or ``None`` if the vault has no
-    person notes to check against."""
+    member's person ID or display name, or ``None`` if famed.db holds no
+    people to check against."""
     names: set[str] = set()
-    for person_id in list_person_ids(vault_root):
-        names.add(person_id)
-        names.add(load_person_display_name(vault_root, person_id))
+    if db_path.is_file():
+        with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
+            try:
+                person_ids = list_person_ids(conn)
+            except sqlite3.OperationalError as exc:
+                if "no such table: persons" not in str(exc):
+                    raise
+                person_ids = []
+            for person_id in person_ids:
+                names.add(person_id)
+                names.add(person_display_name(conn, person_id))
     names.discard("")
     if not names:
         return None

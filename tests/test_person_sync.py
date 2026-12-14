@@ -15,10 +15,11 @@ from famed.person_sync import (
     check_relationship_age_plausibility,
     ensure_person_inbox_scaffold,
     infer_parent_relationships_from_siblings,
-    load_person_from_note,
+    load_person,
     load_person_from_yaml,
     load_persons,
     merge_relationships,
+    person_display_name,
     person_payload_from_mapping,
     reciprocal_relationship,
     render_person_note,
@@ -60,36 +61,6 @@ def test_load_person_from_yaml_normalizes_id_and_relationships(tmp_path: Path) -
         {
             "target_person_id": "related-person",
             "relationship_type": "spouse",
-        }
-    ]
-
-
-def test_load_person_from_note_uses_front_matter(tmp_path: Path) -> None:
-    note_path = tmp_path / "dummy_alice.md"
-    note_path.write_text(
-        """---
-person_id: dummy_alice
-display_name: Dummy Alice
-birth_year: 1990
-sex: female
-relationships:
-  - relationship_type: spouse
-    target_person_id: dummy_bob
----
-
-# Dummy Alice
-""",
-        encoding="utf-8",
-    )
-
-    person = load_person_from_note(note_path)
-
-    assert person["person_id"] == "dummy_alice"
-    assert person["display_name"] == "Dummy Alice"
-    assert person["relationships"] == [
-        {
-            "relationship_type": "spouse",
-            "target_person_id": "dummy_bob",
         }
     ]
 
@@ -593,7 +564,10 @@ def test_store_person_round_trips_identity_and_relationships() -> None:
     assert load_persons(conn) == {"dummy_alice": person}
 
     store_person(conn, {**_make_person(), "relationships": []})
-    assert load_persons(conn) == {"dummy_alice": _make_person()}
+    assert load_person(conn, "dummy_alice") == _make_person()
+    assert load_person(conn, "dummy_missing") is None
+    assert person_display_name(conn, "dummy_alice") == "Dummy Alice"
+    assert person_display_name(conn, "dummy_missing") == "dummy_missing"
 
 
 # ---------------------------------------------------------------------------

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from famed import dependent_reports
+from famed.person_sync import person_is_stored, store_person, write_person_page
 from famed.setup import SCHEMA_SQL
 
 # Full DNA-triggered (and household, which runs the DNA cascade per person)
@@ -39,19 +40,18 @@ _CASCADE_FILENAMES: dict[str, str] = {
 _PENDING_REVIEW_FILENAME = "pending-review.md"
 
 
-def _write_person_note(vault_root: Path, person_id: str = "dummy_alice") -> None:
-    person_note = vault_root / "Persons" / f"{person_id}.md"
-    person_note.parent.mkdir(parents=True, exist_ok=True)
-    display_name = person_id.title()
-    person_note.write_text(
-        "---\n"
-        f"person_id: {person_id}\n"
-        "record_type: person\n"
-        f"display_name: {display_name}\n"
-        "---\n"
-        f"# {display_name}\n",
-        encoding="utf-8",
-    )
+def _add_person(conn: sqlite3.Connection, vault_root: Path, person_id: str = "dummy_alice") -> None:
+    """Store the person in famed.db and write its page, as onboarding does."""
+    conn.executescript(SCHEMA_SQL)
+    person = {
+        "person_id": person_id,
+        "display_name": person_id.title(),
+        "birth_year": None,
+        "sex": "unknown",
+        "relationships": [],
+    }
+    store_person(conn, person)
+    write_person_page(vault_root, person)
 
 
 def _patch_first_tier_writers(
@@ -118,7 +118,7 @@ def test_refresh_dna_dependent_reports_writes_full_cascade_in_order(
     ref_db = tmp_path / "reference.db"
     ledger = tmp_path / "ledger.jsonl"
     calls: list[str] = []
-    _write_person_note(vault_root)
+    _add_person(conn, vault_root)
 
     _patch_first_tier_writers(monkeypatch, tmp_path, conn, vault_root, ref_db, ledger, calls)
     _patch_composite_writers(monkeypatch, tmp_path, vault_root, calls)
@@ -145,7 +145,7 @@ def test_refresh_medication_dependent_reports_writes_pgx_and_composite_cascade(
     vault_root = tmp_path / "vault"
     ref_db = tmp_path / "reference.db"
     calls: list[str] = []
-    _write_person_note(vault_root)
+    _add_person(conn, vault_root)
 
     def carrier_writer(*args, **kwargs):
         raise AssertionError("medication changes must not regenerate carrier screening")
@@ -182,7 +182,7 @@ def test_refresh_lab_dependent_reports_writes_full_cascade_in_order(
     vault_root = tmp_path / "vault"
     ref_db = tmp_path / "reference.db"
     calls: list[str] = []
-    _write_person_note(vault_root)
+    _add_person(conn, vault_root)
 
     def make_lab_writer(name: str):
         def writer(*args, **kwargs):
@@ -261,11 +261,10 @@ def test_refresh_medication_dependent_reports_skips_composites_before_person_onb
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Medication data can arrive before the person note is written (path-based
-    inbox routing does not require pre-registration). First-tier reports must
-    still regenerate; composites need identity context they don't have yet and
-    are skipped — not failed — until onboarding writes the note (ADR-025's
-    `has_fhir_export_surface` gating pattern, applied to composites).
+    """Medication data can arrive before the person is stored in famed.db
+    (path-based inbox routing does not require pre-registration). First-tier
+    reports must still regenerate; composites need identity context they don't
+    have yet and are skipped — not failed — until onboarding stores the person.
     """
     conn = sqlite3.connect(":memory:")
     vault_root = tmp_path / "vault"
@@ -273,7 +272,7 @@ def test_refresh_medication_dependent_reports_skips_composites_before_person_onb
     calls: list[str] = []
 
     def fail_if_called(*args, **kwargs):
-        raise AssertionError("composite reports must not run before the person note exists")
+        raise AssertionError("composite reports must not run before the person is stored")
 
     monkeypatch.setattr(
         dependent_reports,
@@ -285,7 +284,7 @@ def test_refresh_medication_dependent_reports_skips_composites_before_person_onb
         "famed.medication_safety_alerts.write_medication_safety_alerts", fail_if_called
     )
 
-    assert not dependent_reports.has_composite_report_surface(vault_root, "dummy_alice")
+    assert not person_is_stored(conn, "dummy_alice")
 
     paths = dependent_reports.refresh_medication_dependent_reports(
         conn, vault_root, "dummy_alice", ref_db_path=ref_db, findings_ledger_path=None
@@ -301,12 +300,8 @@ def test_refresh_derived_reports_for_household_runs_full_cascade_per_person(
 ) -> None:
     conn = sqlite3.connect(":memory:")
     vault_root = tmp_path / "vault"
-    persons_dir = vault_root / "Persons"
-    persons_dir.mkdir(parents=True)
     for person_id in ("dummy_alice", "dummy_bob"):
-        (persons_dir / f"{person_id}.md").write_text(
-            f"---\nperson_id: {person_id}\n---\n# {person_id.title()}\n", encoding="utf-8"
-        )
+        _add_person(conn, vault_root, person_id)
     ref_db = tmp_path / "reference.db"
     calls: list[tuple[str, str]] = []
 
@@ -361,7 +356,7 @@ def test_refresh_derived_reports_for_household_runs_full_cascade_per_person(
     ]
 
 
-def test_refresh_fhir_dependent_export_writes_when_person_note_exists(
+def test_refresh_fhir_dependent_export_writes_when_person_is_stored(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -369,9 +364,6 @@ def test_refresh_fhir_dependent_export_writes_when_person_note_exists(
     conn.execute("CREATE TABLE persons (id TEXT PRIMARY KEY)")
     conn.execute("INSERT INTO persons (id) VALUES ('dummy_alice')")
     vault_root = tmp_path / "vault"
-    person_note = vault_root / "Persons" / "dummy_alice.md"
-    person_note.parent.mkdir(parents=True)
-    person_note.write_text("---\nperson_id: dummy_alice\n---\n# Dummy Alice\n", encoding="utf-8")
     calls: list[tuple[sqlite3.Connection, Path, str]] = []
 
     def fhir_writer(
@@ -390,7 +382,7 @@ def test_refresh_fhir_dependent_export_writes_when_person_note_exists(
     assert calls == [(conn, vault_root, "dummy_alice")]
 
 
-def test_refresh_fhir_dependent_export_skips_unscaffolded_person_note(
+def test_refresh_fhir_dependent_export_skips_person_not_yet_stored(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -401,7 +393,7 @@ def test_refresh_fhir_dependent_export_skips_unscaffolded_person_note(
         passed_vault: Path,
         person_id: str,
     ):
-        raise AssertionError("FHIR export should not run without a person note")
+        raise AssertionError("FHIR export should not run before the person is stored")
 
     monkeypatch.setattr(dependent_reports, "write_fhir_export", fhir_writer)
 
@@ -416,7 +408,8 @@ def test_composite_refresh_removes_retired_report_notes(
 ) -> None:
     """Notes for report types retired by ADR-031 disappear on the next refresh."""
     vault_root = tmp_path / "famed-vault"
-    _write_person_note(vault_root)
+    conn = sqlite3.connect(":memory:")
+    _add_person(conn, vault_root)
     reports_dir = vault_root / "Records" / "dummy_alice" / "Reports"
     reports_dir.mkdir(parents=True, exist_ok=True)
     for filename in dependent_reports.RETIRED_REPORT_FILENAMES:
@@ -424,8 +417,6 @@ def test_composite_refresh_removes_retired_report_notes(
     calls: list[str] = []
     _patch_composite_writers(monkeypatch, tmp_path, vault_root, calls)
 
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
     dependent_reports.refresh_history_dependent_reports(conn, vault_root, "dummy_alice")
 
     assert not [f for f in dependent_reports.RETIRED_REPORT_FILENAMES if (reports_dir / f).exists()]

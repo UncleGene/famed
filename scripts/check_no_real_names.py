@@ -22,9 +22,9 @@ def repo_root() -> Path:
 
 def main() -> int:
     root = repo_root()
-    pattern = household_name_pattern(root / "famed-vault")
+    pattern = household_name_pattern(root / "data" / "famed.db")
     if pattern is None:
-        print("No household members found in famed-vault/Persons; nothing to check.")
+        print("No household members found in data/famed.db; nothing to check.")
         return 0
 
     violations = find_violations_in_tracked_files(root, pattern)

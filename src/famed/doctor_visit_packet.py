@@ -9,13 +9,14 @@ back to it; whole sub-report bodies are never inlined (REQ-016, ADR-031).
 from __future__ import annotations
 
 import re
+import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from famed.lab_sync import lab_range_distance, write_category_index_note
-from famed.person_sync import load_person_display_name, load_person_from_note
+from famed.person_sync import load_person
 from famed.report_rendering import (
     markdown_table_cell,
     render_yaml_front_matter,
@@ -151,11 +152,11 @@ def _table_rows(text: str) -> list[dict[str, str]]:
     return rows
 
 
-def _load_person(vault_root: Path, person_id: str) -> dict[str, Any]:
-    person_note = vault_root / "Persons" / f"{person_id}.md"
-    if not person_note.exists():
-        raise DoctorVisitPacketError(f"person note not found for {person_id}")
-    return load_person_from_note(person_note)
+def _load_person(conn: sqlite3.Connection, person_id: str) -> dict[str, Any]:
+    person = load_person(conn, person_id)
+    if person is None:
+        raise DoctorVisitPacketError(f"person not found in famed.db: {person_id}")
+    return person
 
 
 # ---------------------------------------------------------------------------
@@ -447,6 +448,7 @@ def write_doctor_visit_packets_index(
 
 
 def write_doctor_visit_packet(
+    conn: sqlite3.Connection,
     vault_root: Path,
     person_id: str,
     *,
@@ -456,8 +458,8 @@ def write_doctor_visit_packet(
     if not reports_dir.is_dir():
         raise DoctorVisitPacketError(f"reports directory not found for {person_id}")
 
-    person = _load_person(vault_root, person_id)
-    display_name = load_person_display_name(vault_root, person_id)
+    person = _load_person(conn, person_id)
+    display_name = person["display_name"]
     reports = {
         key: _load_report(vault_root, person_id, key, filename, title)
         for key, filename, title in _SOURCE_REPORTS

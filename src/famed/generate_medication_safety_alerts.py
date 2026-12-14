@@ -41,13 +41,11 @@ def main() -> int:
     vault_root = Path(args.vault_path)
     ledger_path = Path(args.findings_ledger)
     db_path = Path(args.db_path)
-    person_note = vault_root / "Persons" / f"{args.person_id}.md"
-
-    if not person_note.is_file():
-        print(f"Person note not found: {person_note}", file=sys.stderr)
+    if not db_path.is_file():
+        print(f"Database not found: {db_path}", file=sys.stderr)
         return 1
 
-    conn = sqlite3.connect(db_path) if db_path.is_file() else None
+    conn = sqlite3.connect(db_path)
     try:
         report_path, finding_count = write_medication_safety_alerts(
             vault_root,
@@ -59,8 +57,7 @@ def main() -> int:
         print(str(exc), file=sys.stderr)
         return 1
     finally:
-        if conn is not None:
-            conn.close()
+        conn.close()
 
     print(f"Wrote {report_path}")
     print(f"Medication/PGx findings included: {finding_count}")

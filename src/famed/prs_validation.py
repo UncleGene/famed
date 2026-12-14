@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 from famed.imputation_readiness import ImputationReadinessError, validate_imputation_person_id
 from famed.lab_sync import write_category_index_note
-from famed.person_sync import load_person_display_name
+from famed.person_sync import person_display_name
 from famed.report_rendering import markdown_table_cell, render_yaml_front_matter
 
 PRS_VALIDATION_FILENAME = "prs-validation.md"
@@ -385,7 +385,7 @@ def write_prs_validation_report(
     """Write Records/<person_id>/Reports/prs-validation.md and refresh the index."""
     model = load_prs_model(model_path)
     validation = build_prs_validation(conn, person_id, model)
-    display_name = load_person_display_name(vault_root, person_id)
+    display_name = person_display_name(conn, person_id)
     person_reports_dir = _reports_dir(vault_root, person_id)
     person_reports_dir.mkdir(parents=True, exist_ok=True)
     report_path = person_reports_dir / PRS_VALIDATION_FILENAME

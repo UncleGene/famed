@@ -9,8 +9,7 @@ import sqlite3
 from pathlib import Path
 
 from famed.pending_review import refresh_pending_review_reports
-from famed.person_sync import load_person_display_name
-from famed.query import list_person_ids
+from famed.person_sync import load_persons
 
 
 def main() -> int:
@@ -22,22 +21,22 @@ def main() -> int:
     db_path = root / "data" / "famed.db"
     if not db_path.is_file():
         parser.error(f"database does not exist: {db_path}")
-    if not (vault_root / "Persons").is_dir():
-        parser.error(f"configured vault Persons directory does not exist: {vault_root / 'Persons'}")
+    if not vault_root.is_dir():
+        parser.error(f"configured vault does not exist: {vault_root}")
     with sqlite3.connect(db_path) as conn:
         snapshot = refresh_pending_review_reports(
             conn,
             root=root,
             vault_root=vault_root,
         )
-    person_ids = list_person_ids(vault_root)
+        people = load_persons(conn)
     payload = {
         "people": {
             person_id: {
-                "display_name": load_person_display_name(vault_root, person_id),
+                "display_name": people[person_id]["display_name"],
                 "items": [item.as_dict() for item in snapshot.items_for_person(person_id)],
             }
-            for person_id in person_ids
+            for person_id in sorted(people)
         },
         "unresolved": [item.as_dict() for item in snapshot.unresolved_items],
         "unsupported_event_counts": dict(snapshot.unsupported_event_counts),

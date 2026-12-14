@@ -36,7 +36,7 @@ from famed.import_labs import (
 from famed.lab_sync import log_ingestion_event, source_file_checksum, write_category_index_note
 from famed.person_sync import (
     ensure_person_record_scaffold,
-    load_person_display_name,
+    person_display_name,
 )
 from famed.reference_cache import load_rxnorm_index, lookup_rxnorm_cui
 from famed.reprocess_sources import ReprocessError, ReprocessResult, retained_source_reference
@@ -2169,7 +2169,7 @@ def write_current_medications_report(
 
     report_path = person_reports_dir / "current-medications.md"
     report_path.write_text("\n".join(sections), encoding="utf-8")
-    display_name = load_person_display_name(vault_root, person_id)
+    display_name = person_display_name(conn, person_id)
     write_category_index_note(
         person_reports_dir, person_id, "Reports", note_label="report", display_name=display_name
     )
@@ -2645,7 +2645,7 @@ def write_medication_conflicts_report(
     report_path.write_text(
         render_medication_conflicts_report(person_id, conflict_rows), encoding="utf-8"
     )
-    display_name = load_person_display_name(vault_root, person_id)
+    display_name = person_display_name(conn, person_id)
     write_category_index_note(
         person_reports_dir, person_id, "Reports", note_label="report", display_name=display_name
     )

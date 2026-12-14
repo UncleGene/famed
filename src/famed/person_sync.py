@@ -454,17 +454,6 @@ def parse_front_matter(markdown_content: str) -> dict[str, Any]:
     return front_matter
 
 
-def load_person_from_note(path: Path) -> dict[str, Any]:
-    with path.open("r", encoding="utf-8") as handle:
-        content = handle.read()
-
-    front_matter = parse_front_matter(content)
-    if not front_matter.get("person_id"):
-        front_matter["person_id"] = path.stem
-
-    return person_payload_from_mapping(front_matter, str(path))
-
-
 def render_person_note(person: dict[str, Any]) -> str:
     front_matter: dict[str, Any] = {
         "person_id": person["person_id"],
@@ -495,19 +484,6 @@ def render_person_note(person: dict[str, Any]) -> str:
         "Generated from famed.db. Change identity or relationships through the inbox "
         "person YAML or `add_family_member`.\n"
     )
-
-
-def load_person_display_name(vault_root: Path, person_id: str) -> str:
-    """Return the display_name from a person note, falling back to person_id."""
-    person_note = vault_root / "Persons" / f"{person_id}.md"
-    if not person_note.exists():
-        return person_id
-    try:
-        content = person_note.read_text(encoding="utf-8")
-        front_matter = parse_front_matter(content)
-        return str(front_matter.get("display_name") or person_id)
-    except (OSError, PersonSyncError):
-        return person_id
 
 
 def person_page_path(vault_root: Path, person_id: str) -> Path:
@@ -860,7 +836,7 @@ def create_person_interactive(
     if sex is None:
         return None
 
-    relationships = _prompt_relationships(stdin, person_id, vault_root, existing_person_ids)
+    relationships = _prompt_relationships(stdin, person_id, conn, existing_person_ids)
     if relationships is None:
         return None
 
@@ -946,7 +922,7 @@ def _prompt_sex(stdin: object) -> str | None:
 def _prompt_relationships(
     stdin: object,
     person_id: str,
-    vault_root: Path,
+    conn: sqlite3.Connection,
     existing_person_ids: list[str],
 ) -> list[dict[str, str]] | None:
     if not existing_person_ids:
@@ -958,7 +934,7 @@ def _prompt_relationships(
     for other_id in existing_person_ids:
         if other_id == person_id:
             continue
-        other_name = load_person_display_name(vault_root, other_id)
+        other_name = person_display_name(conn, other_id)
         while True:
             try:
                 value = (
@@ -1016,6 +992,32 @@ def load_persons(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
             person["identifiers"] = json.loads(identifiers)
         persons[person_id] = person
     return persons
+
+
+def load_person(conn: sqlite3.Connection, person_id: str) -> dict[str, Any] | None:
+    """Return one person stored in famed.db, or None when there is no such person."""
+    return load_persons(conn).get(person_id)
+
+
+def person_is_stored(conn: sqlite3.Connection, person_id: str) -> bool:
+    """Return whether famed.db holds the person, so identity-bearing outputs
+    (FHIR export, medication safety alerts, health advisory, pending review)
+    can be built. Records can arrive before onboarding; those outputs are then
+    skipped, not failed, until the next refresh after the person is stored.
+    """
+    try:
+        row = conn.execute("SELECT 1 FROM persons WHERE id = ? LIMIT 1", (person_id,)).fetchone()
+    except sqlite3.OperationalError as exc:
+        if "no such table: persons" not in str(exc):
+            raise
+        return False
+    return row is not None
+
+
+def person_display_name(conn: sqlite3.Connection, person_id: str) -> str:
+    """Return the person's display name from famed.db, falling back to person_id."""
+    row = conn.execute("SELECT display_name FROM persons WHERE id = ?", (person_id,)).fetchone()
+    return str(row[0]) if row and row[0] else person_id
 
 
 def store_person(conn: sqlite3.Connection, person: dict[str, Any]) -> None:

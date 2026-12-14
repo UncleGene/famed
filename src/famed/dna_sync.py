@@ -21,7 +21,7 @@ from typing import Any, TextIO
 import yaml
 
 from famed.lab_sync import write_category_index_note
-from famed.person_sync import load_person_display_name
+from famed.person_sync import person_display_name
 
 
 class DnaSyncError(ValueError):
@@ -677,7 +677,7 @@ def persist_dna_source(
         person_id,
         "Genes",
         note_label="DNA profile",
-        display_name=load_person_display_name(vault_root, person_id),
+        display_name=person_display_name(conn, person_id),
     )
     return len(variants)
 

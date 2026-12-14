@@ -192,31 +192,18 @@ class TestFormatQueryContext:
 
 
 class TestListPersonIds:
-    def test_returns_sorted_person_stems(self, tmp_path: Path) -> None:
+    def test_returns_sorted_ids_from_famed_db(self, tmp_path: Path) -> None:
+        conn = _db(tmp_path)
+        conn.execute("INSERT INTO persons (id, display_name) VALUES ('dummy_charlie', 'C')")
+        conn.execute("INSERT INTO persons (id, display_name) VALUES ('dummy_bob', 'B')")
+        assert list_person_ids(conn) == ["dummy_alice", "dummy_bob", "dummy_charlie"]
+
+    def test_ignores_person_pages_without_a_stored_person(self, tmp_path: Path) -> None:
+        conn = _db(tmp_path)
         persons = tmp_path / "vault" / "Persons"
         persons.mkdir(parents=True)
-        (persons / "dummy_charlie.md").write_text("", encoding="utf-8")
-        (persons / "dummy_alice.md").write_text("", encoding="utf-8")
-        (persons / "dummy_bob.md").write_text("", encoding="utf-8")
-        result = list_person_ids(tmp_path / "vault")
-        assert result == ["dummy_alice", "dummy_bob", "dummy_charlie"]
-
-    def test_excludes_underscore_files(self, tmp_path: Path) -> None:
-        persons = tmp_path / "vault" / "Persons"
-        persons.mkdir(parents=True)
-        (persons / "_index.md").write_text("", encoding="utf-8")
-        (persons / "_template.md").write_text("", encoding="utf-8")
-        (persons / "dummy_alice.md").write_text("", encoding="utf-8")
-        result = list_person_ids(tmp_path / "vault")
-        assert result == ["dummy_alice"]
-
-    def test_empty_when_no_persons_dir(self, tmp_path: Path) -> None:
-        vault = tmp_path / "vault"
-        vault.mkdir()
-        assert list_person_ids(vault) == []
-
-    def test_empty_when_vault_missing(self, tmp_path: Path) -> None:
-        assert list_person_ids(tmp_path / "vault") == []
+        (persons / "dummy_page_only.md").write_text("", encoding="utf-8")
+        assert list_person_ids(conn) == ["dummy_alice"]
 
 
 # ---------------------------------------------------------------------------

@@ -35,14 +35,9 @@ def _scaffold(tmp_path: Path) -> tuple[sqlite3.Connection, Path]:
     db_dir.mkdir()
     conn = sqlite3.connect(db_dir / "famed.db")
     conn.executescript(SCHEMA_SQL)
-    conn.execute("INSERT INTO persons (id) VALUES ('person_one')")
+    conn.execute("INSERT INTO persons (id, display_name) VALUES ('person_one', 'Example Person')")
     vault_root = tmp_path / "famed-vault"
-    person_note = vault_root / "Persons" / "person_one.md"
-    person_note.parent.mkdir(parents=True)
-    person_note.write_text(
-        "---\nperson_id: person_one\ndisplay_name: Example Person\nrecord_type: person\n---\n",
-        encoding="utf-8",
-    )
+    vault_root.mkdir()
     return conn, vault_root
 
 
@@ -102,7 +97,7 @@ def test_contract_rejects_unknown_review_kind() -> None:
 def test_helper_refuses_missing_database_without_creating_one(
     tmp_path: Path,
 ) -> None:
-    (tmp_path / "famed-vault" / "Persons").mkdir(parents=True)
+    (tmp_path / "famed-vault").mkdir()
     result = subprocess.run(
         [
             sys.executable,

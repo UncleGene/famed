@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from famed.findings_ledger import record_finding
 from famed.generate_medication_safety_alerts import main as generate_alerts_main
 from famed.lab_sync import write_category_index_note
 from famed.medication_safety_alerts import write_medication_safety_alerts
-from famed.person_sync import validate_note_front_matter
+from famed.person_sync import store_person, validate_note_front_matter, write_person_page
 from famed.setup import SCHEMA_SQL
 
 
@@ -53,18 +54,33 @@ def _insert_medication(
 
 
 def _write_person_note(vault_root: Path, person_id: str = "dummy_alice") -> None:
-    person_note = vault_root / "Persons" / f"{person_id}.md"
-    person_note.parent.mkdir(parents=True, exist_ok=True)
-    front_matter = {
+    """Store the person in the famed.db beside the vault and write its page."""
+    person = {
         "person_id": person_id,
-        "record_type": "person",
         "display_name": "Dummy Alice Example",
         "birth_year": 1986,
         "sex": "female",
         "relationships": [],
     }
-    yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
-    person_note.write_text(f"---\n{yaml_block}\n---\n\n# Dummy Alice Example\n", encoding="utf-8")
+    with closing(_conn(vault_root)) as conn:
+        store_person(conn, person)
+        conn.commit()
+    write_person_page(vault_root, person)
+
+
+def _conn(vault_root: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(vault_root.parent / "famed.db")
+    conn.executescript(SCHEMA_SQL)
+    return conn
+
+
+@pytest.fixture(autouse=True)
+def _keep_hand_written_medication_reports(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests feed hand-written source reports; do not rebuild them from famed.db."""
+    monkeypatch.setattr(
+        "famed.medication_safety_alerts.write_current_medications_report",
+        lambda *_args, **_kwargs: None,
+    )
 
 
 def _write_report(
@@ -175,6 +191,7 @@ def test_write_medication_safety_alerts_surfaces_conflicts_findings_and_boundari
     report_path, finding_count = write_medication_safety_alerts(
         vault_root,
         "dummy_alice",
+        conn=_conn(vault_root),
         findings_ledger_path=ledger,
         generated_at=datetime(2023, 5, 21, 12, 0, 0, tzinfo=UTC),
     )
@@ -227,6 +244,7 @@ def test_write_medication_safety_alerts_surfaces_missing_and_stale_reports(
     report_path, finding_count = write_medication_safety_alerts(
         vault_root,
         "dummy_alice",
+        conn=_conn(vault_root),
         findings_ledger_path=tmp_path / "missing-ledger.jsonl",
         generated_at=datetime(2023, 5, 21, 13, 0, 0, tzinfo=UTC),
     )
@@ -250,6 +268,7 @@ def test_write_medication_safety_alerts_registers_reports_index(tmp_path: Path) 
     write_medication_safety_alerts(
         vault_root,
         "dummy_alice",
+        conn=_conn(vault_root),
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
@@ -272,6 +291,8 @@ def test_generate_medication_safety_alerts_helper_reports_success(
             "dummy_alice",
             "--vault-path",
             str(vault_root),
+            "--db-path",
+            str(tmp_path / "famed.db"),
             "--findings-ledger",
             str(tmp_path / "missing-ledger.jsonl"),
         ],
@@ -301,6 +322,7 @@ def test_write_medication_safety_alerts_phenotype_alerts_avoid_dose_or_switch_la
     report_path, _ = write_medication_safety_alerts(
         vault_root,
         "dummy_alice",
+        conn=_conn(vault_root),
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
@@ -332,6 +354,7 @@ def test_write_medication_safety_alerts_surfaces_transporter_function_result(
     report_path, _ = write_medication_safety_alerts(
         vault_root,
         "dummy_alice",
+        conn=_conn(vault_root),
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
@@ -366,6 +389,7 @@ def test_write_medication_safety_alerts_skips_normal_metabolizer_finding_alert(
     report_path, _ = write_medication_safety_alerts(
         vault_root,
         "dummy_alice",
+        conn=_conn(vault_root),
         findings_ledger_path=ledger,
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
@@ -401,6 +425,7 @@ def test_write_medication_safety_alerts_skips_normal_function_finding_alert(
     report_path, _ = write_medication_safety_alerts(
         vault_root,
         "dummy_alice",
+        conn=_conn(vault_root),
         findings_ledger_path=ledger,
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
@@ -451,6 +476,7 @@ def test_write_medication_safety_alerts_anticholinergic_burden_for_known_drug(
     report_path, _ = write_medication_safety_alerts(
         vault_root,
         "dummy_alice",
+        conn=_conn(vault_root),
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
@@ -471,6 +497,7 @@ def test_write_medication_safety_alerts_sedation_burden_for_known_drug(
     report_path, _ = write_medication_safety_alerts(
         vault_root,
         "dummy_alice",
+        conn=_conn(vault_root),
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
@@ -491,6 +518,7 @@ def test_write_medication_safety_alerts_cumulative_burden_for_multiple_drugs(
     report_path, _ = write_medication_safety_alerts(
         vault_root,
         "dummy_alice",
+        conn=_conn(vault_root),
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
@@ -509,6 +537,7 @@ def test_write_medication_safety_alerts_no_burden_alert_for_unknown_drug(
     report_path, _ = write_medication_safety_alerts(
         vault_root,
         "dummy_alice",
+        conn=_conn(vault_root),
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
@@ -526,6 +555,7 @@ def test_write_medication_safety_alerts_drug_interaction_section_present(
     report_path, _ = write_medication_safety_alerts(
         vault_root,
         "dummy_alice",
+        conn=_conn(vault_root),
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
@@ -545,6 +575,7 @@ def test_write_medication_safety_alerts_interaction_alerts_not_duplicated_in_rev
     report_path, _ = write_medication_safety_alerts(
         vault_root,
         "dummy_alice",
+        conn=_conn(vault_root),
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
@@ -564,6 +595,7 @@ def test_write_medication_safety_alerts_interaction_section_empty_without_intera
     report_path, _ = write_medication_safety_alerts(
         vault_root,
         "dummy_alice",
+        conn=_conn(vault_root),
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
@@ -581,6 +613,7 @@ def test_write_medication_safety_alerts_brand_name_triggers_burden_alert(
     report_path, _ = write_medication_safety_alerts(
         vault_root,
         "dummy_alice",
+        conn=_conn(vault_root),
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
@@ -594,7 +627,11 @@ def test_write_medication_safety_alerts_burden_alerts_idempotent(tmp_path: Path)
     _scaffold_with_medications(vault_root, ["Diphenhydramine", "Lorazepam"])
     ts = datetime(2023, 5, 21, 12, 0, 0, tzinfo=UTC)
 
-    path1, _ = write_medication_safety_alerts(vault_root, "dummy_alice", generated_at=ts)
-    path2, _ = write_medication_safety_alerts(vault_root, "dummy_alice", generated_at=ts)
+    path1, _ = write_medication_safety_alerts(
+        vault_root, "dummy_alice", conn=_conn(vault_root), generated_at=ts
+    )
+    path2, _ = write_medication_safety_alerts(
+        vault_root, "dummy_alice", conn=_conn(vault_root), generated_at=ts
+    )
 
     assert path1.read_text(encoding="utf-8") == path2.read_text(encoding="utf-8")

@@ -969,10 +969,6 @@ def write_fhir_export(
     *,
     generated_at: datetime | None = None,
 ) -> tuple[Path, int, int, int, int, int, int]:
-    person_note = vault_root / "Persons" / f"{person_id}.md"
-    if not person_note.is_file():
-        raise FhirExportError(f"person note not found for {person_id}")
-
     (
         bundle,
         observation_count,

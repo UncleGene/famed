@@ -26,7 +26,7 @@ metadata:
 - Existing export at `Records/<person_id>/Reports/fhir-export.json` when validating only.
 
 # Procedure
-1. Verify the person exists in `famed-vault/Persons/<person_id>.md`.
+1. Verify the person exists in `famed.db` (the `persons` table); the helper stops if not.
 2. Invoke the internal helper from the repo root:
 
    ```bash
@@ -53,7 +53,7 @@ metadata:
 6. Keep boundaries sharp. This FHIR slice exports and validates a deterministic collection bundle with `Patient`, lab `Observation`, medication `MedicationStatement`, lab `DiagnosticReport`, accepted-history `Condition`, family-graph `FamilyMemberHistory`, and canonical `Immunization` resources only.
 
 # Skeptic pass
-- Stop if the person note or database does not exist.
+- Stop if the person is not in `famed.db` or the database does not exist.
 - Stop if the helper exits non-zero.
 - Do not claim the export is a complete clinical record. External-profile certification and inferred conditions remain future work.
 - Do not export unreviewed history candidates or raw narrative text as Condition resources.

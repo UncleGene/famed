@@ -41,7 +41,7 @@ metadata:
   flag policy.
 
 # Procedure
-1. Verify the person exists in `famed-vault/Persons/<person_id>.md`.
+1. Verify the person exists in `famed.db` (the `persons` table); the helper stops if not.
 2. Invoke the internal helper from the repo root:
 
    ```bash
@@ -105,7 +105,7 @@ metadata:
 7. Keep boundaries sharp. This skill writes a derived advisory report only. It uses existing vault reports, normalized genotype rows, and the local reference cache; it does not write canonical medical truth.
 
 # Skeptic pass
-- Stop if the person note does not exist.
+- Stop if the person is not in `famed.db`.
 - Stop if the helper exits non-zero.
 - Do not treat generated advisory content as medical advice. It is caregiver-prepared context for clinician discussion and must include the clinical safety warning.
 - Genetic risk flags are population-level observations from ClinVar pathogenic/likely-pathogenic rows present in the imported genotype, not diagnoses or treatment guidance.

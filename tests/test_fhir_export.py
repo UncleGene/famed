@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
 from famed.export_fhir import main as export_fhir_main
 from famed.fhir_export import (
@@ -28,21 +27,6 @@ def _connect_db() -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:")
     conn.executescript(SCHEMA_SQL)
     return conn
-
-
-def _write_person_note(vault_root: Path, person_id: str = "dummy_alice") -> None:
-    person_note = vault_root / "Persons" / f"{person_id}.md"
-    person_note.parent.mkdir(parents=True, exist_ok=True)
-    front_matter = {
-        "person_id": person_id,
-        "record_type": "person",
-        "display_name": "Dummy Alice Example",
-        "birth_year": 1986,
-        "sex": "female",
-        "relationships": [],
-    }
-    yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
-    person_note.write_text(f"---\n{yaml_block}\n---\n\n# Dummy Alice Example\n", encoding="utf-8")
 
 
 def _write_history_record(
@@ -237,7 +221,6 @@ def test_write_fhir_export_writes_patient_and_lab_observations(tmp_path: Path) -
         source_path="Records/dummy_alice/Labs/2023-04-20-panel.md",
     )
     vault_root = tmp_path / "vault"
-    _write_person_note(vault_root)
 
     (
         export_path,
@@ -805,7 +788,6 @@ def test_write_fhir_export_does_not_replace_valid_file_for_invalid_immunization(
     _insert_person(conn)
     _insert_immunization(conn, status="unknown")
     vault_root = tmp_path / "vault"
-    _write_person_note(vault_root)
     export_path = vault_root / "Records" / "dummy_alice" / "Reports" / FHIR_EXPORT_FILENAME
     export_path.parent.mkdir(parents=True)
     export_path.write_text("previous valid export\n", encoding="utf-8")
@@ -853,7 +835,6 @@ def test_unreviewed_history_immunization_candidate_is_not_exported(tmp_path: Pat
     conn = _connect_db()
     _insert_person(conn)
     vault_root = tmp_path / "vault"
-    _write_person_note(vault_root)
     _write_history_record(
         conn,
         verification_status="needs_review",
@@ -878,7 +859,6 @@ def test_write_fhir_export_includes_conditions_from_accepted_history(
     conn = _connect_db()
     _insert_person(conn)
     vault_root = tmp_path / "vault"
-    _write_person_note(vault_root)
     _write_history_record(
         conn,
         accepted_facts=[
@@ -974,7 +954,6 @@ def test_validate_fhir_bundle_rejects_condition_missing_source_path(
     conn = _connect_db()
     _insert_person(conn)
     vault_root = tmp_path / "vault"
-    _write_person_note(vault_root)
     _write_history_record(
         conn,
         accepted_facts=[
@@ -1024,7 +1003,6 @@ def test_export_fhir_validate_only_reports_existing_export(
     _insert_person(conn)
     _insert_lab(conn)
     vault_root = tmp_path / "vault"
-    _write_person_note(vault_root)
     write_fhir_export(
         conn,
         vault_root,
@@ -1060,7 +1038,6 @@ def test_export_fhir_reports_family_and_immunization_counts(
         _insert_person(conn)
         _insert_immunization(conn)
     vault_root = tmp_path / "vault"
-    _write_person_note(vault_root)
     monkeypatch.setattr(
         "sys.argv",
         [
@@ -1115,7 +1092,6 @@ def test_write_fhir_export_is_deterministic_for_same_inputs(tmp_path: Path) -> N
     _insert_person(conn)
     _insert_lab(conn)
     vault_root = tmp_path / "vault"
-    _write_person_note(vault_root)
     generated_at = datetime(2023, 5, 21, 12, 0, 0, tzinfo=UTC)
 
     first_path, _, _, _, _, _, _ = write_fhir_export(
@@ -1136,14 +1112,10 @@ def test_write_fhir_export_is_deterministic_for_same_inputs(tmp_path: Path) -> N
     assert second_path.read_text(encoding="utf-8") == first_content
 
 
-def test_write_fhir_export_requires_person_note_and_database_person(tmp_path: Path) -> None:
+def test_write_fhir_export_requires_database_person(tmp_path: Path) -> None:
     conn = _connect_db()
     vault_root = tmp_path / "vault"
 
-    with pytest.raises(FhirExportError, match="person note not found"):
-        write_fhir_export(conn, vault_root, "dummy_alice")
-
-    _write_person_note(vault_root)
     with pytest.raises(FhirExportError, match="person not found in database"):
         write_fhir_export(conn, vault_root, "dummy_alice")
 

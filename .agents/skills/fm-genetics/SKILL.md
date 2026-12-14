@@ -29,7 +29,7 @@ metadata:
 - Local repo with `famed-vault/`, `data/famed.db`, and optionally `data/reference/famed-reference.db`.
 
 # Procedure
-1. Verify the person exists in `famed-vault/Persons/<person_id>.md`.
+1. Verify the person exists in `famed.db` (the `persons` table); the helper stops if not.
 2. Invoke the internal helper from the repo root:
 
    ```bash
@@ -47,7 +47,7 @@ metadata:
    - Whether a carrier was found
 
 # Skeptic pass
-- Stop if the person note or user DB is missing.
+- Stop if the user DB is missing or does not hold the person.
 - Do not infer a result from a coverage match; interpretive output requires an exact source-backed CPIC translation.
 - Treat results as consumer genotyping, not clinical-grade testing.
 - Do not surface bulk genotype rows.

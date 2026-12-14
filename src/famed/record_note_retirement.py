@@ -54,8 +54,8 @@ from famed.lab_sync import write_category_index_note
 from famed.medication_sync import write_current_medications_report
 from famed.person_sync import (
     category_placeholder_note_path,
-    load_person_display_name,
     load_persons,
+    person_display_name,
     write_person_page,
 )
 from famed.record_tables import (
@@ -526,7 +526,7 @@ def retire_record_notes(
             history_dir,
             person_id,
             "History",
-            display_name=load_person_display_name(vault_root, person_id),
+            display_name=person_display_name(conn, person_id),
         )
     _refresh_navigation_and_reports(
         conn, vault_root, summary.person_ids, summary.history_person_ids

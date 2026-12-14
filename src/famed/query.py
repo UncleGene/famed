@@ -129,12 +129,9 @@ def collect_person_context(
     return [*reports, *_record_blocks(conn, person_id)]
 
 
-def list_person_ids(vault_root: Path) -> list[str]:
-    """Return sorted person IDs from the vault Persons directory."""
-    persons_dir = vault_root / "Persons"
-    if not persons_dir.is_dir():
-        return []
-    return sorted(p.stem for p in persons_dir.glob("*.md") if not p.name.startswith("_"))
+def list_person_ids(conn: sqlite3.Connection) -> list[str]:
+    """Return sorted person IDs stored in famed.db."""
+    return [str(row[0]) for row in conn.execute("SELECT id FROM persons ORDER BY id")]
 
 
 def _missing_reports(notes: list[ContextBlock]) -> list[str]:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -20,7 +21,7 @@ from famed.health_advisory import (
 )
 from famed.lab_sync import write_category_index_note
 from famed.persist_synthesized_insights import main as persist_insights_main
-from famed.person_sync import validate_note_front_matter
+from famed.person_sync import store_person, validate_note_front_matter, write_person_page
 from famed.record_tables import replace_history_record
 from famed.setup import SCHEMA_SQL
 
@@ -195,19 +196,20 @@ def _write_person_note(
     person_id: str = "dummy_alice",
     birth_year: int = 1970,
     sex: str = "female",
+    *,
+    conn: sqlite3.Connection | None = None,
 ) -> None:
-    person_note = vault_root / "Persons" / f"{person_id}.md"
-    person_note.parent.mkdir(parents=True, exist_ok=True)
-    front_matter = {
+    """Write the person's page and, given a connection, store the person in famed.db."""
+    person = {
         "person_id": person_id,
-        "record_type": "person",
         "display_name": "Dummy Alice Example",
         "birth_year": birth_year,
         "sex": sex,
         "relationships": [],
     }
-    yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
-    person_note.write_text(f"---\n{yaml_block}\n---\n\n# Dummy Alice Example\n", encoding="utf-8")
+    if conn is not None:
+        store_person(conn, person)
+    write_person_page(vault_root, person)
 
 
 def _insert_lab_result(
@@ -265,8 +267,10 @@ def _write_report(
     )
 
 
-def _scaffold_reports(vault_root: Path, birth_year: int = 1970) -> Path:
-    _write_person_note(vault_root, birth_year=birth_year)
+def _scaffold_reports(
+    vault_root: Path, birth_year: int = 1970, *, conn: sqlite3.Connection | None = None
+) -> Path:
+    _write_person_note(vault_root, birth_year=birth_year, conn=conn)
     reports_dir = vault_root / "Records" / "dummy_alice" / "Reports"
     _write_report(
         reports_dir,
@@ -735,7 +739,8 @@ def test_write_health_advisory_discussion_prompts_skip_low_value_clinvar_noise(
     tmp_path: Path,
 ) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     ref_db = tmp_path / "famed-reference.db"
     _insert_clinvar(
         ref_db,
@@ -755,7 +760,6 @@ def test_write_health_advisory_discussion_prompts_skip_low_value_clinvar_noise(
         significance="Conflicting classifications of pathogenicity",
         review_status="criteria provided, conflicting classifications",
     )
-    conn = _user_conn()
     _insert_genotype(conn, "dummy_alice", "rs-good", "A", "T")
     _insert_genotype(conn, "dummy_alice", "rs-bad", "A", "G")
 
@@ -778,7 +782,8 @@ def test_write_health_advisory_discussion_prompts_skip_low_value_clinvar_noise(
 
 def test_write_health_advisory_explains_filtered_conflicting_candidate(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     ref_db = tmp_path / "famed-reference.db"
     _insert_clinvar(
         ref_db,
@@ -789,7 +794,6 @@ def test_write_health_advisory_explains_filtered_conflicting_candidate(tmp_path:
         significance="Conflicting classifications of pathogenicity",
         review_status="criteria provided, conflicting classifications",
     )
-    conn = _user_conn()
     _insert_genotype(conn, "dummy_alice", "rs-conflict", "A", "G")
 
     report_path, flag_count = write_health_advisory(
@@ -813,9 +817,9 @@ def test_write_health_advisory_accounts_for_eligible_matches_beyond_limit(
     tmp_path: Path,
 ) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
-    ref_db = tmp_path / "famed-reference.db"
     conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
+    ref_db = tmp_path / "famed-reference.db"
     for index in range(21):
         rsid = f"rs{index:03d}"
         _insert_clinvar(
@@ -843,8 +847,8 @@ def test_write_health_advisory_accounts_for_eligible_matches_beyond_limit(
 
 def test_write_health_advisory_includes_disclaimer(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
     conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
 
     report_path, _ = write_health_advisory(
         vault_root,
@@ -864,7 +868,8 @@ def test_write_health_advisory_includes_disclaimer(tmp_path: Path) -> None:
 
 def test_write_health_advisory_renders_flag_table_with_evidence_tier(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     ref_db = tmp_path / "famed-reference.db"
     _insert_clinvar(
         ref_db,
@@ -874,7 +879,6 @@ def test_write_health_advisory_renders_flag_table_with_evidence_tier(tmp_path: P
         condition="Cystic fibrosis",
         review_status="criteria provided, multiple submitters, no conflicts",
     )
-    conn = _user_conn()
     _insert_genotype(conn, "dummy_alice", "rs456", "A", "G")
 
     report_path, flag_count = write_health_advisory(
@@ -896,7 +900,8 @@ def test_write_health_advisory_renders_flag_table_with_evidence_tier(tmp_path: P
 
 def test_write_health_advisory_renders_zygosity_and_clinvar_id(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     ref_db = tmp_path / "famed-reference.db"
     _insert_clinvar(
         ref_db,
@@ -906,7 +911,6 @@ def test_write_health_advisory_renders_zygosity_and_clinvar_id(tmp_path: Path) -
         condition="Cystic fibrosis",
         review_status="criteria provided, multiple submitters, no conflicts",
     )
-    conn = _user_conn()
     _insert_genotype(conn, "dummy_alice", "rs456", "A", "G")  # heterozygous
 
     report_path, _ = write_health_advisory(
@@ -931,7 +935,8 @@ def test_write_health_advisory_renders_exact_local_gnomad_frequency(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     ref_db = tmp_path / "famed-reference.db"
     _insert_clinvar(
         ref_db,
@@ -941,7 +946,6 @@ def test_write_health_advisory_renders_exact_local_gnomad_frequency(
         condition="Example inherited condition",
     )
     _insert_gnomad_frequency(ref_db)
-    conn = _user_conn()
     _insert_genotype(conn, "dummy_alice", "rs456", "A", "T")
 
     def fail_network(*_args: object, **_kwargs: object) -> None:
@@ -983,7 +987,8 @@ def test_write_health_advisory_labels_non_interpretable_gnomad_frequency(
     expected: str,
 ) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     ref_db = tmp_path / "famed-reference.db"
     _insert_clinvar(
         ref_db,
@@ -997,7 +1002,6 @@ def test_write_health_advisory_labels_non_interpretable_gnomad_frequency(
         status=status,
         unavailable_reason=reason,
     )
-    conn = _user_conn()
     _insert_genotype(conn, "dummy_alice", "rs456", "A", "T")
 
     report_path, flag_count = write_health_advisory(
@@ -1017,7 +1021,8 @@ def test_write_health_advisory_labels_non_interpretable_gnomad_frequency(
 
 def test_health_advisory_requires_exact_gnomad_allele_identity(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     ref_db = tmp_path / "famed-reference.db"
     _insert_clinvar(
         ref_db,
@@ -1027,7 +1032,6 @@ def test_health_advisory_requires_exact_gnomad_allele_identity(tmp_path: Path) -
         condition="Example inherited condition",
     )
     _insert_gnomad_frequency(ref_db, alternate_allele="G")
-    conn = _user_conn()
     _insert_genotype(conn, "dummy_alice", "rs456", "A", "T")
 
     assessment = assess_genetic_risk_flags(conn, ref_db, "dummy_alice")
@@ -1072,7 +1076,8 @@ def test_write_health_advisory_renders_inheritance_refined_gencc_evidence(
     expected: str,
 ) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     ref_db = tmp_path / "famed-reference.db"
     _insert_clinvar(
         ref_db,
@@ -1084,7 +1089,6 @@ def test_write_health_advisory_renders_inheritance_refined_gencc_evidence(
         condition="Cystic fibrosis",
     )
     _insert_gencc(ref_db, moi_curie=moi_curie, moi_title=moi_title)
-    conn = _user_conn()
     _insert_genotype(conn, "dummy_alice", "rs456", allele1, allele2)
 
     report_path, _ = write_health_advisory(
@@ -1130,8 +1134,8 @@ def test_write_health_advisory_marks_missing_reference_as_not_evaluated(
     empty_cache: bool,
 ) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
     conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     _insert_genotype(conn, "dummy_alice", "rs123", "A", "T")
     ref_db = tmp_path / "reference.db"
     if empty_cache:
@@ -1155,8 +1159,8 @@ def test_write_health_advisory_marks_missing_reference_as_not_evaluated(
 def test_write_health_advisory_renders_age_appropriate_uspstf_screening(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
     # birth_year=1970 → age ~56; Hypertension screening applies for all adults 18+
-    _scaffold_reports(vault_root, birth_year=1970)
     conn = _user_conn()
+    _scaffold_reports(vault_root, birth_year=1970, conn=conn)
 
     report_path, _ = write_health_advisory(
         vault_root,
@@ -1178,9 +1182,9 @@ def test_write_health_advisory_renders_age_appropriate_uspstf_screening(tmp_path
 
 
 def test_colorectal_screening_annotated_current_from_explicit_followup(tmp_path: Path) -> None:
-    conn = _user_conn()
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root, birth_year=1970)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, birth_year=1970, conn=conn)
     _write_history_record(
         conn,
         "dummy_alice",
@@ -1216,9 +1220,9 @@ def test_colorectal_screening_annotated_current_from_explicit_followup(tmp_path:
 def test_colorectal_screening_annotated_current_from_default_interval_with_polyp(
     tmp_path: Path,
 ) -> None:
-    conn = _user_conn()
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root, birth_year=1970)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, birth_year=1970, conn=conn)
     _write_history_record(
         conn,
         "dummy_alice",
@@ -1249,9 +1253,9 @@ def test_colorectal_screening_annotated_current_from_default_interval_with_polyp
 def test_colorectal_screening_annotated_current_from_default_interval_without_polyp(
     tmp_path: Path,
 ) -> None:
-    conn = _user_conn()
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root, birth_year=1970)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, birth_year=1970, conn=conn)
     _write_history_record(
         conn,
         "dummy_alice",
@@ -1287,9 +1291,9 @@ def test_colorectal_screening_annotated_current_from_default_interval_without_po
 def test_colorectal_screening_not_annotated_when_followup_interval_elapsed(
     tmp_path: Path,
 ) -> None:
-    conn = _user_conn()
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root, birth_year=1970)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, birth_year=1970, conn=conn)
     _write_history_record(
         conn,
         "dummy_alice",
@@ -1322,8 +1326,8 @@ def test_colorectal_screening_not_annotated_when_followup_interval_elapsed(
 
 def test_lipid_screening_annotated_current_from_recent_lab(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root, birth_year=1970)
     conn = _user_conn()
+    _scaffold_reports(vault_root, birth_year=1970, conn=conn)
     _insert_lab_result(conn, "dummy_alice", "Cholesterol", "2020-01-01")
 
     report_path, _ = write_health_advisory(
@@ -1341,8 +1345,8 @@ def test_lipid_screening_annotated_current_from_recent_lab(tmp_path: Path) -> No
 
 def test_diabetes_screening_not_annotated_when_lab_interval_elapsed(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root, birth_year=1970)
     conn = _user_conn()
+    _scaffold_reports(vault_root, birth_year=1970, conn=conn)
     _insert_lab_result(conn, "dummy_alice", "Hemoglobin A1c", "2017-12-31")
 
     report_path, _ = write_health_advisory(
@@ -1359,8 +1363,8 @@ def test_diabetes_screening_not_annotated_when_lab_interval_elapsed(tmp_path: Pa
 
 def test_hepatitis_c_screening_annotated_already_done(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root, birth_year=1970)
     conn = _user_conn()
+    _scaffold_reports(vault_root, birth_year=1970, conn=conn)
     _insert_lab_result(conn, "dummy_alice", "Hepatitis C Ab", "2018-07-21")
 
     report_path, _ = write_health_advisory(
@@ -1469,8 +1473,8 @@ def test_write_health_advisory_omits_lab_section_when_no_flagged_labs(tmp_path: 
 
 def test_write_health_advisory_is_idempotent(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
     conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     ts = datetime(2023, 5, 21, 12, 0, 0, tzinfo=UTC)
 
     path1, _ = write_health_advisory(
@@ -1539,10 +1543,10 @@ def test_generate_health_advisory_helper_reports_success(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
     db_path = tmp_path / "famed.db"
     conn = sqlite3.connect(db_path)
     conn.executescript(SCHEMA_SQL)
+    _scaffold_reports(vault_root, conn=conn)
     conn.commit()
     conn.close()
 
@@ -1624,9 +1628,9 @@ def _write_history_record(
 
 
 def test_family_history_section_rendered_when_relative_has_conditions(tmp_path: Path) -> None:
-    conn = _user_conn()
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
     _write_history_record(
         conn, "dummy_bob", [{"description": "Type 2 diabetes", "category": "diagnosis"}]
@@ -1666,12 +1670,12 @@ def test_family_history_section_omitted_when_no_family_links(tmp_path: Path) -> 
 
 def test_family_history_section_omitted_when_relative_has_no_accepted_facts(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
     # History dir exists but no accepted_facts
     history_dir = vault_root / "Records" / "dummy_bob" / "History"
     history_dir.mkdir(parents=True, exist_ok=True)
-    conn = _user_conn()
     _insert_family_link(conn, "dummy_alice", "dummy_bob", "parent")
 
     report_path, _ = write_health_advisory(
@@ -1687,9 +1691,9 @@ def test_family_history_section_omitted_when_relative_has_no_accepted_facts(tmp_
 
 
 def test_family_history_section_includes_multiple_relatives(tmp_path: Path) -> None:
-    conn = _user_conn()
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
     _write_person_note(vault_root, "dummy_carol", birth_year=1972)
     _write_history_record(
@@ -1725,9 +1729,9 @@ def test_family_history_section_includes_multiple_relatives(tmp_path: Path) -> N
 def test_write_health_advisory_records_family_history_sources_in_front_matter(
     tmp_path: Path,
 ) -> None:
-    conn = _user_conn()
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
     _write_history_record(
         conn, "dummy_bob", [{"description": "Type 2 diabetes", "category": "diagnosis"}]
@@ -1771,9 +1775,9 @@ def test_write_health_advisory_family_history_sources_empty_without_family_links
 
 
 def test_family_history_excludes_placeholder_non_issue(tmp_path: Path) -> None:
-    conn = _user_conn()
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
     _write_history_record(
         conn,
@@ -1796,9 +1800,9 @@ def test_family_history_excludes_placeholder_non_issue(tmp_path: Path) -> None:
 
 
 def test_family_history_excludes_non_chronic_non_heritable_issue(tmp_path: Path) -> None:
-    conn = _user_conn()
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
     _write_history_record(
         conn,
@@ -1823,9 +1827,9 @@ def test_family_history_excludes_non_chronic_non_heritable_issue(tmp_path: Path)
 def test_family_history_excludes_female_specific_issue_for_male_subject(
     tmp_path: Path,
 ) -> None:
-    conn = _user_conn()
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     _write_person_note(vault_root, "dummy_alice", sex="male")
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
     _write_history_record(
@@ -1851,9 +1855,9 @@ def test_family_history_excludes_female_specific_issue_for_male_subject(
 def test_family_history_excludes_female_specific_issue_for_abbreviated_male_sex(
     tmp_path: Path,
 ) -> None:
-    conn = _user_conn()
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     _write_person_note(vault_root, "dummy_alice", sex="m")
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
     _write_history_record(
@@ -1879,9 +1883,9 @@ def test_family_history_excludes_female_specific_issue_for_abbreviated_male_sex(
 def test_family_history_excludes_symptoms_encounters_and_injuries(
     tmp_path: Path,
 ) -> None:
-    conn = _user_conn()
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
     _write_history_record(
         conn,
@@ -1917,9 +1921,9 @@ def test_family_history_excludes_symptoms_encounters_and_injuries(
 def test_family_history_keeps_only_explicit_heritable_signal_from_mixed_history(
     tmp_path: Path,
 ) -> None:
-    conn = _user_conn()
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
     _write_history_record(
         conn,
@@ -1968,9 +1972,9 @@ def test_family_history_keeps_only_explicit_heritable_signal_from_mixed_history(
 def test_family_history_dedupes_semantically_equivalent_conditions(
     tmp_path: Path,
 ) -> None:
-    conn = _user_conn()
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
     _write_history_record(
         conn,
@@ -2025,9 +2029,9 @@ def test_family_history_dedupes_semantically_equivalent_conditions(
 def test_family_history_excludes_questionable_diagnosis_support_reviews(
     tmp_path: Path,
 ) -> None:
-    conn = _user_conn()
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
     _write_history_record(
         conn,
@@ -2078,9 +2082,9 @@ def test_family_history_excludes_questionable_diagnosis_support_reviews(
 def test_family_history_keeps_heritable_issue_when_other_facts_filtered(
     tmp_path: Path,
 ) -> None:
-    conn = _user_conn()
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     _write_person_note(vault_root, "dummy_alice", sex="male")
     _write_person_note(vault_root, "dummy_bob", birth_year=1945)
     _write_history_record(
@@ -2110,9 +2114,9 @@ def test_family_history_keeps_heritable_issue_when_other_facts_filtered(
 
 
 def test_family_history_excludes_spouse_conditions(tmp_path: Path) -> None:
-    conn = _user_conn()
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     _write_person_note(vault_root, "dummy_bob", birth_year=1970)
     _write_history_record(
         conn,
@@ -2135,9 +2139,9 @@ def test_family_history_excludes_spouse_conditions(tmp_path: Path) -> None:
 
 
 def test_family_history_excludes_child_conditions(tmp_path: Path) -> None:
-    conn = _user_conn()
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     _write_person_note(vault_root, "dummy_charlie", birth_year=2000)
     _write_history_record(
         conn,
@@ -2167,7 +2171,8 @@ def test_generate_health_advisory_returns_error_when_person_missing(
     vault_root = tmp_path / "vault"
     vault_root.mkdir(parents=True)
     db_path = tmp_path / "famed.db"
-    db_path.write_bytes(b"")
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.executescript(SCHEMA_SQL)
 
     monkeypatch.setattr(
         "sys.argv",
@@ -2211,8 +2216,8 @@ def _valid_candidate(**overrides: object) -> dict[str, object]:
 
 def test_persist_synthesized_insights_accepts_valid_candidate(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
     conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
@@ -2241,8 +2246,8 @@ def test_persist_synthesized_insights_drops_invalid_without_failing_others(
     tmp_path: Path,
 ) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
     conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     write_health_advisory(
         vault_root,
         "dummy_alice",
@@ -2269,8 +2274,8 @@ def test_persist_synthesized_insights_rejects_malformed_candidate_without_failin
     tmp_path: Path,
 ) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
     conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     write_health_advisory(
         vault_root,
         "dummy_alice",
@@ -2291,8 +2296,8 @@ def test_persist_synthesized_insights_rejects_malformed_candidate_without_failin
 
 def test_persist_synthesized_insights_replaces_rather_than_duplicates(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
     conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
@@ -2316,8 +2321,8 @@ def test_persist_synthesized_insights_replaces_rather_than_duplicates(tmp_path: 
 
 def test_persist_synthesized_insights_updates_front_matter(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
     conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
@@ -2350,8 +2355,8 @@ def test_persist_synthesized_insights_empty_candidates_renders_placeholder(
     tmp_path: Path,
 ) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
     conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
@@ -2372,8 +2377,8 @@ def test_write_health_advisory_carries_over_synthesis_as_stale(
     tmp_path: Path,
 ) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
     conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
@@ -2407,8 +2412,8 @@ def test_write_health_advisory_no_prior_synthesis_renders_normally(
     tmp_path: Path,
 ) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
     conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
 
     report_path, _ = write_health_advisory(
         vault_root,
@@ -2428,8 +2433,8 @@ def test_write_health_advisory_idempotent_when_already_stale(
     tmp_path: Path,
 ) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
     conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
@@ -2471,8 +2476,8 @@ def test_write_health_advisory_carries_over_empty_insights_placeholder(
     tmp_path: Path,
 ) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
     conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
@@ -2503,8 +2508,8 @@ def test_persist_synthesized_insights_helper_reports_acceptance(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
     conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     write_health_advisory(
         vault_root,
         "dummy_alice",
@@ -2540,8 +2545,8 @@ def test_persist_synthesized_insights_helper_reports_acceptance(
 def test_doctor_prompts_include_out_of_range_labs_without_genetic_flags(tmp_path: Path) -> None:
     """Prompts come from what is actually out of range, not only genetic flags."""
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root, birth_year=1970)
     conn = _user_conn()
+    _scaffold_reports(vault_root, birth_year=1970, conn=conn)
     _insert_lab_result(
         conn, "dummy_alice", "Analyte X", "2023-01-01", value=4.0, ref_low=1.0, ref_high=5.0
     )
@@ -2565,7 +2570,8 @@ def test_doctor_prompts_include_out_of_range_labs_without_genetic_flags(tmp_path
 def test_screening_skipped_for_condition_already_in_digest(tmp_path: Path) -> None:
     """No screening reminder for a diagnosed condition; the omission is stated."""
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root, birth_year=1970)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, birth_year=1970, conn=conn)
     _write_report(
         vault_root / "Records" / "dummy_alice" / "Reports",
         "medical-history-summary.md",
@@ -2573,7 +2579,6 @@ def test_screening_skipped_for_condition_already_in_digest(tmp_path: Path) -> No
         "Medical History",
         "## Digest\n\n- Hypertension. First noted: 2015-04-20.\n",
     )
-    conn = _user_conn()
 
     report_path, _ = write_health_advisory(
         vault_root,
@@ -2593,8 +2598,8 @@ def test_screening_skipped_for_condition_already_in_digest(tmp_path: Path) -> No
 def test_synthesis_older_than_30_days_gets_dated_warning_banner(tmp_path: Path) -> None:
     """Old live-agent insights can't pass as current (ADR-031)."""
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
     conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
@@ -2625,8 +2630,8 @@ def test_synthesis_older_than_30_days_gets_dated_warning_banner(tmp_path: Path) 
 def test_carried_over_synthesis_citations_follow_replaced_reports(tmp_path: Path) -> None:
     """Old insights keep their wording; citations to retired reports point at successors."""
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root)
     conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
     report_path, _ = write_health_advisory(
         vault_root,
         "dummy_alice",
@@ -2663,7 +2668,8 @@ def test_carried_over_synthesis_citations_follow_replaced_reports(tmp_path: Path
 
 def test_osteoporosis_screening_skipped_when_osteoporosis_in_digest(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
-    _scaffold_reports(vault_root, birth_year=1950)
+    conn = _user_conn()
+    _scaffold_reports(vault_root, birth_year=1950, conn=conn)
     _write_report(
         vault_root / "Records" / "dummy_alice" / "Reports",
         "medical-history-summary.md",
@@ -2671,7 +2677,6 @@ def test_osteoporosis_screening_skipped_when_osteoporosis_in_digest(tmp_path: Pa
         "Medical History",
         "## Digest\n\n- Osteoporosis. First noted: 2015-04-20.\n",
     )
-    conn = _user_conn()
 
     report_path, _ = write_health_advisory(
         vault_root,

@@ -32,7 +32,7 @@ metadata:
 - Optional `ledger/findings.jsonl`; missing ledger is allowed and renders as zero active medication/PGx findings.
 
 # Procedure
-1. Verify the person exists in `famed-vault/Persons/<person_id>.md`.
+1. Verify the person exists in `famed.db` (the `persons` table); the helper stops if not.
 2. Invoke the internal helper from the repo root:
 
    ```bash
@@ -49,7 +49,7 @@ metadata:
 5. Keep boundaries sharp. This skill writes a derived review-alert report only. It composes current vault reports and active findings; it does not read raw DB rows as a parallel evidence surface.
 
 # Skeptic pass
-- Stop if the person note does not exist.
+- Stop if the person is not in `famed.db`.
 - Stop if the helper exits non-zero.
 - Do not treat generated alerts as medical advice. They are caregiver-prepared review prompts for clinician/pharmacist discussion and must include the professional-contact warning.
 - Do not infer diagnoses, interaction severity, dosing recommendations, or risk

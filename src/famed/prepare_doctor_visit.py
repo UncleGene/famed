@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import sqlite3
 import sys
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -21,6 +23,11 @@ def parse_args() -> argparse.Namespace:
         "--vault-path",
         default="famed-vault",
         help="Path to vault root (default: famed-vault)",
+    )
+    parser.add_argument(
+        "--db-path",
+        default="data/famed.db",
+        help="Path to famed SQLite DB (default: data/famed.db)",
     )
     parser.add_argument(
         "--generated-at",
@@ -53,12 +60,21 @@ def main() -> int:
         else:
             generated_at = generated_at.astimezone(UTC)
 
+    db_path = Path(args.db_path)
+    if not db_path.is_absolute():
+        db_path = (root / db_path).resolve()
+    if not db_path.is_file():
+        print(f"Error: database not found: {db_path}", file=sys.stderr)
+        return 1
+
     try:
-        packet_path = write_doctor_visit_packet(
-            vault_root,
-            person_id,
-            generated_at=generated_at,
-        )
+        with closing(sqlite3.connect(db_path)) as conn:
+            packet_path = write_doctor_visit_packet(
+                conn,
+                vault_root,
+                person_id,
+                generated_at=generated_at,
+            )
     except DoctorVisitPacketError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

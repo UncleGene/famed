@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from famed.doctor_visit_packet import (
 )
 from famed.history_sync import write_medical_history_summary_report
 from famed.lab_sync import write_category_index_note
-from famed.person_sync import validate_note_front_matter
+from famed.person_sync import store_person, validate_note_front_matter, write_person_page
 from famed.record_tables import replace_history_record
 from famed.report_rendering import markdown_table_cell
 from famed.setup import SCHEMA_SQL
@@ -27,18 +28,24 @@ def _write_person_note(
     display_name: str = "Dummy Alice Example",
     relationships: list[dict[str, str]] | None = None,
 ) -> None:
-    person_note = vault_root / "Persons" / f"{person_id}.md"
-    person_note.parent.mkdir(parents=True, exist_ok=True)
-    front_matter = {
+    """Store the person in the famed.db beside the vault and write its page."""
+    person = {
         "person_id": person_id,
-        "record_type": "person",
         "display_name": display_name,
         "birth_year": 1986,
         "sex": "female",
         "relationships": relationships or [],
     }
-    yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
-    person_note.write_text(f"---\n{yaml_block}\n---\n\n# {display_name}\n", encoding="utf-8")
+    with closing(_conn(vault_root)) as conn:
+        store_person(conn, person)
+        conn.commit()
+    write_person_page(vault_root, person)
+
+
+def _conn(vault_root: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(vault_root.parent / "famed.db")
+    conn.executescript(SCHEMA_SQL)
+    return conn
 
 
 def _write_report(
@@ -198,7 +205,7 @@ def test_packet_is_a_curated_standalone_summary(tmp_path: Path) -> None:
     _write_rich_reports(vault_root)
 
     packet_path = write_doctor_visit_packet(
-        vault_root, "dummy_alice", generated_at=datetime(2023, 5, 7, tzinfo=UTC)
+        _conn(vault_root), vault_root, "dummy_alice", generated_at=datetime(2023, 5, 7, tzinfo=UTC)
     )
     content = packet_path.read_text(encoding="utf-8")
 
@@ -238,7 +245,7 @@ def test_packet_carries_calcium_and_record_status_without_generated_questions(
     _write_rich_reports(vault_root)
 
     packet_path = write_doctor_visit_packet(
-        vault_root, "dummy_alice", generated_at=datetime(2023, 5, 7, tzinfo=UTC)
+        _conn(vault_root), vault_root, "dummy_alice", generated_at=datetime(2023, 5, 7, tzinfo=UTC)
     )
     content = packet_path.read_text(encoding="utf-8")
 
@@ -262,7 +269,10 @@ def test_packet_states_missing_inputs_instead_of_failing(tmp_path: Path) -> None
     reports_dir.mkdir(parents=True)
 
     packet_path = write_doctor_visit_packet(
-        vault_root, "dummy_alice", generated_at=datetime(2023, 5, 7, 1, tzinfo=UTC)
+        _conn(vault_root),
+        vault_root,
+        "dummy_alice",
+        generated_at=datetime(2023, 5, 7, 1, tzinfo=UTC),
     )
     content = packet_path.read_text(encoding="utf-8")
 
@@ -282,8 +292,12 @@ def test_write_doctor_visit_packet_collision_suffix(tmp_path: Path) -> None:
     _scaffold_reports(vault_root)
     generated_at = datetime(2023, 5, 7, 2, 0, 0, tzinfo=UTC)
 
-    first = write_doctor_visit_packet(vault_root, "dummy_alice", generated_at=generated_at)
-    second = write_doctor_visit_packet(vault_root, "dummy_alice", generated_at=generated_at)
+    first = write_doctor_visit_packet(
+        _conn(vault_root), vault_root, "dummy_alice", generated_at=generated_at
+    )
+    second = write_doctor_visit_packet(
+        _conn(vault_root), vault_root, "dummy_alice", generated_at=generated_at
+    )
 
     assert first.name == "20230507-020000-doctor-visit-packet.md"
     assert second.name == "20230507-020000-doctor-visit-packet-2.md"
@@ -296,6 +310,7 @@ def test_write_doctor_visit_packets_index_and_reports_index_include_nested_links
     reports_dir = _scaffold_reports(vault_root)
 
     packet_path = write_doctor_visit_packet(
+        _conn(vault_root),
         vault_root,
         "dummy_alice",
         generated_at=datetime(2023, 5, 7, 3, 0, 0, tzinfo=UTC),
@@ -334,6 +349,7 @@ def test_top_level_reports_index_keeps_nested_packet_link_after_report_regenerat
     write_category_index_note(reports_dir, person_id, "Reports", display_name="Dummy Alice Example")
 
     write_doctor_visit_packet(
+        _conn(vault_root),
         vault_root,
         person_id,
         generated_at=datetime(2023, 5, 7, 4, 0, 0, tzinfo=UTC),

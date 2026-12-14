@@ -22,7 +22,7 @@ from famed.lab_sync import (
     lab_analyte_keys,
     write_category_index_note,
 )
-from famed.person_sync import load_person_display_name
+from famed.person_sync import load_person, person_display_name
 from famed.record_tables import load_history_facts
 from famed.report_rendering import (
     markdown_table_cell,
@@ -383,15 +383,11 @@ def _flag_confidence(review_status: str) -> str:
     return "lower"
 
 
-def _age_from_person_note(vault_root: Path, person_id: str) -> int | None:
-    person_note = vault_root / "Persons" / f"{person_id}.md"
-    if not person_note.is_file():
+def _age_from_birth_year(conn: sqlite3.Connection, person_id: str) -> int | None:
+    person = load_person(conn, person_id)
+    if person is None or person.get("birth_year") is None:
         return None
-    content = person_note.read_text(encoding="utf-8")
-    match = re.search(r"birth_year:\s*(\d{4})", content)
-    if not match:
-        return None
-    return datetime.now(UTC).year - int(match.group(1))
+    return datetime.now(UTC).year - int(person["birth_year"])
 
 
 _USPSTF_SCREENINGS: dict[str, tuple[str, int, int]] = {
@@ -590,7 +586,7 @@ def _build_screening_recommendations(
     conn: sqlite3.Connection,
     today: date,
 ) -> list[str]:
-    age = _age_from_person_note(vault_root, person_id)
+    age = _age_from_birth_year(conn, person_id)
     if age is None:
         return ["_No birth year available for age-based screening recommendations._"]
 
@@ -1000,7 +996,7 @@ def load_family_history_context(
         if not pairs:
             continue
         conditions, source_paths = (list(values) for values in zip(*pairs, strict=True))
-        display_name = load_person_display_name(vault_root, relative_id)
+        display_name = person_display_name(conn, relative_id)
         contexts.append(
             FamilyHistoryContext(
                 relative_id=relative_id,
@@ -1202,7 +1198,7 @@ def write_health_advisory(
 
     generated = generated_at or datetime.now(UTC)
     generated_iso = _iso_z_timestamp(generated)
-    display_name = load_person_display_name(vault_root, person_id)
+    display_name = person_display_name(conn, person_id)
 
     genetic_assessment = assess_genetic_risk_flags(conn, ref_db_path, person_id)
     genetic_flags = list(genetic_assessment.flags)

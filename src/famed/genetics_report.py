@@ -17,7 +17,7 @@ from famed.carrier_screening import CarrierGeneResult, build_carrier_screening_r
 from famed.dna_sync import provider_label
 from famed.findings_ledger import mark_orphaned_findings_stale
 from famed.lab_sync import write_category_index_note
-from famed.person_sync import load_person_display_name
+from famed.person_sync import person_display_name
 from famed.pgx_coverage import (
     GeneResult,
     build_gene_results,
@@ -190,7 +190,7 @@ def write_genetics_report(
             )
         return None
     coverage_rows = build_pgx_coverage_rows(conn, ref_db_path, person_id)
-    display_name = load_person_display_name(vault_root, person_id)
+    display_name = person_display_name(conn, person_id)
     reports_dir.mkdir(parents=True, exist_ok=True)
     report_path.write_text(
         render_genetics_report(

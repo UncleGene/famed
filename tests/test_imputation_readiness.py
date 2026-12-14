@@ -56,19 +56,6 @@ def _insert_genotype(
     )
 
 
-def _write_person_note(vault_root: Path, person_id: str = "dummy_alice") -> None:
-    (vault_root / "Persons").mkdir(parents=True)
-    (vault_root / "Persons" / f"{person_id}.md").write_text(
-        "---\n"
-        f"person_id: {person_id}\n"
-        "record_type: person\n"
-        "display_name: Dummy Alice Example\n"
-        "---\n"
-        "# Dummy Alice Example\n",
-        encoding="utf-8",
-    )
-
-
 def test_no_dna_state() -> None:
     conn = _user_conn()
 
@@ -216,8 +203,6 @@ def test_cli_rejects_traversal_person_id(tmp_path: Path, monkeypatch: pytest.Mon
             "generate_imputation_readiness.py",
             "--person-id",
             "../escape",
-            "--vault-path",
-            str(tmp_path / "vault"),
             "--db-path",
             str(tmp_path / "famed.db"),
         ],
@@ -233,22 +218,18 @@ def test_cli_prints_report_without_writing_vault(
     db_path = tmp_path / "famed.db"
     conn = sqlite3.connect(db_path)
     conn.executescript(SCHEMA_SQL)
+    conn.execute(
+        "INSERT INTO persons (id, display_name) VALUES ('dummy_alice', 'Dummy Alice Example')"
+    )
     conn.commit()
     conn.close()
     vault_root = tmp_path / "vault"
-    (vault_root / "Persons").mkdir(parents=True)
-    (vault_root / "Persons" / "dummy_alice.md").write_text(
-        "---\nperson_id: dummy_alice\nrecord_type: person\n---\n# Dummy Alice Example\n",
-        encoding="utf-8",
-    )
     monkeypatch.setattr(
         "sys.argv",
         [
             "generate_imputation_readiness.py",
             "--person-id",
             "dummy_alice",
-            "--vault-path",
-            str(vault_root),
             "--db-path",
             str(db_path),
         ],

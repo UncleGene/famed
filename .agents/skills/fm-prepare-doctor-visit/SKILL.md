@@ -19,7 +19,7 @@ metadata:
 - Existing per-person reports under `Records/<person_id>/Reports/`.
 
 # Procedure
-1. Verify the person exists in `famed-vault/Persons/<person_id>.md`.
+1. Verify the person exists in `famed.db` (the `persons` table); the helper stops if not.
 2. Invoke the internal helper from the repo root:
 
    ```bash
@@ -35,7 +35,7 @@ metadata:
 5. Keep boundaries sharp. This skill writes a derived packet only. It does not ingest inbox files, edit source notes, or treat family context as canonical truth.
 
 # Skeptic pass
-- Stop if the person note does not exist.
+- Stop if the person is not in `famed.db`.
 - Stop if the helper exits non-zero.
 - Stop if the packet would be written outside `Records/<person_id>/Reports/doctor-visit-packets/`.
 - Stop if the packet body tries to embed raw retained-source text instead of composing existing vault reports.

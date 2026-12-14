@@ -11,7 +11,7 @@ from typing import Any
 from famed.findings_ledger import FINDINGS_LEDGER_PATH, CurrentFinding, active_findings
 from famed.lab_sync import write_category_index_note
 from famed.medication_sync import write_current_medications_report
-from famed.person_sync import load_person_display_name
+from famed.person_sync import load_person, person_display_name
 from famed.report_rendering import markdown_table_cell, render_yaml_front_matter
 from famed.report_sources import (
     ReportInput,
@@ -358,22 +358,15 @@ def _build_phenotype_alerts(
 
 
 def _build_age_cautions(
+    conn: sqlite3.Connection,
     person_id: str,
-    vault_root: Path,
 ) -> list[MedicationSafetyAlert]:
     """Flag age-related medication review prompts from the person's birth year."""
-    person_note = vault_root / "Persons" / f"{person_id}.md"
-    if not person_note.is_file():
+    person = load_person(conn, person_id)
+    if person is None or person.get("birth_year") is None:
         return []
 
-    import re
-
-    content = person_note.read_text(encoding="utf-8")
-    match = re.search(r"birth_year:\s*(\d{4})", content)
-    if not match:
-        return []
-
-    birth_year = int(match.group(1))
+    birth_year = int(person["birth_year"])
     import datetime as dt
 
     age = dt.datetime.now(dt.UTC).year - birth_year
@@ -574,7 +567,7 @@ def build_medication_safety_alerts(
     reports_by_key: dict[str, ReportInput],
     findings: list[CurrentFinding],
     person_id: str,
-    vault_root: Path,
+    conn: sqlite3.Connection,
 ) -> list[MedicationSafetyAlert]:
     """Build conservative review alerts from existing reports and findings."""
     medications_body = reports_by_key["current_medications"].body
@@ -585,7 +578,7 @@ def build_medication_safety_alerts(
         + _build_duplicate_therapy_alerts(medications_body)
         + _build_phenotype_alerts(genetics_body)
         + _build_burden_alerts(medications_body)
-        + _build_age_cautions(person_id, vault_root)
+        + _build_age_cautions(conn, person_id)
         + _build_finding_alerts(findings)
     )
 
@@ -626,7 +619,7 @@ def render_medication_safety_alerts(
     core_reports: list[ReportInput],
     context_reports: list[ReportInput],
     findings: list[CurrentFinding],
-    vault_root: Path,
+    conn: sqlite3.Connection,
 ) -> str:
     reports = core_reports + context_reports
     reports_by_key = {report.key: report for report in reports}
@@ -636,7 +629,7 @@ def render_medication_safety_alerts(
         reports_by_key=reports_by_key,
         findings=relevant_findings,
         person_id=person_id,
-        vault_root=vault_root,
+        conn=conn,
     )
     missing_reports = [report.key for report in reports if not report.exists]
     stale_reports = [report.key for report in reports if is_stale(report)]
@@ -717,20 +710,18 @@ def write_medication_safety_alerts(
     *,
     findings_ledger_path: Path | None = FINDINGS_LEDGER_PATH,
     generated_at: datetime | None = None,
-    conn: sqlite3.Connection | None = None,
+    conn: sqlite3.Connection,
 ) -> tuple[Path, int]:
     report_dir = reports_dir(vault_root, person_id)
     if not report_dir.is_dir():
         raise MedicationSafetyAlertsError(f"reports directory not found for {person_id}")
-    person_note = vault_root / "Persons" / f"{person_id}.md"
-    if not person_note.is_file():
-        raise MedicationSafetyAlertsError(f"person note not found for {person_id}")
+    if load_person(conn, person_id) is None:
+        raise MedicationSafetyAlertsError(f"person not found in famed.db: {person_id}")
 
     generated = generated_at or datetime.now(UTC)
     generated_iso = generated.replace(microsecond=0).isoformat().replace("+00:00", "Z")
-    display_name = load_person_display_name(vault_root, person_id)
-    if conn is not None:
-        write_current_medications_report(vault_root, person_id, conn)
+    display_name = person_display_name(conn, person_id)
+    write_current_medications_report(vault_root, person_id, conn)
     core_reports = [
         load_report(vault_root, person_id, key, filename, title)
         for key, filename, title in _CORE_REPORTS
@@ -750,7 +741,7 @@ def write_medication_safety_alerts(
             core_reports=core_reports,
             context_reports=context_reports,
             findings=findings,
-            vault_root=vault_root,
+            conn=conn,
         ),
         encoding="utf-8",
     )

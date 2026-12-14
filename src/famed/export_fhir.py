@@ -14,6 +14,7 @@ from famed.fhir_export import (
     validate_fhir_export_file,
     write_fhir_export,
 )
+from famed.person_sync import load_person
 
 
 def parse_args() -> argparse.Namespace:
@@ -51,21 +52,20 @@ def main() -> int:
     args = parse_args()
     vault_root = Path(args.vault_path)
     db_path = Path(args.db_path)
-    person_note = vault_root / "Persons" / f"{args.person_id}.md"
     export_path = vault_root / "Records" / args.person_id / "Reports" / FHIR_EXPORT_FILENAME
 
     if args.validate_only:
         return _print_validation_result(export_path, validate_fhir_export_file(export_path))
 
-    if not person_note.is_file():
-        print(f"Person note not found: {person_note}", file=sys.stderr)
-        return 1
     if not db_path.is_file():
         print(f"Database not found: {db_path}", file=sys.stderr)
         return 1
 
     try:
         with sqlite3.connect(db_path) as conn:
+            if load_person(conn, args.person_id) is None:
+                print(f"Person not found in famed.db: {args.person_id}", file=sys.stderr)
+                return 1
             (
                 export_path,
                 observation_count,

@@ -18,6 +18,7 @@ from famed.fhir_export import write_fhir_export
 from famed.findings_ledger import FINDINGS_LEDGER_PATH
 from famed.genetics_report import write_genetics_report
 from famed.health_advisory import load_heritable_dependents, write_health_advisory
+from famed.person_sync import person_is_stored
 from famed.query import list_person_ids
 from famed.record_tables import load_history_records
 from famed.report_consistency import (
@@ -121,21 +122,6 @@ LAB_DEPENDENT_REPORT_FILENAMES: tuple[str, ...] = (
 )
 
 
-def has_composite_report_surface(vault_root: Path, person_id: str) -> bool:
-    """Return whether composites can be generated.
-
-    Medication safety alerts and health advisory require the person note (they render
-    identity context the self-scaffolding first-tier reports do not need) and
-    raise if it is absent. Medication and lab data can arrive — and first-tier
-    reports can be generated — for a person before onboarding writes their
-    note, so composite generation is gated the same way FHIR export is gated
-    by `has_fhir_export_surface`: skipped, not failed, until the surface
-    exists. The next ingestion-triggered refresh (ADR-014) catches up once
-    onboarding completes.
-    """
-    return (vault_root / "Persons" / f"{person_id}.md").is_file()
-
-
 def _person_has_medical_data(conn: sqlite3.Connection, vault_root: Path, person_id: str) -> bool:
     """Return True if the person has any substantive medical data.
 
@@ -190,7 +176,7 @@ def _refresh_composite_reports(
     findings_ledger_path: Path | None,
 ) -> list[Path]:
     _delete_reports(vault_root, person_id, RETIRED_REPORT_FILENAMES)
-    if not has_composite_report_surface(vault_root, person_id):
+    if not person_is_stored(conn, person_id):
         return []
 
     if not _person_has_medical_data(conn, vault_root, person_id):
@@ -393,7 +379,7 @@ def refresh_derived_reports_for_household(
     (ADR-025 decision #4 consistency gate).
     """
     ref_db_path = ref_db_path or default_annotation_reference_db_path()
-    person_ids = list_person_ids(vault_root)
+    person_ids = list_person_ids(conn)
     result = {
         person_id: refresh_dna_dependent_reports(
             conn,
@@ -413,7 +399,7 @@ def refresh_derived_reports_for_household(
         )
     all_contradictions = []
     for person_id in person_ids:
-        if has_composite_report_surface(vault_root, person_id):
+        if person_is_stored(conn, person_id):
             all_contradictions.extend(
                 find_genetics_contradictions(conn, vault_root, person_id, ref_db_path)
             )
@@ -431,32 +417,8 @@ def refresh_fhir_dependent_export(
     vault_root: Path,
     person_id: str,
 ) -> Path | None:
-    """Refresh the FHIR export when the person has complete local identity.
-
-    Unit tests and partially scaffolded vaults may exercise lower-level
-    persistence helpers before both the person note and DB row exist. A real
-    export requires both, so absent identity scaffolding means there is no
-    configured FHIR surface to refresh yet.
-    """
-    if not has_fhir_export_surface(conn, vault_root, person_id):
+    """Refresh the FHIR export when the person is stored in famed.db."""
+    if not person_is_stored(conn, person_id):
         return None
     export_path, *_ = write_fhir_export(conn, vault_root, person_id)
     return export_path
-
-
-def has_fhir_export_surface(
-    conn: sqlite3.Connection,
-    vault_root: Path,
-    person_id: str,
-) -> bool:
-    """Return whether a FHIR export can be generated for this person."""
-    person_note = vault_root / "Persons" / f"{person_id}.md"
-    if not person_note.is_file():
-        return False
-    try:
-        row = conn.execute("SELECT 1 FROM persons WHERE id = ? LIMIT 1", (person_id,)).fetchone()
-    except sqlite3.OperationalError as exc:
-        if "no such table: persons" not in str(exc):
-            raise
-        return False
-    return row is not None

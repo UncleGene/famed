@@ -15,7 +15,7 @@ import yaml
 
 from famed.dependent_reports import refresh_fhir_dependent_export
 from famed.lab_sync import log_ingestion_event, write_category_index_note
-from famed.person_sync import ensure_person_record_scaffold, load_person_display_name
+from famed.person_sync import ensure_person_record_scaffold, person_display_name
 from famed.source_paths import prune_superseded_healthsummary_source_paths
 from famed.storage_contract import (
     AUDIT_IMMUNIZATION_IMPORT_ACCEPTED,
@@ -399,7 +399,7 @@ def write_immunizations_report(
                 person_id,
                 "Reports",
                 note_label="report",
-                display_name=load_person_display_name(vault_root, person_id),
+                display_name=person_display_name(conn, person_id),
             )
         return None
     person_reports_dir.mkdir(parents=True, exist_ok=True)
@@ -433,7 +433,7 @@ def write_immunizations_report(
         f"---\n{yaml_block}\n---\n\n# Immunizations\n\n{table}",
         encoding="utf-8",
     )
-    display_name = load_person_display_name(vault_root, person_id)
+    display_name = person_display_name(conn, person_id)
     write_category_index_note(
         person_reports_dir, person_id, "Reports", note_label="report", display_name=display_name
     )

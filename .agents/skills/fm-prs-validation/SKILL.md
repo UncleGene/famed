@@ -30,7 +30,7 @@ metadata:
 - Imported genotype rows for the person, if any.
 
 # Procedure
-1. Verify the active person exists in `famed-vault/Persons/<person_id>.md` and the local PRS model package exists.
+1. Verify the active person exists in `famed.db` (the `persons` table) and the local PRS model package exists.
 2. Confirm the model package was acquired by explicit user action and is public/non-household-derived.
 3. Invoke the internal helper from the repo root:
 
@@ -47,7 +47,7 @@ metadata:
    - Aggregate coordinate or allele-identity conflicts
 
 # Skeptic pass
-- Stop if the person note, user DB, or local model file is missing.
+- Stop if the user DB is missing or does not hold the person, or the local model file is missing.
 - Stop if the model package lacks pinned score ID, source, release, genome build, trait, development/validation population, published metrics, license, variant weights, or effect/other alleles.
 - Stop if the report would be written outside `Records/<person_id>/Reports/`.
 - Do not surface rsIDs, genotype values, variant weights, source file paths, dates, person names, or bulk DNA data.

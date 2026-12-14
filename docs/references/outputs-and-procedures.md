@@ -43,8 +43,7 @@ references, unsupported resource types, missing provenance, invalid
 Observation value/data-absent state, unreadable medication text/status, and
 DiagnosticReport result mismatches, and invalid Immunization fields. The export
 refreshes automatically after upstream lab, medication, immunization, and
-accepted-history changes when the person has both
-a vault identity note and DB person row. External FHIR profile certification
+accepted-history changes when the person is stored in famed.db. External FHIR profile certification
 remains future scope.
 
 ### Immunization tracer contract
@@ -109,11 +108,11 @@ This contract follows the FHIR R4
   previously valid export is not overwritten.
 - **Refresh behavior:** every successful immunization persistence,
   correction, source reprocessing, or removal path must refresh the FHIR export
-  when the person has both a vault identity note and DB person row. Otherwise it
-  follows the existing safe skip-until-scaffolded behavior. Repeated generation
+  when the person is stored in famed.db. Otherwise it follows the existing safe
+  skip-until-scaffolded behavior. Repeated generation
   may advance `Bundle.timestamp`, but resource ids, payloads, counts, and ordering
   remain stable for unchanged inputs (`refresh_fhir_dependent_export` and
-  `has_fhir_export_surface` in `src/famed/dependent_reports.py`, called from
+  `person_is_stored` in `src/famed/dependent_reports.py`, called from
   `persist_immunization_rows`).
 - **Non-goals:** external profile certification, terminology enrichment, inferred
   dates or status, vaccination recommendations, adverse reactions, and changes to

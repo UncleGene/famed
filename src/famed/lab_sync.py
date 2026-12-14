@@ -17,8 +17,8 @@ from typing import Any, cast
 import yaml
 
 from famed.person_sync import (
-    load_person_display_name,
     normalize_person_id,
+    person_display_name,
 )
 from famed.record_tables import load_history_facts
 from famed.reference_cache import load_loinc_analyte_keys, load_loinc_classes, lookup_loinc_code
@@ -3103,9 +3103,9 @@ def write_lab_results_report(
     """Write lab-results.md, or remove it when the person has no labs (ADR-031)."""
     trend_rows = build_lab_trends_from_db(conn, person_id)
     if not trend_rows:
-        _remove_inapplicable_report(vault_root, person_id, "lab-results.md")
+        _remove_inapplicable_report(conn, vault_root, person_id, "lab-results.md")
         return None, 0
-    display_name = load_person_display_name(vault_root, person_id)
+    display_name = person_display_name(conn, person_id)
     reports_dir = vault_root / "Records" / person_id / "Reports"
     reports_dir.mkdir(parents=True, exist_ok=True)
     report_path = reports_dir / "lab-results.md"
@@ -3383,7 +3383,9 @@ def render_flagged_for_discussion_report(
     return "\n".join(lines)
 
 
-def _remove_inapplicable_report(vault_root: Path, person_id: str, filename: str) -> None:
+def _remove_inapplicable_report(
+    conn: sqlite3.Connection, vault_root: Path, person_id: str, filename: str
+) -> None:
     """Drop a report whose inputs are absent (ADR-031 section 4) and refresh the index."""
     reports_dir = vault_root / "Records" / person_id / "Reports"
     (reports_dir / filename).unlink(missing_ok=True)
@@ -3393,7 +3395,7 @@ def _remove_inapplicable_report(vault_root: Path, person_id: str, filename: str)
             person_id,
             "Reports",
             note_label="report",
-            display_name=load_person_display_name(vault_root, person_id),
+            display_name=person_display_name(conn, person_id),
         )
 
 
@@ -3407,9 +3409,9 @@ def write_flagged_for_discussion_report(
     )
     coronary_calcium_findings = _extract_coronary_calcium_findings(conn, person_id)
     if not trend_rows and not coronary_calcium_findings:
-        _remove_inapplicable_report(vault_root, person_id, "flagged-for-discussion.md")
+        _remove_inapplicable_report(conn, vault_root, person_id, "flagged-for-discussion.md")
         return None, 0
-    display_name = load_person_display_name(vault_root, person_id)
+    display_name = person_display_name(conn, person_id)
 
     person_reports_dir = vault_root / "Records" / person_id / "Reports"
     person_reports_dir.mkdir(parents=True, exist_ok=True)
@@ -3440,7 +3442,7 @@ def write_lab_conflicts_report(
     person_reports_dir.mkdir(parents=True, exist_ok=True)
     report_path = person_reports_dir / "lab-conflicts.md"
     report_path.write_text(render_lab_conflicts_report(person_id, conflict_rows), encoding="utf-8")
-    display_name = load_person_display_name(vault_root, person_id)
+    display_name = person_display_name(conn, person_id)
     write_category_index_note(
         person_reports_dir, person_id, "Reports", note_label="report", display_name=display_name
     )

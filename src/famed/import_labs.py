@@ -21,8 +21,6 @@ from famed.clinical_interpreter import InterpreterFactExtraction
 from famed.dependent_reports import (
     LAB_DEPENDENT_COMPOSITE_FILENAMES,
     LAB_DEPENDENT_REPORT_FILENAMES,
-    has_composite_report_surface,
-    has_fhir_export_surface,
     refresh_lab_dependent_reports,
 )
 from famed.lab_sync import (
@@ -38,6 +36,7 @@ from famed.lab_sync import (
 )
 from famed.person_sync import (
     ensure_person_record_scaffold,
+    person_is_stored,
 )
 from famed.reference_cache import load_loinc_index, lookup_loinc_code
 from famed.reprocess_sources import (
@@ -2079,12 +2078,13 @@ def persist_lab_rows(
         dedup_stats["inserted"] = dedup_inserted
         dedup_stats["skipped_redundant"] = dedup_skipped
     if retained_source:
-        has_fhir_surface = has_fhir_export_surface(conn, vault_root, person_id)
-        has_composite_surface = has_composite_report_surface(vault_root, person_id)
+        has_person_surface = person_is_stored(conn, person_id)
         for output_name in LAB_DEPENDENT_REPORT_FILENAMES:
-            if output_name == "fhir-export.json" and not has_fhir_surface:
-                continue
-            if output_name in LAB_DEPENDENT_COMPOSITE_FILENAMES and not has_composite_surface:
+            identity_output = (
+                output_name == "fhir-export.json"
+                or output_name in LAB_DEPENDENT_COMPOSITE_FILENAMES
+            )
+            if identity_output and not has_person_surface:
                 continue
             mark_dependent_output_stale(
                 conn,

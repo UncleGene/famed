@@ -18,7 +18,7 @@ from famed.medication_sync import (
     build_medication_conflicts_from_db,
     medication_conflict_groups,
 )
-from famed.person_sync import load_person_display_name
+from famed.person_sync import person_display_name, person_is_stored
 from famed.query import list_person_ids
 from famed.record_tables import load_history_records
 
@@ -345,7 +345,7 @@ def derive_pending_review_snapshot(
     vault_root: Path,
 ) -> PendingReviewSnapshot:
     """Derive current review state without mutating canonical or audit storage."""
-    person_ids = list_person_ids(vault_root)
+    person_ids = list_person_ids(conn)
     items: list[PendingReviewItem] = []
     for person_id in person_ids:
         items.extend(_history_source_items(conn, person_id))
@@ -482,7 +482,7 @@ def write_pending_review_report(
     snapshot: PendingReviewSnapshot | None = None,
 ) -> tuple[Path, int]:
     """Regenerate one person's current-review report and Reports navigation."""
-    if person_id not in list_person_ids(vault_root):
+    if person_id not in list_person_ids(conn):
         raise ValueError(f"pending review person is not configured in the vault: {person_id}")
     snapshot = snapshot or derive_pending_review_snapshot(
         conn,
@@ -493,7 +493,7 @@ def write_pending_review_report(
     reports_dir = vault_root / "Records" / person_id / "Reports"
     reports_dir.mkdir(parents=True, exist_ok=True)
     report_path = reports_dir / "pending-review.md"
-    display_name = load_person_display_name(vault_root, person_id)
+    display_name = person_display_name(conn, person_id)
     report_path.write_text(
         render_pending_review_report(person_id, items, display_name=display_name),
         encoding="utf-8",
@@ -516,7 +516,7 @@ def refresh_pending_review_report_if_configured(
     person_id: str | None,
 ) -> Path | None:
     """Refresh one report when the source has a configured person."""
-    if person_id is None or not (vault_root / "Persons" / f"{person_id}.md").is_file():
+    if person_id is None or not person_is_stored(conn, person_id):
         return None
     path, _count = write_pending_review_report(
         conn,
@@ -535,7 +535,7 @@ def refresh_pending_review_reports(
 ) -> PendingReviewSnapshot:
     """Regenerate every person report from one shared, deterministic snapshot."""
     snapshot = derive_pending_review_snapshot(conn, root=root, vault_root=vault_root)
-    for person_id in list_person_ids(vault_root):
+    for person_id in list_person_ids(conn):
         write_pending_review_report(
             conn,
             root=root,

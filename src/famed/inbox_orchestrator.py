@@ -65,7 +65,6 @@ from famed.person_sync import (
     check_relationship_age_plausibility,
     create_person_interactive,
     ensure_person_record_scaffold,
-    load_person_display_name,
     load_persons,
     store_person,
     write_person_page,
@@ -2249,7 +2248,9 @@ def _process_multi_category_placeholder_source(route: InboxRoute, root: Path) ->
             source_file_name=retained_source.name,
             source_type=source_type,
         )
-        display_name = load_person_display_name(vault_root, route.person_id)
+        display_name = (
+            _household_persons(root).get(route.person_id, {}).get("display_name", route.person_id)
+        )
         write_category_index_note(
             category_dir, route.person_id, category_dir.name, display_name=display_name
         )
@@ -2326,7 +2327,9 @@ def _process_placeholder_source(route: InboxRoute, root: Path) -> str:
         source_file_name=retained_source.name,
         source_type=source_type,
     )
-    display_name = load_person_display_name(vault_root, route.person_id)
+    display_name = (
+        _household_persons(root).get(route.person_id, {}).get("display_name", route.person_id)
+    )
     write_category_index_note(
         category_dir, route.person_id, category_dir.name, display_name=display_name
     )

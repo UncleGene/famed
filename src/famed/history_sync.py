@@ -30,7 +30,6 @@ from famed.clinical_interpreter import (
     validate_fact_extraction,
 )
 from famed.dependent_reports import (
-    has_fhir_export_surface,
     refresh_fhir_dependent_export,
     refresh_history_dependent_reports,
     refresh_lab_dependent_reports,
@@ -55,7 +54,8 @@ from famed.lab_sync import (
 )
 from famed.person_sync import (
     ensure_person_record_scaffold,
-    load_person_display_name,
+    person_display_name,
+    person_is_stored,
 )
 from famed.record_tables import (
     delete_history_record,
@@ -1138,12 +1138,14 @@ def _map_user_update_category(raw: str) -> str:
     return _USER_UPDATE_CATEGORY_MAP.get(normalized, "other")
 
 
-def refresh_history_category_index(vault_root: Path, person_id: str) -> None:
+def refresh_history_category_index(
+    conn: sqlite3.Connection, vault_root: Path, person_id: str
+) -> None:
     write_category_index_note(
         vault_root / "Records" / person_id / "History",
         person_id,
         "History",
-        display_name=load_person_display_name(vault_root, person_id),
+        display_name=person_display_name(conn, person_id),
     )
 
 
@@ -3481,7 +3483,7 @@ def reprocess_retained_history_source(
         source_path=processed_source_path,
         person_id=person_id,
     )
-    if has_fhir_export_surface(conn, vault_root, person_id):
+    if person_is_stored(conn, person_id):
         mark_dependent_output_stale(
             conn,
             output_path=f"Records/{person_id}/Reports/fhir-export.json",
@@ -4235,7 +4237,7 @@ def write_medical_history_summary_report(
     }
     yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
 
-    display_name = load_person_display_name(vault_root, person_id)
+    display_name = person_display_name(conn, person_id)
     heading = f"Medical History — {display_name}" if display_name else "Medical History"
 
     support_reviews = _build_diagnosis_support_reviews(conn, person_id, sorted_entries)

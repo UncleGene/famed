@@ -11,6 +11,7 @@ from pathlib import Path
 from famed.annotation_cache import REFERENCE_DB_FILENAME
 from famed.findings_ledger import FINDINGS_LEDGER_PATH
 from famed.genetics_report import write_genetics_report
+from famed.person_sync import load_person
 
 
 def parse_args() -> argparse.Namespace:
@@ -43,15 +44,14 @@ def main() -> int:
     args = parse_args()
     vault_root = Path(args.vault_path)
     db_path = Path(args.db_path)
-    person_note = vault_root / "Persons" / f"{args.person_id}.md"
-    if not person_note.is_file():
-        print(f"Person note not found: {person_note}", file=sys.stderr)
-        return 1
     if not db_path.is_file():
         print(f"Database not found: {db_path}", file=sys.stderr)
         return 1
 
     with sqlite3.connect(db_path) as conn:
+        if load_person(conn, args.person_id) is None:
+            print(f"Person not found in famed.db: {args.person_id}", file=sys.stderr)
+            return 1
         report_path = write_genetics_report(
             conn,
             vault_root,

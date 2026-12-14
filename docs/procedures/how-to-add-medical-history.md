@@ -30,7 +30,7 @@ Add visit summaries, retained narrative history, and structured history facts to
 
 5. Review the proposed structured facts. Accepted facts refresh
    `Records/<person_id>/Reports/medical-history-summary.md` and, when the
-   person's FHIR surface exists, `Records/<person_id>/Reports/fhir-export.json`.
+   person is stored in famed.db, `Records/<person_id>/Reports/fhir-export.json`.
 
 ## What the pipeline does
 

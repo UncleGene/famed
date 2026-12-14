@@ -8,6 +8,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from typing import Any, cast
 
@@ -38,6 +39,7 @@ from famed.history_sync import (
     remove_history_review_without_facts,
     write_medical_history_summary_report,
 )
+from famed.person_sync import store_person, write_person_page
 from famed.record_tables import (
     ensure_record_tables,
     load_history_record,
@@ -140,16 +142,23 @@ def _scaffold(tmp_path: Path, person_id: str) -> tuple[Path, Path]:
     return vault_root, history_dir
 
 
-def _write_person_note(vault_root: Path, person_id: str = "dummy_alice") -> None:
-    person_note = vault_root / "Persons" / f"{person_id}.md"
-    person_note.parent.mkdir(parents=True, exist_ok=True)
-    person_note.write_text(
-        (
-            f"---\nperson_id: {person_id}\nrecord_type: person\n"
-            "display_name: Dummy Alice\n---\n# Dummy Alice\n"
-        ),
-        encoding="utf-8",
-    )
+def _write_person_note(
+    vault_root: Path,
+    person_id: str = "dummy_alice",
+    *,
+    conn: sqlite3.Connection | None = None,
+) -> None:
+    """Write the person's page and, given a connection, store the person in famed.db."""
+    person = {
+        "person_id": person_id,
+        "display_name": "Dummy Alice",
+        "birth_year": None,
+        "sex": "unknown",
+        "relationships": [],
+    }
+    if conn is not None:
+        store_person(conn, person)
+    write_person_page(vault_root, person)
 
 
 def test_medical_history_summary_reads_mirrored_records(tmp_path: Path) -> None:
@@ -536,8 +545,8 @@ def _accept(
 
 def test_accept_history_candidates_stores_accepted_facts(tmp_path: Path) -> None:
     vault_root, _ = _scaffold(tmp_path, "dummy_alice")
-    _write_person_note(vault_root)
     conn = _make_db()
+    _write_person_note(vault_root, conn=conn)
     key = _make_review_record(conn)
 
     _accept(
@@ -592,8 +601,8 @@ def test_accept_history_candidates_rejects_an_unknown_record(tmp_path: Path) -> 
 
 def test_remove_history_review_without_facts_deletes_the_record(tmp_path: Path) -> None:
     vault_root, _ = _scaffold(tmp_path, "dummy_alice")
-    _write_person_note(vault_root)
     conn = _make_db()
+    _write_person_note(vault_root, conn=conn)
     source = "data/processed/dummy_alice/History/visit.xml"
     key = _make_review_record(conn, source_path=source, source_file_name="visit.xml")
 
@@ -666,9 +675,8 @@ def test_accept_history_candidates_regenerates_report(tmp_path: Path) -> None:
 
 def test_accept_history_candidates_refreshes_fhir_conditions(tmp_path: Path) -> None:
     vault_root, _ = _scaffold(tmp_path, "dummy_alice")
-    _write_person_note(vault_root)
     conn = _make_db()
-    conn.execute("INSERT INTO persons (id, display_name) VALUES ('dummy_alice', 'Dummy Alice')")
+    _write_person_note(vault_root, conn=conn)
     key = _make_review_record(conn)
 
     _accept(
@@ -1839,8 +1847,8 @@ def test_auto_accept_history_reviews_refreshes_existing_accepted_records_when_re
     tmp_path: Path,
 ) -> None:
     vault_root, _ = _scaffold(tmp_path, "dummy_alice")
-    _write_person_note(vault_root)
     conn = _make_db()
+    _write_person_note(vault_root, conn=conn)
     key = _archive_review_record(
         conn,
         tmp_path,
@@ -1868,8 +1876,8 @@ def test_auto_accept_history_reviews_use_ai_for_semantically_hard_records_when_a
     tmp_path: Path,
 ) -> None:
     vault_root, _ = _scaffold(tmp_path, "dummy_alice")
-    _write_person_note(vault_root)
     conn = _make_db()
+    _write_person_note(vault_root, conn=conn)
     key = _archive_review_record(conn, tmp_path)
     fact_interpreter = StaticFactInterpreter(
         {
@@ -1941,13 +1949,13 @@ def test_auto_accept_history_routes_semantic_immunization_through_domain_steward
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vault_root, _ = _scaffold(tmp_path, "dummy_alice")
-    _write_person_note(vault_root)
+    conn = _make_db()
+    _write_person_note(vault_root, conn=conn)
     processed_root = tmp_path / "isolated-processed"
     source_file = processed_root / "dummy_alice" / "History" / "vaccine-history.xml"
     source_file.parent.mkdir(parents=True)
     _make_ccda_xml(source_file, title="Vaccine History", date="20990115")
     canonical_source = "data/processed/dummy_alice/History/vaccine-history.xml"
-    conn = _make_db()
     _make_review_record(
         conn,
         source_path=canonical_source,
@@ -3279,12 +3287,12 @@ def test_reprocess_retained_history_source_xml_creates_record_and_audit(
         processed_root = tmp / "processed"
         history_dir = processed_root / "dummy_alice" / "History"
         history_dir.mkdir(parents=True)
-        _write_person_note(vault_root)
+        conn = _schema_conn()
+        _write_person_note(vault_root, conn=conn)
 
         source_path = history_dir / "2019-10-31-221031-visitsummary.xml"
         _make_ccda_xml(source_path, title="Visit Summary", date="20191031")
         processed_source_path = source_path.relative_to(tmp).as_posix()
-        conn = _schema_conn()
         conn.executescript(SCHEMA_SQL + AUDIT_EVENTS_SCHEMA_SQL)
         conn.execute(
             """
@@ -4873,8 +4881,8 @@ def test_write_medical_history_summary_report_omits_supported_hypertension_revie
     with tempfile.TemporaryDirectory() as td:
         tmp_path = Path(td)
         vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
-        _write_person_note(vault_root)
         conn = _schema_conn()
+        _write_person_note(vault_root, conn=conn)
         conn.execute(
             "INSERT INTO medications (id, person_id, medication_name, status) "
             "VALUES ('med-1', 'dummy_alice', 'Losartan', 'active')"
@@ -4926,20 +4934,17 @@ def test_reprocess_source_script_reprocesses_all_healthsummary_archives(
 
     vault_root = tmp_path / "famed-vault"
     for person_id, display_name in (("dummy_alice", "Dummy Alice"), ("dummy_bob", "Dummy Bob")):
-        person_note = vault_root / "Persons" / f"{person_id}.md"
-        person_note.parent.mkdir(parents=True, exist_ok=True)
-        person_note.write_text(
-            (
-                "---\n"
-                f"person_id: {person_id}\n"
-                "record_type: person\n"
-                f"display_name: {display_name}\n"
-                "birth_year: 1980\n"
-                "---\n"
-                f"# {display_name}\n"
-            ),
-            encoding="utf-8",
-        )
+        person = {
+            "person_id": person_id,
+            "display_name": display_name,
+            "birth_year": 1980,
+            "sex": "unknown",
+            "relationships": [],
+        }
+        with closing(sqlite3.connect(db_path)) as conn:
+            store_person(conn, person)
+            conn.commit()
+        write_person_page(vault_root, person)
 
         archive_dir = data_dir / "processed" / person_id / "HealthSummary"
         archive_dir.mkdir(parents=True, exist_ok=True)
@@ -5701,17 +5706,18 @@ def test_ccda_extraction_captures_source_interpretation_flag(tmp_path: Path) -> 
     assert rows[0]["interpretation_code"] == "AA"
 
 
-def _write_household_person_note(vault_root: Path, person_id: str, birth_year: int) -> None:
-    person_note = vault_root / "Persons" / f"{person_id}.md"
-    person_note.parent.mkdir(parents=True, exist_ok=True)
-    person_note.write_text(
-        (
-            f"---\nperson_id: {person_id}\nrecord_type: person\n"
-            f"display_name: {person_id}\nbirth_year: {birth_year}\nsex: female\n"
-            f"---\n# {person_id}\n"
-        ),
-        encoding="utf-8",
-    )
+def _write_household_person_note(
+    conn: sqlite3.Connection, vault_root: Path, person_id: str, birth_year: int
+) -> None:
+    person = {
+        "person_id": person_id,
+        "display_name": person_id,
+        "birth_year": birth_year,
+        "sex": "female",
+        "relationships": [],
+    }
+    store_person(conn, person)
+    write_person_page(vault_root, person)
     (vault_root / "Records" / person_id / "Reports").mkdir(parents=True, exist_ok=True)
 
 
@@ -5731,9 +5737,9 @@ def test_accept_history_candidates_refreshes_subject_and_blood_relative_reports(
 ) -> None:
     """Accepted history reaches every report that reads it (CORE principle 7, ADR-010)."""
     vault_root, _ = _scaffold(tmp_path, "dummy_alice")
-    _write_household_person_note(vault_root, "dummy_alice", birth_year=1960)
-    _write_household_person_note(vault_root, "dummy_bob", birth_year=1990)
     conn = _make_db()
+    _write_household_person_note(conn, vault_root, "dummy_alice", birth_year=1960)
+    _write_household_person_note(conn, vault_root, "dummy_bob", birth_year=1990)
     _link_parent_and_child(conn, parent_id="dummy_alice", child_id="dummy_bob")
     key = _make_review_record(conn)
 
@@ -5764,9 +5770,9 @@ def test_accept_history_candidates_leaves_non_blood_relatives_untouched(
 ) -> None:
     """A spouse's reports do not read the subject's history (ADR-028)."""
     vault_root, _ = _scaffold(tmp_path, "dummy_alice")
-    _write_household_person_note(vault_root, "dummy_alice", birth_year=1960)
-    _write_household_person_note(vault_root, "dummy_carol", birth_year=1960)
     conn = _make_db()
+    _write_household_person_note(conn, vault_root, "dummy_alice", birth_year=1960)
+    _write_household_person_note(conn, vault_root, "dummy_carol", birth_year=1960)
     conn.executemany(
         "INSERT INTO family_links (id, source_person_id, target_person_id, relationship_type) "
         "VALUES (?, ?, ?, ?)",
