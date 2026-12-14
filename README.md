@@ -165,7 +165,8 @@ example `parent:dummy_alice`), then ask:
 Use fm-ingest-inbox to process my inbox.
 ```
 
-Each person gets a note in `famed-vault/Persons/`, a record folder in
+Each person is stored in `famed.db` and gets a generated page in
+`famed-vault/Persons/`, a record folder in
 `famed-vault/Records/<person_id>/`, and a drop folder `data/inbox/<person_id>/`.
 Relationships are mirrored automatically. Details:
 [how-to-add-a-family-member.md](docs/procedures/how-to-add-a-family-member.md).

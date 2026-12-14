@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Literal, cast
 
 ProcessingState = Literal["processed", "quarantined", "awaiting_user_decision", "stale"]
-AuthorityDecision = Literal["new", "source_wins", "vault_wins", "db_wins", "ambiguous"]
 Resolution = Literal["source_wins", "vault_wins", "db_wins", "quarantined", "user_resolved"]
 ConflictChoice = Literal["keep_correction", "accept_import", "revoke_and_import"]
 AuditEventType = Literal[
@@ -65,19 +64,6 @@ VALID_PROCESSING_STATES: tuple[ProcessingState, ...] = (
     STATE_QUARANTINED,
     STATE_AWAITING_USER_DECISION,
     STATE_STALE,
-)
-
-AUTHORITY_NEW: AuthorityDecision = "new"
-AUTHORITY_SOURCE_WINS: AuthorityDecision = "source_wins"
-AUTHORITY_VAULT_WINS: AuthorityDecision = "vault_wins"
-AUTHORITY_DB_WINS: AuthorityDecision = "db_wins"
-AUTHORITY_AMBIGUOUS: AuthorityDecision = "ambiguous"
-VALID_AUTHORITY_DECISIONS: tuple[AuthorityDecision, ...] = (
-    AUTHORITY_NEW,
-    AUTHORITY_SOURCE_WINS,
-    AUTHORITY_VAULT_WINS,
-    AUTHORITY_DB_WINS,
-    AUTHORITY_AMBIGUOUS,
 )
 
 RESOLUTION_SOURCE_WINS: Resolution = "source_wins"
@@ -278,13 +264,6 @@ def validate_processing_state(value: str) -> ProcessingState:
         allowed = ", ".join(VALID_PROCESSING_STATES)
         raise ValueError(f"invalid processing state {value!r}; expected one of: {allowed}")
     return cast(ProcessingState, value)
-
-
-def validate_authority_decision(value: str) -> AuthorityDecision:
-    if value not in VALID_AUTHORITY_DECISIONS:
-        allowed = ", ".join(VALID_AUTHORITY_DECISIONS)
-        raise ValueError(f"invalid authority decision {value!r}; expected one of: {allowed}")
-    return cast(AuthorityDecision, value)
 
 
 def validate_resolution(value: str) -> Resolution:

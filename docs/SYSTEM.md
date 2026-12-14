@@ -7,8 +7,9 @@ rationale live in `DECISIONS.md`. Component detail lives in
 ## Purpose
 
 A local-first family medical vault with AI-assisted ingestion and
-evidence-backed reports. Retained source files and the Obsidian vault are the
-evidentiary and human-facing base; SQLite is a derived index.
+evidence-backed reports. Retained source files are the evidentiary base,
+`famed.db` is the canonical store, and the Obsidian vault holds reports and
+person pages generated from it.
 
 ## Layers
 
@@ -28,7 +29,7 @@ Files dropped into data/inbox/ → fm-ingest-inbox
   → Canonicalizer (deterministic validation, coding, units)
   → Deduplication Engine (reversible links)
   → Human Resolver (only when ambiguous)
-  → Data Steward (vault notes, DB rows, retained source, audit)
+  → Data Steward (DB rows, retained source, audit, regenerated vault views)
   → Dependent report refresh (ADR-025)
 ```
 
@@ -58,7 +59,7 @@ Files dropped into data/inbox/ → fm-ingest-inbox
 
 ## Storage Model
 
-Authority: `user_correction / user_update > retained source > vault note > famed.db` (ADR-003); no record notes remain, and every record lives only in `famed.db` (ADR-045).
+Authority: `user_correction / user_update > retained source > famed.db` (ADR-003). Every record and person identity lives only in `famed.db`; the vault is generated from it (ADR-045).
 
 | Surface | Location | Notes |
 |---|---|---|

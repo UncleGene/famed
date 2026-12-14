@@ -58,7 +58,7 @@ metadata:
 - Optional explicit working findings-ledger path and audit-output path.
 
 # Procedure
-1. Read the active source vault person notes and verify the source database path exists.
+1. Verify the source database path exists; it holds the people the rebuild copies.
 2. Confirm source and target paths differ and vault trees do not overlap.
 3. For a non-DNA issue, run
    `python scripts/rebuild_vault.py --source-vault <source_vault> --source-db <source_db> --target-vault <target_vault> --target-db <target_db> --replay-medical --replay-authority --source-processed <source_processed> --target-processed <target_processed>`.

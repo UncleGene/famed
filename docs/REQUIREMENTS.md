@@ -221,11 +221,11 @@ current evidence; resolved items leave it while their events remain.
 ## REQ-006 Storage Authority, Vault, and Navigation
 Status: active
 
-A source-first, vault-readable, DB-indexed storage model with navigable notes.
+A source-first storage model: `famed.db` holds records and identity; the vault holds navigable pages generated from it.
 
 **Behavior:**
 - Sources are retained locally after processing until the user deletes them.
-- Authority and divergence follow ADR-003. Note contract follows ADR-009. Layout
+- Authority follows ADR-003. Note contract follows ADR-009. Layout
   follows ADR-010.
 - Headings and back-links use `display_name`; `person_id` appears only in file
   stems, front matter, DB rows, and paths.
@@ -261,7 +261,8 @@ Status: active
 Manage family members, stable identifiers, and relationships.
 
 **Behavior:**
-- One profile per person: display name, optional birth year, sex, family role.
+- One profile per person in `famed.db`: display name, optional legal name, birth
+  year or full birth date, sex, patient identifiers (system + ID), family role.
 - Stable human-readable `person_id` used in filenames, metadata, and DB rows.
 - Adding a relationship on one person creates the inverse on the other.
 - Person facts from YAML, notes, or documents converge on one identity.
@@ -673,7 +674,7 @@ Status: active
 | FHIR R4 export | Validates without errors |
 | Incremental ingestion | Only changed inputs reprocessed; zero duplicates |
 | Correction recalculation | 100% of affected outputs refreshed |
-| DB–vault consistency | Divergences resolved by authority or surfaced to the user |
+| DB–vault consistency | Person pages, indexes and reports regenerate from `famed.db` with no drift |
 | Automated tests | Full suite passes |
 
 **Links:** none (cross-cutting)

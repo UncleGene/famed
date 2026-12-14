@@ -145,7 +145,7 @@ Do not use this skill for correcting a specific past imported value in-place (us
 - Is `status` valid (`active`, `discontinued`)? Default to `active` for new starts.
 - For labs: does `test_name` appear to be a valid test? Does `observed_at` parse as a date?
 - For history: is `description` non-empty and meaningful?
-- Is the person_id a known person in the vault? Check `Persons/` directory. If not found, stop and ask.
+- Is the person_id a known person? Check the `persons` table in `famed.db`. If not found, stop and ask.
 - Does the date string parse as a valid ISO 8601 date (YYYY-MM-DD)? Reject non-conforming dates.
 - Is any medication already covered by an existing `user_correction` row for the same person? If so, note this to the user — recording the update may conflict; use `fm-correct-fact` to update the correction value instead.
 - Before reporting medication convergence, verify only exact lower-authority

@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from famed.person_page_migration import PersonPageMigrationError, migrate_person_pages
 from famed.record_note_retirement import RecordNoteRetirementError, retire_record_notes
 from famed.record_tables import (
     RECORD_TABLE_STATEMENTS,
@@ -97,9 +98,11 @@ CREATE TABLE IF NOT EXISTS persons (
     display_name TEXT,
     birth_year INTEGER,
     sex TEXT,
+    legal_name TEXT,
+    birth_date TEXT,
+    identifiers TEXT,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
-    vault_synced_at TEXT
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS family_links (
@@ -437,10 +440,7 @@ def initialize_database(db_path: Path) -> None:
         if migrated:
             conn.execute("VACUUM")  # reclaim the space the legacy tables held
         conn.executescript(SCHEMA_SQL)
-        # Migration: add vault_synced_at to persons for existing databases.
         columns = {row[1] for row in conn.execute("PRAGMA table_info(persons)")}
-        if "vault_synced_at" not in columns:
-            conn.execute("ALTER TABLE persons ADD COLUMN vault_synced_at TEXT")
         # Migration: drop vestigial family_role column.
         if "family_role" in columns:
             conn.execute("ALTER TABLE persons DROP COLUMN family_role")
@@ -748,6 +748,11 @@ def main() -> int:
             return 1
         conn.commit()
         backup = backup_database(db_path, db_path.parent / "backups")
+        try:
+            moved_people = migrate_person_pages(conn, vault_root, db_path.parent / "backups")
+        except PersonPageMigrationError as error:
+            print(f"Person pages were not moved into famed.db, nothing changed: {error}")
+            return 1
         migrated = migrate_legacy_user_fact_notes(
             conn, vault_root, configured_storage_roots(root).processed
         )
@@ -760,8 +765,19 @@ def main() -> int:
         # famed.db is the only copy of user facts: keep every person's export current.
         for (person_id,) in conn.execute("SELECT id FROM persons ORDER BY id").fetchall():
             write_user_facts_export(conn, person_id, db_path.parent / "exports")
-    if not (migrated.rekeyed_rows or migrated.removed_files or retired.removed_files):
+    if not (
+        moved_people.pages
+        or migrated.rekeyed_rows
+        or migrated.removed_files
+        or retired.removed_files
+    ):
         backup.unlink(missing_ok=True)
+    if moved_people.pages:
+        print(
+            f"Moved identity from {moved_people.pages} person page(s) into famed.db "
+            f"({moved_people.changed_persons} changed); pages copied to {moved_people.backup} "
+            "and regenerated from famed.db."
+        )
     if retired.removed_files:
         print(
             f"Retired {retired.notes} lab, medication, vitals, immunization and History notes; "

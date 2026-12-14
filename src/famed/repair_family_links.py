@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
-"""Repair family links in vault notes and SQLite from current relationship rules."""
+"""Repair family links in famed.db from current relationship rules, then refresh pages."""
 
 from __future__ import annotations
 
 import argparse
 import sqlite3
 from pathlib import Path
-from typing import Any
 
 from famed.person_sync import (
     PersonSyncError,
     apply_relationship_closure,
     check_relationship_age_plausibility,
-    load_person_from_note,
-    sync_person_to_db,
-    write_person_note_idempotent,
+    load_persons,
+    store_person,
+    write_person_page,
 )
 
 
@@ -39,46 +38,31 @@ def main() -> int:
     vault_root = (root / args.vault_path).resolve()
     db_path = (root / args.db_path).resolve()
 
-    persons_dir = vault_root / "Persons"
-    note_paths = sorted(path for path in persons_dir.glob("*.md") if not path.name.startswith("_"))
-    if not note_paths:
-        print(f"No person notes found in: {persons_dir}")
-        return 0
-
-    persons_by_id: dict[str, dict[str, Any]] = {}
-    note_by_id: dict[str, Path] = {}
-
     try:
-        for note_path in note_paths:
-            person = load_person_from_note(note_path)
-            persons_by_id[person["person_id"]] = person
-            note_by_id[person["person_id"]] = note_path
-    except (OSError, PersonSyncError) as exc:
-        print(f"Failed to load person notes: {exc}")
+        with sqlite3.connect(db_path) as conn:
+            persons_by_id = load_persons(conn)
+            if not persons_by_id:
+                print(f"No people found in: {db_path}")
+                return 0
+            changed_ids = apply_relationship_closure(persons_by_id)
+            for person_id in sorted(changed_ids):
+                store_person(conn, persons_by_id[person_id])
+            conn.commit()
+    except (sqlite3.Error, PersonSyncError) as exc:
+        print(f"Failed to repair relationships in famed.db: {exc}")
         return 1
-
-    changed_ids = apply_relationship_closure(persons_by_id)
 
     for warning in check_relationship_age_plausibility(persons_by_id):
         print(f"[relationship warning] {warning}")
 
     try:
         for person_id in sorted(changed_ids):
-            write_person_note_idempotent(note_by_id[person_id], persons_by_id[person_id])
+            write_person_page(vault_root, persons_by_id[person_id])
     except OSError as exc:
-        print(f"Failed to write updated notes: {exc}")
+        print(f"Failed to write updated person pages: {exc}")
         return 1
 
-    try:
-        with sqlite3.connect(db_path) as conn:
-            for person in persons_by_id.values():
-                sync_person_to_db(conn, person)
-            conn.commit()
-    except (sqlite3.Error, PersonSyncError) as exc:
-        print(f"Failed to sync repaired relationships to DB: {exc}")
-        return 1
-
-    print(f"Repaired family links for {len(changed_ids)} person note(s).")
+    print(f"Repaired family links for {len(changed_ids)} person(s).")
     return 0
 
 

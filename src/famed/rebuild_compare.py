@@ -37,7 +37,15 @@ CANONICAL_TABLES = (
 )
 OPERATIONAL_TABLES = ("audit_events", "ingestion_log", "sync_conflicts")
 SEMANTIC_COLUMNS = {
-    "persons": ("id", "display_name", "birth_year", "sex"),
+    "persons": (
+        "id",
+        "display_name",
+        "birth_year",
+        "sex",
+        "legal_name",
+        "birth_date",
+        "identifiers",
+    ),
     "family_links": ("source_person_id", "target_person_id", "relationship_type"),
     "lab_results": (
         "person_id",
@@ -176,7 +184,6 @@ VOLATILE_COLUMNS = frozenset(
     {
         "created_at",
         "updated_at",
-        "vault_synced_at",
         "imported_at",
         "occurred_at",
         "detected_at",
@@ -189,7 +196,6 @@ VOLATILE_FRONT_MATTER_KEYS = frozenset(
         "updated_at",
         "generated_at",
         "imported_at",
-        "vault_synced_at",
     }
 )
 VAULT_TRIAGE_STATUS = {

@@ -10,7 +10,7 @@ import sqlite3
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -54,10 +54,8 @@ from famed.lab_sync import (
     write_category_index_note,
 )
 from famed.person_sync import (
-    PersonSyncError,
     ensure_person_record_scaffold,
     load_person_display_name,
-    load_person_from_note,
 )
 from famed.record_tables import (
     delete_history_record,
@@ -420,18 +418,14 @@ def parse_text_history_review_document(source_file: Path, text: str) -> HistoryR
 
 
 def match_history_document_to_person(
-    vault_root: Path, document: HistoryReviewDocument
+    persons: Iterable[dict[str, Any]], document: HistoryReviewDocument
 ) -> str | None:
-    matches: list[str] = []
-    for note_path in (vault_root / "Persons").glob("*.md"):
-        if note_path.name.startswith("_"):
-            continue
-        try:
-            person = load_person_from_note(note_path)
-        except (OSError, PersonSyncError):
-            continue
-        if _history_document_person_matches(person, document):
-            matches.append(str(person["person_id"]))
+    """Return the one person (from famed.db) the document's patient block matches."""
+    matches = [
+        str(person["person_id"])
+        for person in persons
+        if _history_document_person_matches(person, document)
+    ]
     return matches[0] if len(matches) == 1 else None
 
 

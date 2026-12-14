@@ -7,20 +7,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from famed.lab_sync import write_category_index_note
 from famed.person_sync import (
     PERSON_RECORD_SUBDIRS,
-    PersonSyncError,
     apply_relationship_closure,
-    assert_unique_display_name,
     ensure_person_record_scaffold,
-    load_person_from_note,
+    load_persons,
     replace_relationships,
-    upsert_person,
+    store_person,
     validate_vault_notes,
-    write_person_note_idempotent,
+    write_person_page,
 )
 from famed.setup import copy_template_tree, initialize_database
 
@@ -91,25 +87,17 @@ def _validate_isolated_paths(
         raise RebuildError("target database must be outside the target vault")
 
 
-def _load_source_people(source_vault: Path) -> dict[str, dict[str, Any]]:
-    persons_dir = source_vault / "Persons"
-    note_paths = sorted(path for path in persons_dir.glob("*.md") if not path.name.startswith("_"))
-    if not note_paths:
-        raise RebuildError(f"source vault has no person notes: {persons_dir}")
-
-    persons: dict[str, dict[str, Any]] = {}
+def _load_source_people(source_db: Path) -> dict[str, dict[str, Any]]:
+    """Read the source family graph from famed.db, the only store of identity (ADR-045)."""
+    try:
+        with sqlite3.connect(f"file:{source_db}?mode=ro", uri=True) as conn:
+            persons = load_persons(conn)
+    except sqlite3.Error as exc:
+        raise RebuildError(f"cannot read people from source DB {source_db}: {exc}") from exc
+    if not persons:
+        raise RebuildError(f"source DB has no people: {source_db}")
     display_names: dict[str, str] = {}
-    for note_path in note_paths:
-        try:
-            person = load_person_from_note(note_path)
-        except (OSError, PersonSyncError, yaml.YAMLError) as exc:
-            raise RebuildError(f"invalid person note {note_path}: {exc}") from exc
-        person_id = person["person_id"]
-        if note_path.stem != person_id:
-            raise RebuildError(
-                f"person note filename {note_path.stem!r} does not match person_id {person_id!r}"
-            )
-        persons[person_id] = person
+    for person_id, person in persons.items():
         display_key = str(person["display_name"]).casefold()
         if display_key in display_names:
             raise RebuildError(
@@ -266,7 +254,7 @@ def validate_existing_identity_layer(
         target_vault=target_vault,
         target_db=target_db,
     )
-    persons = _load_source_people(source_vault)
+    persons = _load_source_people(source_db)
     source_ids = set(persons)
     target_ids = {
         path.stem
@@ -326,7 +314,7 @@ def rebuild_identity_layer(
     target_db: Path,
     template_root: Path,
 ) -> IdentityRebuildResult:
-    """Rebuild person notes, category hubs, and reciprocal family links.
+    """Rebuild people, person pages, category hubs, and reciprocal family links.
 
     The complete source family graph is parsed and validated before the target
     vault or database is created. Source paths are read-only inputs.
@@ -346,7 +334,7 @@ def rebuild_identity_layer(
     if not template_root.is_dir():
         raise RebuildError(f"vault template does not exist: {template_root}")
 
-    persons = _load_source_people(source_vault)
+    persons = _load_source_people(source_db)
     source_person_ids = set(persons)
     _reject_unexpected_target_people(target_vault, source_person_ids)
     _reject_non_identity_target_vault_content(target_vault, template_root, source_person_ids)
@@ -359,10 +347,7 @@ def rebuild_identity_layer(
     target_persons_dir = target_vault / "Persons"
     target_persons_dir.mkdir(parents=True, exist_ok=True)
     for person_id, person in sorted(persons.items()):
-        source_note = source_vault / "Persons" / f"{person_id}.md"
-        target_note = target_persons_dir / f"{person_id}.md"
-        target_note.write_text(source_note.read_text(encoding="utf-8"), encoding="utf-8")
-        write_person_note_idempotent(target_note, person)
+        write_person_page(target_vault, person)
         ensure_person_record_scaffold(target_vault, person_id)
         for category in PERSON_RECORD_SUBDIRS:
             write_category_index_note(
@@ -380,9 +365,8 @@ def rebuild_identity_layer(
     expected_relationships = _relationship_keys(persons)
     with sqlite3.connect(target_db) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
-        for person in persons.values():
-            assert_unique_display_name(conn, person)
-            upsert_person(conn, person)
+        for person in persons.values():  # every person exists before links reference them
+            store_person(conn, {**person, "relationships": []})
         for person in persons.values():
             replace_relationships(conn, person)
         violations = conn.execute("PRAGMA foreign_key_check").fetchall()

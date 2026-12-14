@@ -13,19 +13,19 @@ from famed.person_sync import (
     ensure_person_inbox_scaffold,
     ensure_person_record_scaffold,
     infer_parent_relationships_from_siblings,
-    load_person_from_note,
+    load_persons,
     merge_relationships,
     normalize_person_id,
     person_payload_from_mapping,
     reciprocal_relationship,
-    sync_person_to_db,
-    write_person_note_idempotent,
+    store_person,
+    write_person_page,
 )
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Create/update a family member note and sync it to data/famed.db"
+        description="Create or update a family member in data/famed.db and its person page"
     )
     parser.add_argument("--display-name", help="Human-readable name, e.g. 'Demo Person'.")
     parser.add_argument(
@@ -156,18 +156,22 @@ def main() -> int:
         print(f"Invalid input: {exc}")
         return 1
 
-    note_path = vault_root / "Persons" / f"{candidate_person_id}.md"
-    if note_path.exists():
-        try:
-            existing_person = load_person_from_note(note_path)
-        except (OSError, PersonSyncError) as exc:
-            print(f"Failed to read existing person note: {exc}")
-            return 1
+    try:
+        with sqlite3.connect(db_path) as conn:
+            persons_by_id = load_persons(conn)
+    except sqlite3.Error as exc:
+        print(f"Failed to read famed.db: {exc}")
+        return 1
 
+    existing_person = persons_by_id.get(candidate_person_id)
+    if existing_person is not None:
         if raw_person["birth_year"] is None:
             raw_person["birth_year"] = existing_person["birth_year"]
         if raw_person["sex"] is None:
             raw_person["sex"] = existing_person["sex"]
+        for field in ("legal_name", "birth_date", "identifiers"):
+            if field in existing_person:
+                raw_person.setdefault(field, existing_person[field])
         if not args.replace_relationships:
             raw_person["relationships"] = merge_relationships(
                 existing_person["relationships"], raw_person["relationships"]
@@ -176,7 +180,7 @@ def main() -> int:
         print("Invalid input: birth_year is required for new person")
         return 1
 
-    if not note_path.exists() and raw_person["sex"] is None:
+    if existing_person is None and raw_person["sex"] is None:
         print("Invalid input: sex is required for new person")
         return 1
 
@@ -186,64 +190,42 @@ def main() -> int:
         print(f"Invalid input: {exc}")
         return 1
 
-    def load_related_person(person_id: str) -> dict[str, Any] | None:
-        related_note = vault_root / "Persons" / f"{person_id}.md"
-        if not related_note.exists():
-            return None
-        try:
-            result: dict[str, Any] = load_person_from_note(related_note)
-            return result
-        except (OSError, PersonSyncError):
-            return None
-
-    inferred_parent_links = infer_parent_relationships_from_siblings(
-        person,
-        load_related_person,
-    )
+    inferred_parent_links = infer_parent_relationships_from_siblings(person, persons_by_id.get)
     if inferred_parent_links:
         person["relationships"] = merge_relationships(
             person["relationships"], inferred_parent_links
         )
 
+    changed = [person]
+    if not args.no_reciprocal:
+        for relationship in person["relationships"]:
+            reciprocal = reciprocal_relationship(relationship, person["person_id"])
+            target_person = persons_by_id.get(relationship["target_person_id"])
+            if reciprocal is None or target_person is None:
+                continue
+            target_person["relationships"] = merge_relationships(
+                target_person["relationships"], [reciprocal]
+            )
+            changed.append(target_person)
+
     try:
-        (vault_root / "Persons").mkdir(parents=True, exist_ok=True)
-        ensure_person_record_scaffold(vault_root, person["person_id"])
-        ensure_person_inbox_scaffold(inbox_root, person["person_id"])
-        write_person_note_idempotent(note_path, person)
-
         with sqlite3.connect(db_path) as conn:
-            sync_person_to_db(conn, person)
-
-            if not args.no_reciprocal:
-                for relationship in person["relationships"]:
-                    reciprocal = reciprocal_relationship(relationship, person["person_id"])
-                    if reciprocal is None:
-                        continue
-
-                    target_id = relationship["target_person_id"]
-                    target_note_path = vault_root / "Persons" / f"{target_id}.md"
-                    if not target_note_path.exists():
-                        continue
-
-                    target_person = load_person_from_note(target_note_path)
-                    target_person["relationships"] = merge_relationships(
-                        target_person["relationships"], [reciprocal]
-                    )
-                    ensure_person_record_scaffold(vault_root, target_person["person_id"])
-                    ensure_person_inbox_scaffold(inbox_root, target_person["person_id"])
-                    write_person_note_idempotent(target_note_path, target_person)
-                    sync_person_to_db(conn, target_person)
-
+            for changed_person in changed:
+                store_person(conn, changed_person)
             conn.commit()
+        for changed_person in changed:
+            ensure_person_record_scaffold(vault_root, changed_person["person_id"])
+            ensure_person_inbox_scaffold(inbox_root, changed_person["person_id"])
+            write_person_page(vault_root, changed_person)
     except (OSError, sqlite3.Error, PersonSyncError) as exc:
         print(f"Failed to add family member: {exc}")
         return 1
 
     print("Family member added successfully")
     print(f"person_id: {person['person_id']}")
-    print(f"note: {note_path}")
+    print(f"page: {vault_root / 'Persons' / (person['person_id'] + '.md')}")
     if not args.no_reciprocal:
-        print("reciprocal links: auto-updated where related person notes already existed")
+        print("reciprocal links: auto-updated for related people already in famed.db")
     return 0
 
 

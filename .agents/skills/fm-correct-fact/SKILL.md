@@ -136,7 +136,7 @@ Do not use this skill for reprocessing a retained source file (use `fm-reprocess
 - Is the correction within scope (raw persisted fact row, not a derived report cell)? If not, reject with explanation.
 - Is there an existing `user_correction` row? If so, confirm whether the user wants to update it or this is a mistake.
 - Does the reason string meet minimum quality (not empty, not a single word)? Prompt for elaboration if needed.
-- Is the person_id a known person in the vault? If not, flag and stop.
+- Is the person_id a known person in `famed.db`? If not, flag and stop.
 - For a history refutation: the user's judgement that a fact is unsupported is
   the authority — but surface any local evidence that does support it (e.g. the
   diagnosis-support review in `medical-history-summary.md`) before confirming.

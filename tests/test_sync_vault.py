@@ -5,12 +5,11 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 
 from famed import sync_vault
-from famed.person_sync import render_person_note, upsert_person, validate_vault_notes
+from famed.person_sync import store_person, validate_vault_notes
 from famed.setup import SCHEMA_SQL
-from famed.sync_vault import detect_person_divergence, repair_navigation
+from famed.sync_vault import repair_navigation
 
 
 def _make_person(person_id: str = "dummy_alice") -> dict[str, object]:
@@ -43,91 +42,14 @@ def test_person_index_has_expected_columns() -> None:
     assert "lab-results.md" in content
 
 
-def test_person_template_carries_current_identity_fields() -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    content = (repo_root / "vault-template" / "Persons" / "_template.md").read_text(
-        encoding="utf-8"
-    )
-    front_matter = content.split("---\n", 2)[1]
-    parsed = yaml.safe_load(front_matter)
-
-    assert parsed["legal_name"] == ""
-    assert parsed["birth_date"] == ""
-    assert parsed["identifiers"] == []
-
-
-def _db_with_person(person_id: str = "dummy_alice") -> sqlite3.Connection:
-    conn = sqlite3.connect(":memory:")
+def _db_with_person(
+    path: Path | str = ":memory:", person_id: str = "dummy_alice"
+) -> sqlite3.Connection:
+    conn = sqlite3.connect(path)
     conn.executescript(SCHEMA_SQL)
-    upsert_person(conn, _make_person(person_id))
+    store_person(conn, _make_person())
     conn.commit()
     return conn
-
-
-def test_no_divergence_on_first_sync(tmp_path: Path) -> None:
-    """A brand-new DB record (no vault_synced_at) reports no divergence."""
-    note = tmp_path / "dummy_alice.md"
-    note.write_text("# Dummy Alice", encoding="utf-8")
-
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-
-    result = detect_person_divergence(conn, "dummy_alice", note)
-    assert result is None
-
-
-def test_no_divergence_when_only_vault_changed(tmp_path: Path) -> None:
-    """After first sync, only the vault note changing → vault wins (no divergence)."""
-    note = tmp_path / "dummy_alice.md"
-    note.write_text("# Dummy Alice", encoding="utf-8")
-
-    conn = _db_with_person()
-    # Simulate vault_synced_at set in the past; updated_at equals vault_synced_at.
-    conn.execute("UPDATE persons SET vault_synced_at = updated_at WHERE id = 'dummy_alice'")
-    conn.commit()
-
-    result = detect_person_divergence(conn, "dummy_alice", note)
-    assert result is None
-
-
-def test_db_wins_when_only_db_modified_after_sync(tmp_path: Path) -> None:
-    """DB row updated_at > vault_synced_at while note mtime <= vault_synced_at → db_wins."""
-    note = tmp_path / "dummy_alice.md"
-    note.write_text("# Dummy Alice", encoding="utf-8")
-
-    conn = _db_with_person()
-    # vault_synced_at is in the future relative to now so the note mtime (real filesystem time)
-    # is < vault_synced_at.  updated_at is even further in the future to simulate a manual DB
-    # edit occurring after the last vault sync.
-    conn.execute(
-        """
-        UPDATE persons
-        SET vault_synced_at = datetime('now', '+1 hour'),
-            updated_at = datetime('now', '+2 hours')
-        WHERE id = 'dummy_alice'
-        """
-    )
-    conn.commit()
-
-    result = detect_person_divergence(conn, "dummy_alice", note)
-    assert result == "db_wins"
-
-
-def test_ambiguous_when_both_sides_modified(tmp_path: Path) -> None:
-    """Both DB updated_at and note mtime are newer than vault_synced_at → ambiguous."""
-    note = tmp_path / "dummy_alice.md"
-    note.write_text("# Dummy Alice", encoding="utf-8")
-
-    conn = _db_with_person()
-    # vault_synced_at is set to a distant past so both DB updated_at and file mtime are newer.
-    conn.execute(
-        "UPDATE persons SET vault_synced_at = '1997-01-01 00:00:00', "
-        "updated_at = '1997-01-02 00:00:00' WHERE id = 'dummy_alice'"
-    )
-    conn.commit()
-
-    result = detect_person_divergence(conn, "dummy_alice", note)
-    assert result == "ambiguous"
 
 
 def test_sync_vault_main_creates_reports_index(
@@ -142,12 +64,7 @@ def test_sync_vault_main_creates_reports_index(
     persons_dir.mkdir(parents=True)
     records_dir.mkdir(parents=True)
 
-    db_path = data_dir / "famed.db"
-    with sqlite3.connect(db_path) as conn:
-        conn.executescript(SCHEMA_SQL)
-
-    note_path = persons_dir / "dummy_alice.md"
-    note_path.write_text(render_person_note(_make_person()), encoding="utf-8")
+    _db_with_person(data_dir / "famed.db").close()
 
     monkeypatch.setattr(sync_vault, "repo_root", lambda: tmp_path)
     monkeypatch.setattr(sys, "argv", ["sync_vault"])
@@ -157,50 +74,7 @@ def test_sync_vault_main_creates_reports_index(
     reports_index = vault_root / "Records" / "dummy_alice" / "Reports" / "_index.md"
     assert reports_index.exists()
     assert "record_type: reports_index" in reports_index.read_text(encoding="utf-8")
-
-
-def test_sync_vault_closes_reciprocal_person_relationships(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    vault_root = tmp_path / "famed-vault"
-    persons_dir = vault_root / "Persons"
-    records_dir = vault_root / "Records"
-    persons_dir.mkdir(parents=True)
-    records_dir.mkdir(parents=True)
-
-    db_path = data_dir / "famed.db"
-    with sqlite3.connect(db_path) as conn:
-        conn.executescript(SCHEMA_SQL)
-
-    dummy_alice = {
-        **_make_person("dummy_alice"),
-        "relationships": [{"relationship_type": "parent", "target_person_id": "dummy_bob"}],
-    }
-    dummy_bob = {**_make_person("dummy_bob"), "display_name": "Dummy Bob"}
-    (persons_dir / "dummy_alice.md").write_text(render_person_note(dummy_alice), encoding="utf-8")
-    (persons_dir / "dummy_bob.md").write_text(render_person_note(dummy_bob), encoding="utf-8")
-
-    monkeypatch.setattr(sync_vault, "repo_root", lambda: tmp_path)
-    monkeypatch.setattr(sys, "argv", ["sync_vault"])
-
-    assert sync_vault.main() == 0
-
-    dummy_bob_content = (persons_dir / "dummy_bob.md").read_text(encoding="utf-8")
-    with sqlite3.connect(db_path) as conn:
-        rows = conn.execute(
-            "SELECT source_person_id, relationship_type, target_person_id "
-            "FROM family_links ORDER BY source_person_id, relationship_type, target_person_id"
-        ).fetchall()
-
-    assert "relationship_type: child" in dummy_bob_content
-    assert "target_person_id: dummy_alice" in dummy_bob_content
-    assert rows == [
-        ("dummy_alice", "parent", "dummy_bob"),
-        ("dummy_bob", "child", "dummy_alice"),
-    ]
+    assert "Generated from famed.db" in (persons_dir / "dummy_alice.md").read_text(encoding="utf-8")
 
 
 def test_sync_vault_validate_only_reports_vault_note_violations(
@@ -241,19 +115,7 @@ def test_repair_navigation_backfills_person_links_and_category_indexes(
     persons_dir.mkdir(parents=True)
     history_dir.mkdir(parents=True)
 
-    (persons_dir / "dummy_alice.md").write_text(
-        "---\n"
-        "person_id: dummy_alice\n"
-        "display_name: Dummy Alice\n"
-        "birth_year: 1990\n"
-        "sex: female\n"
-        "relationships: []\n"
-        "---\n\n"
-        "# Dummy Alice\n\n"
-        "## Notes\n\n"
-        "- Existing note.\n",
-        encoding="utf-8",
-    )
+    (persons_dir / "dummy_alice.md").write_text("# Stale page\n", encoding="utf-8")
     (history_dir / "2023-04-20-visit.md").write_text(
         "---\n"
         "person_id: dummy_alice\n"
@@ -264,7 +126,7 @@ def test_repair_navigation_backfills_person_links_and_category_indexes(
         encoding="utf-8",
     )
 
-    repaired_persons, regenerated_indexes = repair_navigation(vault_root)
+    repaired_persons, regenerated_indexes = repair_navigation(_db_with_person(), vault_root)
 
     assert repaired_persons == 1
     assert regenerated_indexes == 4
@@ -274,7 +136,7 @@ def test_repair_navigation_backfills_person_links_and_category_indexes(
     assert "Labs/_index" not in person_content
     assert "Vitals/_index" not in person_content
     assert "Immunizations/_index" not in person_content
-    assert "Existing note." in person_content
+    assert "Stale page" not in person_content
 
     history_index = history_dir / "_index.md"
     assert history_index.exists()
@@ -291,9 +153,7 @@ def test_repair_navigation_regenerates_category_indexes_idempotently(
     persons_dir.mkdir(parents=True)
     history_dir.mkdir(parents=True)
 
-    (persons_dir / "dummy_alice.md").write_text(
-        render_person_note(_make_person()), encoding="utf-8"
-    )
+    conn = _db_with_person()
     (history_dir / "2023-04-20-visit.md").write_text(
         "---\nperson_id: dummy_alice\nrecord_type: history\nevent_date: 2023-04-20\n---\n\n"
         "# Visit\n",
@@ -309,10 +169,10 @@ def test_repair_navigation_regenerates_category_indexes_idempotently(
         encoding="utf-8",
     )
 
-    first_result = repair_navigation(vault_root)
+    first_result = repair_navigation(conn, vault_root)
     first_index_content = history_index.read_text(encoding="utf-8")
 
-    second_result = repair_navigation(vault_root)
+    second_result = repair_navigation(conn, vault_root)
     second_index_content = history_index.read_text(encoding="utf-8")
 
     assert first_result == second_result == (1, 4)
@@ -322,23 +182,19 @@ def test_repair_navigation_regenerates_category_indexes_idempotently(
     assert validate_vault_notes(vault_root) == []
 
 
-def test_sync_vault_repair_navigation_cli(
+def test_sync_vault_default_regenerates_navigation_from_famed_db(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    vault_root = tmp_path / "famed-vault"
-    persons_dir = vault_root / "Persons"
-    persons_dir.mkdir(parents=True)
-    (persons_dir / "dummy_alice.md").write_text(
-        render_person_note(_make_person()), encoding="utf-8"
-    )
+    (tmp_path / "data").mkdir()
+    _db_with_person(tmp_path / "data" / "famed.db").close()
 
     monkeypatch.setattr(sync_vault, "repo_root", lambda: tmp_path)
-    monkeypatch.setattr(sys, "argv", ["sync_vault", "--repair-navigation"])
+    monkeypatch.setattr(sys, "argv", ["sync_vault"])
 
     assert sync_vault.main() == 0
 
     captured = capsys.readouterr()
     assert "Navigation repair completed:" in captured.out
-    assert "1 person note(s)" in captured.out
+    assert "1 person page(s)" in captured.out

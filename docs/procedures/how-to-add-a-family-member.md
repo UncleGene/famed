@@ -2,7 +2,7 @@
 
 ## Goal
 
-Add a person profile and relationships so the person appears in the vault and the local SQLite index.
+Add a person profile and relationships so the person is stored in `famed.db` and appears in the vault as a generated page.
 
 ## Required inputs
 
@@ -28,7 +28,7 @@ On person `casey`: `parent:sam` → `casey --parent--> sam`.
 
 ## User-facing path: drop a person YAML and invoke a skill
 
-Per ADR-015 the user-facing interface is a skill. One invocation handles validation, person creation, vault note generation, DB insertion, reciprocal relationship updates, and report refresh.
+Per ADR-015 the user-facing interface is a skill. One invocation handles validation, DB insertion, reciprocal relationship updates, person page generation, and report refresh.
 
 1. Copy [templates/person-template.yaml](../../templates/person-template.yaml) into `data/inbox/persons/`, e.g. `data/inbox/persons/dummy_alice.yaml`.
 2. Fill in front-matter values, including any `relationships`. Relationship entries may be object-style (`relationship_type` + `target_person_id`) or compact string style (`parent:dummy_alice`).
@@ -38,17 +38,16 @@ Per ADR-015 the user-facing interface is a skill. One invocation handles validat
    Use fm-ingest-inbox to process my inbox.
    ```
 
-4. The skill validates the person YAML, creates the vault note in `famed-vault/Persons/<person_id>.md`, sets up record folders under `famed-vault/Records/<person_id>/`, creates the person inbox root under `data/inbox/<person_id>/`, inserts the DB row, and adds reciprocal relationships across known person notes. Unknown relationship targets are left unresolved rather than auto-created — the skill flags them for your decision.
+4. The skill validates the person YAML, stores the person and reciprocal relationships in `famed.db`, regenerates the affected pages in `famed-vault/Persons/`, sets up record folders under `famed-vault/Records/<person_id>/`, and creates the person inbox root under `data/inbox/<person_id>/`. Unknown relationship targets are left unresolved rather than auto-created — the skill flags them for your decision.
 
 You can drop multiple person YAML files at once and process them in a single skill invocation; each one becomes its own per-file outcome in the run summary.
 
-## Direct vault editing (fallback only)
+## Changing a person
 
-Manual Obsidian editing remains a fallback for review, correction, and human-authored notes:
-
-1. Create `famed-vault/Persons/<person_id>.md` from `famed-vault/Persons/_template.md`.
-2. Fill in front-matter fields and `relationships`.
-3. Re-run `fm-ingest-inbox` (or its persistence step) so the change reaches the DB and reciprocal links update across known person notes.
+Identity and relationships live in `famed.db` (ADR-045). The person page
+`famed-vault/Persons/<person_id>.md` is regenerated from it, so edits made in
+Obsidian are overwritten. To change a person, drop an updated person YAML into
+`data/inbox/persons/` and run `fm-ingest-inbox` again.
 
 Direct DB inspection:
 
@@ -61,7 +60,7 @@ sqlite3 data/famed.db "SELECT source_person_id, relationship_type, target_person
 
 - `person_id` is normalized to lowercase with spaces converted to `-`.
 - Re-running ingestion on the same YAML upserts the existing person row and merges relationships by default; reciprocal updates are on by default.
-- Stable identity fields belong on the person profile (legal name, full DOB, MRN). Dynamic encounter fields (PCP, referring provider, address, insurance, phone) belong on the individual encounter note, not on the person profile — the skill enforces this distinction when proposing person-record updates.
+- Stable identity fields belong on the person profile (legal name, full DOB, MRN). Dynamic encounter fields (PCP, referring provider, address, insurance, phone) stay with the source document, not on the person profile — the skill enforces this distinction when proposing person-record updates.
 
 ## Developer / internal entrypoints
 
@@ -77,6 +76,6 @@ python scripts/add_family_member.py --no-reciprocal             # disable recipr
 # Batch import of person YAML files in data/inbox/persons/
 python scripts/import_person.py
 
-# Sync edited person notes into the DB
+# Regenerate person pages and record indexes from famed.db
 python scripts/sync_vault.py
 ```

@@ -13,24 +13,21 @@ from famed.person_sync import (
     PersonSyncError,
     apply_relationship_closure,
     check_relationship_age_plausibility,
-    detect_person_sync_authority,
     ensure_person_inbox_scaffold,
     infer_parent_relationships_from_siblings,
     load_person_from_note,
     load_person_from_yaml,
-    log_sync_conflict,
+    load_persons,
     merge_relationships,
     person_payload_from_mapping,
     reciprocal_relationship,
     render_person_note,
-    sync_person_to_db,
-    upsert_person,
+    store_person,
     validate_note_front_matter,
     validate_vault_notes,
-    write_person_note_idempotent,
+    write_person_page,
 )
 from famed.setup import SCHEMA_SQL
-from famed.storage_contract import RESOLUTION_QUARANTINED, RESOLUTION_VAULT_WINS
 
 
 def test_load_person_from_yaml_normalizes_id_and_relationships(tmp_path: Path) -> None:
@@ -97,7 +94,7 @@ relationships:
     ]
 
 
-def test_sync_person_to_db_upserts_person_and_relationships() -> None:
+def test_store_person_upserts_person_and_relationships() -> None:
     conn = sqlite3.connect(":memory:")
     conn.executescript(SCHEMA_SQL)
 
@@ -114,7 +111,7 @@ def test_sync_person_to_db_upserts_person_and_relationships() -> None:
         ],
     }
 
-    sync_person_to_db(conn, person)
+    store_person(conn, person)
 
     row = conn.execute(
         "SELECT id, display_name, birth_year, sex FROM persons WHERE id = ?",
@@ -295,11 +292,11 @@ def test_person_payload_backfills_from_legacy_sex_at_birth() -> None:
     assert payload["sex"] == "female"
 
 
-def test_sync_person_to_db_rejects_duplicate_display_name() -> None:
+def test_store_person_rejects_duplicate_display_name() -> None:
     conn = sqlite3.connect(":memory:")
     conn.executescript(SCHEMA_SQL)
 
-    sync_person_to_db(
+    store_person(
         conn,
         {
             "person_id": "sam",
@@ -311,7 +308,7 @@ def test_sync_person_to_db_rejects_duplicate_display_name() -> None:
     )
 
     try:
-        sync_person_to_db(
+        store_person(
             conn,
             {
                 "person_id": "sam-duplicate",
@@ -503,28 +500,22 @@ def test_import_person_main_closes_reciprocal_relationships_idempotently(
     ]
 
 
-def test_add_family_member_preserves_target_notes_when_adding_reciprocal(
+def test_add_family_member_adds_reciprocal_to_a_person_in_famed_db(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     vault_root = tmp_path / "famed-vault"
-    persons_dir = vault_root / "Persons"
-    persons_dir.mkdir(parents=True)
     db_path = data_dir / "famed.db"
+    dummy_bob = {
+        **_make_person("dummy_bob"),
+        "display_name": "Dummy Bob",
+        "legal_name": "Dummy B. Bob",
+    }
     with sqlite3.connect(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
-
-    dummy_bob_note = persons_dir / "dummy_bob.md"
-    dummy_bob_note.write_text(
-        render_person_note({**_make_person("dummy_bob"), "display_name": "Dummy Bob"}),
-        encoding="utf-8",
-    )
-    dummy_bob_note.write_text(
-        dummy_bob_note.read_text(encoding="utf-8") + "\n- Keep this target note.\n",
-        encoding="utf-8",
-    )
+        store_person(conn, dummy_bob)
 
     monkeypatch.setattr(add_family_member, "repo_root", lambda: tmp_path)
     monkeypatch.setattr(
@@ -547,14 +538,22 @@ def test_add_family_member_preserves_target_notes_when_adding_reciprocal(
 
     assert add_family_member.main() == 0
 
-    dummy_bob_content = dummy_bob_note.read_text(encoding="utf-8")
-    assert "Keep this target note." in dummy_bob_content
-    assert "relationship_type: child" in dummy_bob_content
+    with sqlite3.connect(db_path) as conn:
+        persons = load_persons(conn)
+    assert persons["dummy_bob"] == {
+        **dummy_bob,
+        "relationships": [{"relationship_type": "child", "target_person_id": "dummy_alice"}],
+    }
+    assert persons["dummy_alice"]["relationships"] == [
+        {"relationship_type": "parent", "target_person_id": "dummy_bob"}
+    ]
+    dummy_bob_content = (vault_root / "Persons" / "dummy_bob.md").read_text(encoding="utf-8")
+    assert "legal_name: Dummy B. Bob" in dummy_bob_content
     assert "target_person_id: dummy_alice" in dummy_bob_content
 
 
 # ---------------------------------------------------------------------------
-# Milestone 1.1 — authority chain and divergence detection
+# Person identity in famed.db
 # ---------------------------------------------------------------------------
 
 
@@ -568,252 +567,33 @@ def _make_person(person_id: str = "dummy_alice") -> dict[str, Any]:
     }
 
 
-def test_schema_has_vault_synced_at_in_persons() -> None:
+def test_schema_holds_person_identity_without_vault_sync_column() -> None:
     conn = sqlite3.connect(":memory:")
     conn.executescript(SCHEMA_SQL)
     columns = {row[1] for row in conn.execute("PRAGMA table_info(persons)")}
-    assert "vault_synced_at" in columns
+    assert {"legal_name", "birth_date", "identifiers"} <= columns
+    assert "vault_synced_at" not in columns
 
 
-def test_schema_has_sync_conflicts_table() -> None:
+def test_store_person_round_trips_identity_and_relationships() -> None:
     conn = sqlite3.connect(":memory:")
     conn.executescript(SCHEMA_SQL)
-    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert "sync_conflicts" in tables
+    person = {
+        **_make_person(),
+        "legal_name": "Dummy A. Alice",
+        "birth_date": "1990-02-03",
+        "identifiers": [{"system": "Synthetic Clinic", "id": "MRN-0001"}],
+        "relationships": [
+            {"relationship_type": "spouse", "target_person_id": "dummy_bob"},
+            {"relationship_type": "parent", "target_person_id": "dummy_carol"},
+        ],
+    }
 
+    store_person(conn, person)
+    assert load_persons(conn) == {"dummy_alice": person}
 
-def test_upsert_person_sets_vault_synced_at() -> None:
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-
-    upsert_person(conn, _make_person())
-
-    row = conn.execute(
-        "SELECT vault_synced_at, updated_at FROM persons WHERE id = 'dummy_alice'"
-    ).fetchone()
-    vault_synced_at, _ = row
-    assert vault_synced_at is not None, "vault_synced_at should be set after upsert"
-
-
-def test_upsert_person_does_not_change_updated_at_on_re_sync() -> None:
-    """A vault re-sync must not advance updated_at so divergence checks remain meaningful."""
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-
-    # First sync — establishes the record.
-    upsert_person(conn, _make_person())
-    first_updated_at = conn.execute(
-        "SELECT updated_at FROM persons WHERE id = 'dummy_alice'"
-    ).fetchone()[0]
-
-    # Simulate a small time gap by advancing vault_synced_at via a raw update.
-    conn.execute(
-        "UPDATE persons SET vault_synced_at = datetime('now', '+1 second') WHERE id = 'dummy_alice'"
-    )
-
-    # Second vault sync — should not change updated_at.
-    upsert_person(conn, _make_person())
-    second_updated_at = conn.execute(
-        "SELECT updated_at FROM persons WHERE id = 'dummy_alice'"
-    ).fetchone()[0]
-
-    assert first_updated_at == second_updated_at, (
-        "updated_at must not change during a vault sync; "
-        f"was {first_updated_at!r}, now {second_updated_at!r}"
-    )
-
-
-def test_log_sync_conflict_inserts_row() -> None:
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-
-    log_sync_conflict(
-        conn,
-        table_name="persons",
-        record_id="dummy_alice",
-        field_name="display_name",
-        vault_value="Dummy Alice",
-        db_value="ALICE",
-        resolution=RESOLUTION_VAULT_WINS,
-    )
-    conn.commit()
-
-    row = conn.execute("SELECT table_name, record_id, resolution FROM sync_conflicts").fetchone()
-    audit_row = conn.execute(
-        "SELECT event_type, subject_type, subject_id, resolution, message FROM audit_events"
-    ).fetchone()
-
-    assert row == ("persons", "dummy_alice", RESOLUTION_VAULT_WINS)
-    assert audit_row == (
-        "sync_resolution_recorded",
-        "persons",
-        "dummy_alice",
-        RESOLUTION_VAULT_WINS,
-        "field: display_name",
-    )
-
-
-def test_log_sync_conflict_upserts_on_repeated_call() -> None:
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-
-    for resolution in (RESOLUTION_QUARANTINED, RESOLUTION_VAULT_WINS):
-        log_sync_conflict(
-            conn,
-            table_name="persons",
-            record_id="dummy_alice",
-            field_name="display_name",
-            vault_value="Dummy Alice",
-            db_value="ALICE",
-            resolution=resolution,
-        )
-    conn.commit()
-
-    rows = conn.execute("SELECT resolution FROM sync_conflicts").fetchall()
-    audit_rows = conn.execute("SELECT resolution FROM audit_events ORDER BY rowid").fetchall()
-
-    assert len(rows) == 1
-    assert rows[0][0] == RESOLUTION_VAULT_WINS
-    assert audit_rows == [(RESOLUTION_QUARANTINED,), (RESOLUTION_VAULT_WINS,)]
-
-
-def test_log_sync_conflict_rejects_invalid_resolution() -> None:
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-
-    try:
-        log_sync_conflict(
-            conn,
-            table_name="persons",
-            record_id="dummy_alice",
-            field_name="display_name",
-            vault_value="Dummy Alice",
-            db_value="ALICE",
-            resolution="accepted",
-        )
-    except ValueError as exc:
-        assert "invalid resolution" in str(exc)
-    else:
-        raise AssertionError("Expected invalid sync conflict resolution to be rejected")
-
-
-# ---------------------------------------------------------------------------
-# Milestone 1.1 — divergence detection
-# ---------------------------------------------------------------------------
-
-
-def test_detect_authority_returns_new_for_unknown_person() -> None:
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-
-    result = detect_person_sync_authority(conn, "nobody", "display_name", "Nobody")
-    assert result == "new"
-
-
-def test_detect_authority_vault_wins_when_db_unchanged_since_sync() -> None:
-    """When updated_at <= vault_synced_at the last write was a vault sync → vault wins."""
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-
-    upsert_person(conn, _make_person())
-    # Advance vault_synced_at past updated_at to simulate a subsequent re-sync.
-    conn.execute(
-        "UPDATE persons SET vault_synced_at = datetime"
-        "('now', '+5 seconds') WHERE id = 'dummy_alice'"
-    )
-
-    result = detect_person_sync_authority(
-        conn, "dummy_alice", "display_name", "Dummy Alice Different"
-    )
-    assert result == "vault_wins"
-
-
-def test_detect_authority_ambiguous_when_both_modified() -> None:
-    """When updated_at > vault_synced_at and values differ, neither side is safe to prefer."""
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-
-    upsert_person(conn, _make_person())
-    # Simulate an out-of-band DB modification after the last vault sync.
-    conn.execute(
-        "UPDATE persons SET display_name = 'Dummy Alice Modified', "
-        "updated_at = datetime('now', '+5 seconds') "
-        "WHERE id = 'dummy_alice'"
-    )
-
-    result = detect_person_sync_authority(
-        conn, "dummy_alice", "display_name", "Dummy Alice Vault Version"
-    )
-    assert result == "ambiguous"
-
-
-def test_detect_authority_vault_wins_when_values_agree_despite_later_updated_at() -> None:
-    """When updated_at > vault_synced_at but the value is identical, there is no real conflict."""
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-
-    upsert_person(conn, _make_person())
-    conn.execute(
-        "UPDATE persons SET updated_at = datetime('now', '+5 seconds') WHERE id = 'dummy_alice'"
-    )
-
-    # Incoming value matches what is already in the DB.
-    result = detect_person_sync_authority(conn, "dummy_alice", "display_name", "Dummy Alice")
-    assert result == "vault_wins"
-
-
-def test_sync_person_to_db_logs_conflict_for_ambiguous_field() -> None:
-    """sync_person_to_db must record a quarantined conflict when a field is ambiguous."""
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-
-    upsert_person(conn, _make_person())
-    # Simulate an out-of-band DB modification after the last vault sync.
-    conn.execute(
-        "UPDATE persons SET display_name = 'Dummy Alice DB Edit', "
-        "updated_at = datetime('now', '+5 seconds') "
-        "WHERE id = 'dummy_alice'"
-    )
-
-    incoming: dict[str, Any] = {**_make_person(), "display_name": "Dummy Alice Vault Edit"}
-    sync_person_to_db(conn, incoming)
-    conn.commit()
-
-    row = conn.execute(
-        "SELECT field_name, vault_value, db_value, resolution FROM sync_conflicts "
-        "WHERE record_id = 'dummy_alice'"
-    ).fetchone()
-    audit_row = conn.execute(
-        "SELECT event_type, subject_type, subject_id, resolution, message FROM audit_events"
-    ).fetchone()
-
-    assert row is not None, "Expected a sync_conflict row to be logged"
-    field_name, vault_value, db_value, resolution = row
-    assert field_name == "display_name"
-    assert vault_value == "Dummy Alice Vault Edit"
-    assert db_value == "Dummy Alice DB Edit"
-    assert resolution == RESOLUTION_QUARANTINED
-    assert audit_row == (
-        "sync_resolution_recorded",
-        "persons",
-        "dummy_alice",
-        RESOLUTION_QUARANTINED,
-        "field: display_name",
-    )
-
-
-def test_sync_person_to_db_no_conflict_logged_for_clean_resync() -> None:
-    """A plain re-sync of unchanged data must not create any sync_conflict rows."""
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_SQL)
-
-    sync_person_to_db(conn, _make_person())
-    # Second sync with identical data.
-    sync_person_to_db(conn, _make_person())
-    conn.commit()
-
-    count = conn.execute("SELECT COUNT(*) FROM sync_conflicts").fetchone()[0]
-    assert count == 0
+    store_person(conn, {**_make_person(), "relationships": []})
+    assert load_persons(conn) == {"dummy_alice": _make_person()}
 
 
 # ---------------------------------------------------------------------------
@@ -839,54 +619,20 @@ def test_render_person_note_puts_front_matter_before_records() -> None:
     assert fm_end < records_start
 
 
-def test_write_person_note_idempotent_creates_fresh_note(tmp_path: Path) -> None:
-    """write_person_note_idempotent writes a new note when none exists."""
-    note_path = tmp_path / "dummy_alice.md"
+def test_write_person_page_regenerates_the_whole_page(tmp_path: Path) -> None:
+    """A person page is a view of famed.db: rewriting it keeps nothing hand-written."""
+    page = write_person_page(tmp_path, _make_person())
+    page.write_text(page.read_text(encoding="utf-8") + "\n- Hand-written line.\n")
 
-    write_person_note_idempotent(note_path, _make_person())
+    write_person_page(tmp_path, {**_make_person(), "display_name": "Dummy Alice Updated"})
 
-    assert note_path.exists()
-    content = note_path.read_text(encoding="utf-8")
-    assert "person_id: dummy_alice" in content
-    assert "## Records" in content
-    assert "## Notes" in content
-
-
-def test_write_person_note_idempotent_preserves_notes_section(tmp_path: Path) -> None:
-    """Re-running write_person_note_idempotent must keep user-written Notes content."""
-    note_path = tmp_path / "dummy_alice.md"
-
-    # First write — creates the note
-    write_person_note_idempotent(note_path, _make_person())
-
-    # Simulate user editing the Notes section
-    original = note_path.read_text(encoding="utf-8")
-    user_addition = "\n- Custom user note added after import."
-    note_path.write_text(original + user_addition, encoding="utf-8")
-
-    # Second write (e.g. after YAML change) — must preserve user note
-    updated_person = {**_make_person(), "display_name": "Dummy Alice Updated"}
-    write_person_note_idempotent(note_path, updated_person)
-
-    final = note_path.read_text(encoding="utf-8")
-    assert "Custom user note added after import." in final
-    assert "Dummy Alice Updated" in final
-
-
-def test_write_person_note_idempotent_updates_records_links_on_re_import(
-    tmp_path: Path,
-) -> None:
-    """## Records section must reflect the current person_id after re-import."""
-    note_path = tmp_path / "dummy_alice.md"
-
-    write_person_note_idempotent(note_path, _make_person())
-
-    # Re-import should still contain the Records links
-    write_person_note_idempotent(note_path, _make_person())
-
-    content = note_path.read_text(encoding="utf-8")
+    content = page.read_text(encoding="utf-8")
+    assert page == tmp_path / "Persons" / "dummy_alice.md"
+    assert "# Dummy Alice Updated" in content
     assert "[[Records/dummy_alice/History/_index|History]]" in content
-    assert "Labs/_index" not in content
+    assert "Generated from famed.db" in content
+    assert "Hand-written line." not in content
+    assert "## Notes" not in content
 
 
 def test_validate_note_front_matter_passes_valid_note(tmp_path: Path) -> None:

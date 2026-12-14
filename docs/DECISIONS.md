@@ -10,7 +10,7 @@ so this file never carries an overridden decision.
 |---|---|---|
 | ADR-001 | AI proposes, code persists | AI extraction, validation boundary, persistence |
 | ADR-002 | Agentic roles | Interpreter, Canonicalizer, Dedup Engine, Human Resolver, Data Steward |
-| ADR-003 | Authority hierarchy | Source/vault/DB/user precedence and divergence |
+| ADR-003 | Authority hierarchy | User/source/DB precedence and import rules |
 | ADR-004 | User corrections and refutations | `fm-correct-fact`, `user_correction`, history refutation |
 | ADR-005 | Dated user updates | `fm-record-user-update`, same-day semantics |
 | ADR-006 | Reversible deduplication | Duplicate classification, `dedup_links`, restoration |
@@ -21,7 +21,7 @@ so this file never carries an overridden decision.
 | ADR-011 | External reference data | Reference cache, `famed-reference.db` |
 | ADR-012 | Documentation protocol | Core docs, inline traceability, skill source |
 | ADR-013 | Skills-first AI | Business skills, capability matrix, no provider layer |
-| ADR-014 | Inbox workflow and vault-as-context | Inbox drop, vault as AI context, DB-read boundary |
+| ADR-014 | Inbox workflow and report context | Inbox drop; reports read famed.db and retained sources |
 | ADR-015 | Skills as user interface | User-facing surface, one intent per invocation |
 | ADR-016 | AI fallback for labs | Unrecognized lab formats |
 | ADR-017 | Health-summary archives | Archive retention, member provenance, provenance supersession |
@@ -102,31 +102,23 @@ skill (ADR-013).
 ## ADR-003 Authority Hierarchy
 Status: accepted | Related REQs: REQ-001, REQ-004, REQ-005, REQ-006, REQ-023, REQ-024
 
-Being replaced by ADR-045 (DB-authoritative records); holds until its migration
-slices land.
-
 ### Decision
 
 ```text
-user_correction / user_update > retained source document > Obsidian vault note > famed.db
+user_correction / user_update > retained source document > famed.db
 ```
 
-- The vault is the canonical human-readable working record; `famed.db` is a
-  derived index.
+- `famed.db` is the only store of records, user-authored facts and person
+  identity (ADR-045). Vault reports and person pages are generated from it and
+  never read back as authority.
 - A `user_correction` row, or a dated `user_update` row, is the
   highest-authority representation of its fact until the user revokes it
-  (ADR-004, ADR-005). User-authored facts and every record (lab, medication,
-  vitals, immunization and History) live only in `famed.db` (ADR-045), so the
-  vault-above-DB order above and the divergence rules no longer govern any
-  record.
+  (ADR-004, ADR-005).
 
-Divergence rules:
+Import rules:
 
 | Condition | Rule | Action |
 | :--- | :--- | :--- |
-| Vault modified; DB unchanged since last sync | Vault wins | Update DB, log resolution |
-| DB modified by pipeline; vault unchanged | DB wins | Update vault, log resolution |
-| Vault and DB modified independently | Ambiguous | Halt record, ask the user |
 | Import matches a user-authored row; values agree | User row wins | Skip import row |
 | Import matches a user-authored row; values differ; interactive | User row wins unless revoked | Offer keep / accept import / revoke |
 | Import matches a user-authored row; values differ; non-interactive | User row wins | Skip; emit `skipped_user_correction` |
@@ -275,27 +267,21 @@ Status: accepted | Related REQs: REQ-003, REQ-006, REQ-008, REQ-009, REQ-011
 ## ADR-009 Note Contract
 Status: accepted | Related REQs: REQ-006
 
-Being replaced by ADR-045 (DB-authoritative records); holds until its migration
-slices land.
-
 ### Decision
 - YAML front matter holds compact metadata only (`person_id`, dates, tags,
   categories, status, source references). No embedded JSON blobs.
 - Substantive content lives in the Markdown body.
 - Metadata stays flat or shallow for Dataview and deterministic validation.
-- Every persisted note is idempotent. Generated sections may be regenerated in
-  place; documented user-authored sections survive regeneration.
+- Every vault note is generated (reports, person pages, indexes) and idempotent:
+  it is regenerated in place and holds no user-authored section.
 
 ---
 
 ## ADR-010 One Household Vault With Person-Partitioned Records
 Status: accepted | Related REQs: REQ-006, REQ-007, REQ-016, REQ-021
 
-Being replaced by ADR-045 (DB-authoritative records); holds until its migration
-slices land.
-
 ### Decision
-- One vault, one SQLite index, one reference cache, and one inbox root per
+- One vault, one SQLite store, one reference cache, and one inbox root per
   household.
 
 ```text
@@ -376,25 +362,17 @@ Status: accepted | Related REQs: REQ-001, REQ-002, REQ-010, REQ-015, REQ-019
 
 ---
 
-## ADR-014 Inbox Workflow and Vault-as-Context
+## ADR-014 Inbox Workflow and Report Context
 Status: accepted | Related REQs: REQ-001, REQ-014, REQ-015, REQ-016, REQ-018
-
-Being replaced by ADR-045 (DB-authoritative records); holds until its migration
-slices land.
 
 ### Decision
 1. **Canonical workflow.** New data enters by placing files in `data/inbox/` and
    invoking one skill (`fm-ingest-inbox`). Manual Obsidian editing is a fallback
    for review, correction, and human-authored notes.
-2. **Vault-as-context.** The vault and its linked retained sources are the
-   authoritative context for reports, insights, and queries. Those paths do not
-   read `data/inbox/`, `data/processed/`, or `famed.db` as a substitute for
-   evidence the vault already exposes.
-3. **DB-read boundary.** A report may read `famed.db` directly as a join,
-   aggregate, or structural index (a genotype↔ClinVar join, a latest-date
-   lookup, a relationship lookup that selects which vault notes to read). When a
-   DB read supplies caregiver-facing evidence not already cited in the report,
-   the report records the notes or retained sources it stands in for in front
+2. **Context.** Reports, insights, and queries read `famed.db`, the generated
+   reports, and the retained sources the DB cites (ADR-045); never `data/inbox/`.
+3. **Cited evidence.** A report that supplies caregiver-facing evidence from
+   another person's records names the retained sources it rests on in front
    matter (for example `family_history_sources`).
 4. **Reports refresh on ingestion** (ADR-025).
 
@@ -438,9 +416,6 @@ Status: accepted | Related REQs: REQ-001, REQ-002, REQ-008
 
 ## ADR-017 Retained Health-Summary Archives
 Status: accepted | Related REQs: REQ-001, REQ-004, REQ-006, REQ-010
-
-Being replaced by ADR-045 (DB-authoritative records); holds until its migration
-slices land.
 
 ### Decision
 - A health-summary ZIP (IHE XDM / C-CDA bundle) is the authoritative retained
@@ -718,9 +693,6 @@ Status: accepted | Related REQs: REQ-014
 
 ## ADR-028 Family-History Context
 Status: accepted | Related REQs: REQ-016
-
-Being replaced by ADR-045 (DB-authoritative records); holds until its migration
-slices land.
 
 ### Decision
 - Risk-oriented family-history context reads only ascending and lateral blood
@@ -1254,7 +1226,7 @@ even at GP >= 0.999. Likelihood-based imputation (Beagle 4.1 `gl=`) agreed at
 ---
 
 ## ADR-045 DB-Authoritative Records, Reports-Only Vault
-Status: accepted (migration in progress; `docs/PLAN.md`) | Related REQs: REQ-001, REQ-006, REQ-014, REQ-024
+Status: accepted | Related REQs: REQ-001, REQ-006, REQ-014, REQ-024
 
 ### Context
 The user reads only generated reports and never reads or edits record notes
@@ -1264,22 +1236,17 @@ Record notes hold about 2.5 MB of content, so the gain is simpler code and a sin
 to change a fact, not storage.
 
 ### Decision
-1. Target authority order:
+1. Authority order (ADR-003):
    `user_correction / user_update > retained source document > famed.db`.
-   Record facts, including history facts, vitals and user updates, live in
-   `famed.db`. The DB is the authoritative store, no longer a derived index.
+   Record facts, including history facts, vitals and user updates, and person
+   identity live in `famed.db`. The DB is the authoritative store, no longer a
+   derived index.
 2. The vault holds generated reports and person pages only. Record notes are
-   retired.
+   retired; person pages are views of `famed.db`.
 3. AI context for queries, advisory synthesis and doctor-visit packets is
    rendered from `famed.db` plus retained sources.
 4. Removal stays reversible and audited (ADR-006). Facts move into the DB
    before their notes are deleted, verified by a replay comparison.
-5. Until a migration slice lands, ADR-003, ADR-009, ADR-010, ADR-014, ADR-017
-   and ADR-028 describe current behavior. Each slice trims them to what still
-   holds, and its final slice removes the vault-above-DB order. User-authored
-   facts (ADR-004, ADR-005) and lab, medication, vitals, immunization and
-   History records have moved: they live only in `famed.db`.
-
 ### Consequences
 - `famed.db` is the only copy of user-entered facts. Every user write first
   takes a consistent backup (the five newest kept in `data/backups/`) and then
@@ -1322,8 +1289,15 @@ to change a fact, not storage.
   leaving the record at `needs_review`, when that source is unavailable.
   Setup re-keys an older note-mirrored table and stops, changing nothing, on
   a row without a source or two rows that would share a key.
-- Most vault-sync code (`lab_sync.py`, `history_sync.py`, the vault/DB
-  divergence rules) is removed when the migration finishes.
+- Person identity (name, legal name, birth year and date, sex, patient
+  identifiers) lives in `persons` and relationships in `family_links`. It
+  changes only through the inbox person YAML or `add_family_member`, each of
+  which writes the DB and then regenerates the affected person pages. Setup
+  moved identity from the pages once (`person_page_migration.py`): a page won
+  over its stored row, each replaced value and any hand-written page line went
+  into the page's `record_note_retired` audit event, and a page whose
+  `person_id` differs from its file name stops the move with nothing changed.
+- The vault/DB divergence rules and the page-to-DB person sync are gone.
 
 ### Alternatives considered
 - DB authoritative, with record notes kept as regenerated read-only views:

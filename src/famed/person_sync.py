@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Shared helpers for person import and vault sync workflows."""
+"""Person identity: famed.db is its only store; person pages are generated views (ADR-045)."""
 
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import sqlite3
 import sys
@@ -15,26 +16,12 @@ from typing import Any, cast
 
 import yaml
 
-from famed.storage_contract import (
-    AUDIT_SYNC_RESOLUTION_RECORDED,
-    AUTHORITY_AMBIGUOUS,
-    AUTHORITY_NEW,
-    AUTHORITY_VAULT_WINS,
-    RESOLUTION_QUARANTINED,
-    AuthorityDecision,
-    Resolution,
-    log_audit_event,
-    validate_resolution,
-)
-
 PERSON_RECORD_SUBDIRS = [
     "Genes",
     "History",
     "Insights",
     "Reports",
 ]
-# Fields that are stored in both the vault note front matter and the DB row.
-SYNCED_PERSON_FIELDS: tuple[str, ...] = ("display_name", "birth_year", "sex")
 RELATIONSHIP_TYPE_ALIASES = {
     "mother": "parent",
     "father": "parent",
@@ -421,7 +408,7 @@ def person_payload_from_mapping(raw_data: dict[str, Any], source_label: str) -> 
         "relationships": normalize_relationships(raw_data.get("relationships") or []),
     }
 
-    # Optional identity fields — preserved round-trip but not stored in the DB.
+    # Optional identity fields.
     legal_name = str(raw_data.get("legal_name") or "").strip()
     if legal_name:
         payload["legal_name"] = legal_name
@@ -505,8 +492,8 @@ def render_person_note(person: dict[str, Any]) -> str:
         f"# {person['display_name']}\n\n"
         "## Records\n\n"
         f"{record_links}\n\n"
-        "## Notes\n\n"
-        "- Add context about this family member here.\n"
+        "Generated from famed.db. Change identity or relationships through the inbox "
+        "person YAML or `add_family_member`.\n"
     )
 
 
@@ -523,50 +510,16 @@ def load_person_display_name(vault_root: Path, person_id: str) -> str:
         return person_id
 
 
-def _extract_notes_section(content: str) -> str:
-    """Return the ``## Notes`` heading and everything after it in *content*.
-
-    Returns an empty string if there is no ``## Notes`` heading.
-    """
-    marker = "\n## Notes"
-    pos = content.rfind(marker)
-    if pos == -1:
-        return ""
-    return content[pos:]
+def person_page_path(vault_root: Path, person_id: str) -> Path:
+    return vault_root / "Persons" / f"{person_id}.md"
 
 
-def write_person_note_idempotent(note_path: Path, person: dict[str, Any]) -> str:
-    """Create or update a person profile note.
-
-    * If the note does not exist, render it fresh and write it.
-    * If the note already exists, regenerate the front matter and ``## Records``
-      section while preserving the user-editable ``## Notes`` section verbatim.
-
-    Returns the final content written.
-    """
-    fresh = render_person_note(person)
-
-    if not note_path.exists():
-        note_path.write_text(fresh, encoding="utf-8")
-        return fresh
-
-    existing = note_path.read_text(encoding="utf-8")
-    user_notes = _extract_notes_section(existing)
-
-    if not user_notes:
-        # No Notes section — safe to overwrite entirely.
-        note_path.write_text(fresh, encoding="utf-8")
-        return fresh
-
-    fresh_marker = "\n## Notes"
-    fresh_pos = fresh.rfind(fresh_marker)
-    if fresh_pos == -1:
-        note_path.write_text(fresh, encoding="utf-8")
-        return fresh
-
-    updated = fresh[:fresh_pos] + user_notes
-    note_path.write_text(updated, encoding="utf-8")
-    return updated
+def write_person_page(vault_root: Path, person: dict[str, Any]) -> Path:
+    """Write the generated person page from a person payload stored in famed.db."""
+    path = person_page_path(vault_root, person["person_id"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(render_person_note(person), encoding="utf-8")
+    return path
 
 
 def _field_path(parent: str, child: str | int) -> str:
@@ -881,7 +834,8 @@ def create_person_interactive(
     """Interactively create a new person via stdin prompts.
 
     Asks for display_name, birth_year, and sex; generates a person_id slug;
-    creates the vault note, DB row, and directory scaffolds; then walks
+    stores the person in famed.db, writes the person page and directory
+    scaffolds; then walks
     through existing persons to offer relationship assignment.
 
     Returns the created person dict, or ``None`` if the user cancels at
@@ -894,7 +848,7 @@ def create_person_interactive(
         return None
 
     person_id = normalize_person_id(display_name)
-    if person_id in _load_person_ids(vault_root):
+    if person_id in load_persons(conn):
         print(f"person_id '{person_id}' already exists; pick a different name.", file=sys.stderr)
         return None
 
@@ -922,15 +876,9 @@ def create_person_interactive(
         ensure_person_record_scaffold(vault_root, person_id)
         ensure_person_inbox_scaffold(inbox_root, person_id)
 
-        persons_dir = vault_root / "Persons"
-        persons_dir.mkdir(parents=True, exist_ok=True)
-        note_path = persons_dir / f"{person_id}.md"
-        write_person_note_idempotent(note_path, person)
-
-        assert_unique_display_name(conn, person)
-        upsert_person(conn, person)
-        replace_relationships(conn, person)
+        store_person(conn, person)
         conn.commit()
+        write_person_page(vault_root, person)
 
         person_records_dir = vault_root / "Records" / person_id
         for subdir in PERSON_RECORD_SUBDIRS:
@@ -995,18 +943,6 @@ def _prompt_sex(stdin: object) -> str | None:
         print("Enter 'male' or 'female'.", file=sys.stderr)
 
 
-def _load_person_ids(vault_root: Path) -> set[str]:
-    persons_dir = vault_root / "Persons"
-    if not persons_dir.is_dir():
-        return set()
-    ids: set[str] = set()
-    for note_path in persons_dir.glob("*.md"):
-        if note_path.name == "_index.md":
-            continue
-        ids.add(note_path.stem)
-    return ids
-
-
 def _prompt_relationships(
     stdin: object,
     person_id: str,
@@ -1049,94 +985,67 @@ def relation_row_id(source_person_id: str, target_person_id: str, relationship_t
     return hashlib.sha1(raw).hexdigest()
 
 
-def _values_equal(a: Any, b: Any) -> bool:
-    """Return True when two field values represent the same data.
-
-    Normalises both sides to stripped strings so that, e.g., the integer
-    birth_year 1990 stored in the DB compares equal to the incoming int 1990
-    or the string "1990".
-    """
-    if a is None and b is None:
-        return True
-    if a is None or b is None:
-        return False
-    return str(a).strip() == str(b).strip()
-
-
-def detect_person_sync_authority(
-    conn: sqlite3.Connection,
-    person_id: str,
-    field_name: str,
-    incoming_value: Any,
-) -> AuthorityDecision:
-    """Classify authority for one field of a person row before a vault sync.
-
-    Returns one of:
-    - ``"new"``        — person does not yet exist in the DB.
-    - ``"vault_wins"`` — DB is unchanged since the last vault sync, or the values
-                         agree; the incoming vault value should be written.
-    - ``"ambiguous"``  — the DB row was modified after the last vault sync *and*
-                         the incoming value differs; both sides changed and the
-                         winner cannot be determined automatically.
-    """
-    row = conn.execute(
-        "SELECT display_name, birth_year, sex, updated_at, vault_synced_at "
-        "FROM persons WHERE id = ?",
-        (person_id,),
-    ).fetchone()
-
-    if row is None:
-        return AUTHORITY_NEW
-
-    col_names = (
-        "display_name",
-        "birth_year",
-        "sex",
-        "updated_at",
-        "vault_synced_at",
-    )
-    rec: dict[str, Any] = dict(zip(col_names, row, strict=True))
-
-    db_value = rec.get(field_name)
-    updated_at = rec["updated_at"]
-    vault_synced_at = rec["vault_synced_at"]
-
-    # If the DB has never been vault-synced, treat vault as authoritative.
-    if vault_synced_at is None or updated_at is None:
-        return AUTHORITY_VAULT_WINS
-
-    # DB was modified after the last vault sync.
-    if updated_at > vault_synced_at:
-        if not _values_equal(incoming_value, db_value):
-            return AUTHORITY_AMBIGUOUS
-
-    return AUTHORITY_VAULT_WINS
+def load_persons(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    """Return every person in famed.db as a person payload, relationships included."""
+    relationships: dict[str, list[dict[str, str]]] = {}
+    for source, target, relationship_type in conn.execute(
+        "SELECT source_person_id, target_person_id, relationship_type FROM family_links "
+        "ORDER BY rowid"
+    ):
+        relationships.setdefault(source, []).append(
+            {"relationship_type": relationship_type, "target_person_id": target}
+        )
+    persons: dict[str, dict[str, Any]] = {}
+    for row in conn.execute(
+        "SELECT id, display_name, birth_year, sex, legal_name, birth_date, identifiers "
+        "FROM persons ORDER BY id"
+    ):
+        person_id, display_name, birth_year, sex, legal_name, birth_date, identifiers = row
+        person: dict[str, Any] = {
+            "person_id": person_id,
+            "display_name": display_name,
+            "birth_year": birth_year,
+            "sex": sex,
+            "relationships": relationships.get(person_id, []),
+        }
+        if legal_name:
+            person["legal_name"] = legal_name
+        if birth_date:
+            person["birth_date"] = birth_date
+        if identifiers:
+            person["identifiers"] = json.loads(identifiers)
+        persons[person_id] = person
+    return persons
 
 
-def upsert_person(conn: sqlite3.Connection, person: dict[str, Any]) -> None:
-    """Insert or update a person record from a vault sync.
-
-    Sets ``vault_synced_at`` to the current time.  Does **not** touch
-    ``updated_at`` so that any out-of-band DB modifications remain
-    detectable by divergence checks.
-    """
+def store_person(conn: sqlite3.Connection, person: dict[str, Any]) -> None:
+    """Write one person's identity and outgoing relationships to famed.db."""
+    assert_unique_display_name(conn, person)
+    identifiers = person.get("identifiers")
     conn.execute(
         """
-        INSERT INTO persons (id, display_name, birth_year, sex, vault_synced_at)
-        VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+        INSERT INTO persons (id, display_name, birth_year, sex, legal_name, birth_date, identifiers)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             display_name = excluded.display_name,
             birth_year = excluded.birth_year,
             sex = excluded.sex,
-            vault_synced_at = CURRENT_TIMESTAMP
+            legal_name = excluded.legal_name,
+            birth_date = excluded.birth_date,
+            identifiers = excluded.identifiers,
+            updated_at = CURRENT_TIMESTAMP
         """,
         (
             person["person_id"],
             person["display_name"],
             person["birth_year"],
             person["sex"],
+            person.get("legal_name"),
+            person.get("birth_date"),
+            json.dumps(identifiers, sort_keys=True) if identifiers else None,
         ),
     )
+    replace_relationships(conn, person)
 
 
 def assert_unique_display_name(conn: sqlite3.Connection, person: dict[str, Any]) -> None:
@@ -1176,65 +1085,3 @@ def replace_relationships(conn: sqlite3.Connection, person: dict[str, Any]) -> N
                 relationship_type,
             ),
         )
-
-
-def sync_person_to_db(conn: sqlite3.Connection, person: dict[str, Any]) -> None:
-    assert_unique_display_name(conn, person)
-
-    # Detect and log divergence for every shared field before writing.
-    for field in SYNCED_PERSON_FIELDS:
-        incoming = person.get(field)
-        authority = detect_person_sync_authority(conn, person["person_id"], field, incoming)
-        if authority == AUTHORITY_AMBIGUOUS:
-            existing = conn.execute(
-                f"SELECT {field} FROM persons WHERE id = ?",  # noqa: S608 – field is a constant
-                (person["person_id"],),
-            ).fetchone()
-            db_value = existing[0] if existing else None
-            log_sync_conflict(
-                conn,
-                table_name="persons",
-                record_id=person["person_id"],
-                field_name=field,
-                vault_value=str(incoming) if incoming is not None else None,
-                db_value=str(db_value) if db_value is not None else None,
-                resolution=RESOLUTION_QUARANTINED,
-            )
-
-    upsert_person(conn, person)
-    replace_relationships(conn, person)
-
-
-def log_sync_conflict(
-    conn: sqlite3.Connection,
-    table_name: str,
-    record_id: str,
-    field_name: str | None,
-    vault_value: str | None,
-    db_value: str | None,
-    resolution: Resolution | str,
-) -> None:
-    """Append a row to ``sync_conflicts`` and set resolved_at immediately.
-
-    ``resolution`` must be one of the shared storage-contract resolution labels.
-    """
-    resolution = validate_resolution(resolution)
-    conflict_id = hashlib.sha1(f"{table_name}|{record_id}|{field_name}".encode()).hexdigest()
-    conn.execute(
-        """
-        INSERT OR REPLACE INTO sync_conflicts (
-            id, table_name, record_id, field_name,
-            vault_value, db_value, resolution, resolved_at
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-        """,
-        (conflict_id, table_name, record_id, field_name, vault_value, db_value, resolution),
-    )
-    log_audit_event(
-        conn,
-        event_type=AUDIT_SYNC_RESOLUTION_RECORDED,
-        subject_type=table_name,
-        subject_id=record_id,
-        resolution=resolution,
-        message=f"field: {field_name}" if field_name else None,
-    )

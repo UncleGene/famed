@@ -27,7 +27,7 @@ If you only want the narrower step — proposal-only triage, single-file proposa
 
 ## Required fields
 
-For inbox imports, `person_id` is inferred from the folder path `data/inbox/<person_id>/`. Files in the root inbox are matched by filename and content against known person notes; the skill asks for confirmation when matching is ambiguous. Legacy `data/inbox/<person_id>/labs/` paths still work, but they are no longer the preferred layout.
+For inbox imports, `person_id` is inferred from the folder path `data/inbox/<person_id>/`. Files in the root inbox are matched by filename and content against known people in `famed.db`; the skill asks for confirmation when matching is ambiguous. Legacy `data/inbox/<person_id>/labs/` paths still work, but they are no longer the preferred layout.
 
 Required fields per row:
 

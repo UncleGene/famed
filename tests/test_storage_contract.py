@@ -22,8 +22,6 @@ from famed.storage_contract import (
     AUDIT_SKIPPED_USER_CORRECTION,
     AUDIT_USER_CORRECTION_REVOKED,
     AUDIT_USER_FACT_CORRECTED,
-    AUTHORITY_DB_WINS,
-    AUTHORITY_VAULT_WINS,
     INBOX_ROOT,
     PROCESSED_ROOT,
     QUARANTINE_ROOT,
@@ -37,7 +35,6 @@ from famed.storage_contract import (
     log_audit_event,
     mark_dependent_output_stale,
     validate_audit_event_type,
-    validate_authority_decision,
     validate_processing_state,
     validate_resolution,
 )
@@ -62,14 +59,6 @@ def test_storage_contract_validates_processing_states() -> None:
 
     with pytest.raises(ValueError, match="invalid processing state"):
         validate_processing_state("imported")
-
-
-def test_storage_contract_validates_authority_decisions() -> None:
-    assert validate_authority_decision(AUTHORITY_VAULT_WINS) == "vault_wins"
-    assert validate_authority_decision(AUTHORITY_DB_WINS) == "db_wins"
-
-    with pytest.raises(ValueError, match="invalid authority decision"):
-        validate_authority_decision("conflict")
 
 
 def test_storage_contract_validates_resolution_labels() -> None:

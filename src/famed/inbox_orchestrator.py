@@ -60,16 +60,15 @@ from famed.medication_sync import (
     retain_medication_source_for_import,
 )
 from famed.person_sync import (
-    PersonSyncError,
     apply_relationship_closure,
     category_placeholder_note_path,
     check_relationship_age_plausibility,
     create_person_interactive,
     ensure_person_record_scaffold,
     load_person_display_name,
-    load_person_from_note,
-    replace_relationships,
-    write_person_note_idempotent,
+    load_persons,
+    store_person,
+    write_person_page,
 )
 from famed.reference_cache import load_loinc_index, load_rxnorm_index
 from famed.source_paths import is_hidden_source_path
@@ -1201,7 +1200,7 @@ def _execute_unresolved_lab_pdf_route(
             message="PDF route requires --approve-pdf for non-interactive execution",
         )
     try:
-        person_id = _match_pdf_patient_to_person(root / "famed-vault", route.source_path)
+        person_id = _match_pdf_patient_to_person(root, route.source_path)
     except (import_labs.LabSyncError, HistorySyncError) as exc:
         _quarantine_unresolved_route(
             route,
@@ -1241,10 +1240,19 @@ def _execute_unresolved_lab_pdf_route(
     return _execute_lab_route(routed, root, inbox_root, approve_pdf)
 
 
-def _match_pdf_patient_to_person(vault_root: Path, source_file: Path) -> str | None:
+def _household_persons(root: Path) -> dict[str, dict[str, Any]]:
+    """People in famed.db, the only store of person identity (ADR-045)."""
+    db_path = root / "data" / "famed.db"
+    if not db_path.is_file():
+        return {}
+    with sqlite3.connect(db_path) as conn:
+        return load_persons(conn)
+
+
+def _match_pdf_patient_to_person(root: Path, source_file: Path) -> str | None:
     text = import_labs.extract_pdf_text(source_file)
     document = parse_text_history_review_document(source_file, text)
-    return match_history_document_to_person(vault_root, document)
+    return match_history_document_to_person(_household_persons(root).values(), document)
 
 
 def _can_try_supplement_route(route: InboxRoute) -> bool:
@@ -1254,7 +1262,7 @@ def _can_try_supplement_route(route: InboxRoute) -> bool:
 
 
 def _execute_supplement_route(route: InboxRoute, root: Path) -> InboxExecution:
-    person_id = _match_filename_to_person(root / "famed-vault", route.source_path)
+    person_id = _match_filename_to_person(root, route.source_path)
     if not person_id:
         _quarantine_unresolved_route(
             route,
@@ -1524,22 +1532,10 @@ def resolve_person_interactive(
             print("... [truncated]")
     print(f"{'=' * 60}\n")
 
-    persons_dir = vault_root / "Persons"
-    existing: list[dict[str, str]] = []
-    if persons_dir.is_dir():
-        for note_path in sorted(persons_dir.glob("*.md")):
-            if note_path.name.startswith("_"):
-                continue
-            try:
-                person = load_person_from_note(note_path)
-                existing.append(
-                    {
-                        "person_id": note_path.stem,
-                        "display_name": str(person.get("display_name") or note_path.stem),
-                    }
-                )
-            except (OSError, PersonSyncError):
-                pass
+    existing = [
+        {"person_id": person_id, "display_name": str(person.get("display_name") or person_id)}
+        for person_id, person in _household_persons(root).items()
+    ]
 
     existing_person_ids = [p["person_id"] for p in existing]
 
@@ -1624,53 +1620,16 @@ def _create_new_person_interactive(
 
 
 def _apply_interactive_closure(vault_root: Path, root: Path) -> None:
-    import sqlite3
-
-    persons_by_id = _load_all_person_notes(vault_root)
-    changed = apply_relationship_closure(persons_by_id)
+    with sqlite3.connect(root / "data" / "famed.db") as conn:
+        persons_by_id = load_persons(conn)
+        changed = apply_relationship_closure(persons_by_id)
+        for person_id in sorted(changed):
+            store_person(conn, persons_by_id[person_id])
+        conn.commit()
     for warning in check_relationship_age_plausibility(persons_by_id):
         print(f"[relationship warning] {warning}")
-    if not changed:
-        return
-
-    db_path = root / "data" / "famed.db"
-    try:
-        conn = sqlite3.connect(str(db_path))
-    except sqlite3.Error:
-        return
-
-    try:
-        for person_id in sorted(changed):
-            person = persons_by_id.get(person_id)
-            if person is None:
-                continue
-            note_path = vault_root / "Persons" / f"{person_id}.md"
-            write_person_note_idempotent(note_path, person)
-            replace_relationships(conn, person)
-        conn.commit()
-    finally:
-        try:
-            conn.close()
-        except sqlite3.Error:
-            pass
-
-
-def _load_all_person_notes(
-    vault_root: Path,
-) -> dict[str, dict[str, Any]]:
-    result: dict[str, dict[str, Any]] = {}
-    persons_dir = vault_root / "Persons"
-    if not persons_dir.is_dir():
-        return result
-    for note_path in sorted(persons_dir.glob("*.md")):
-        if note_path.name.startswith("_"):
-            continue
-        try:
-            person = load_person_from_note(note_path)
-            result[note_path.stem] = person
-        except (OSError, PersonSyncError):
-            pass
-    return result
+    for person_id in sorted(changed):
+        write_person_page(vault_root, persons_by_id[person_id])
 
 
 def _extract_text_for_person_resolution(source_path: Path) -> str:
@@ -1757,19 +1716,14 @@ def _retry_with_interactive_resolution(
     )
 
 
-def _match_filename_to_person(vault_root: Path, source_file: Path) -> str | None:
+def _match_filename_to_person(root: Path, source_file: Path) -> str | None:
     normalized_name = source_file.name.casefold()
-    matches: list[str] = []
-    for note_path in (vault_root / "Persons").glob("*.md"):
-        if note_path.name.startswith("_"):
-            continue
-        try:
-            person = load_person_from_note(note_path)
-        except (OSError, PersonSyncError):
-            continue
-        display_name = str(person.get("display_name") or "").casefold()
-        if display_name and display_name in normalized_name:
-            matches.append(str(person["person_id"]))
+    matches = [
+        person_id
+        for person_id, person in _household_persons(root).items()
+        if str(person.get("display_name") or "").casefold()
+        and str(person["display_name"]).casefold() in normalized_name
+    ]
     return matches[0] if len(matches) == 1 else None
 
 
@@ -1911,7 +1865,9 @@ def _process_history_review_source(
 
     try:
         document = read_history_review_document(source_file)
-        person_id = route.person_id or match_history_document_to_person(vault_root, document)
+        person_id = route.person_id or match_history_document_to_person(
+            _household_persons(root).values(), document
+        )
         if not person_id:
             raise HistorySyncError(
                 "history document patient did not match exactly one known person"

@@ -44,7 +44,7 @@ metadata:
    - **Strong evidence** (person-scoped subdirectory path, accepted fixture): proceed without deferral.
    Always show the source path, candidate person(s), evidence, confidence level, and decision options.
    When the user confirms person identity and opts to update the person record, distinguish field stability:
-   - **Stable identity fields** (legal name, full date of birth, system patient identifiers / MRNs): these belong in the person profile (`Persons/<id>.md` and `templates/person-template.yaml`).
+   - **Stable identity fields** (legal name, full date of birth, system patient identifiers / MRNs): these belong in the person profile: an updated person YAML (`templates/person-template.yaml`) in `data/inbox/persons/` stores them in `famed.db`, which regenerates `Persons/<id>.md`.
    - **Dynamic / time-sensitive fields** (primary care provider, referring provider, address, insurance, phone): these change between encounters and must NOT be added to the person profile. Record them in the individual source document's encounter note or record metadata instead.
 10. Preserve fact-recording boundaries. Extract source-labeled facts as written and defer applicability, clinical meaning, unit normalization, coding, deduplication, and persistence to downstream Canonicalizer, Deduplication Engine, Human Resolver, and Data Steward roles.
     - For mixed C-CDA/IHE sources, surface the category split explicitly: history/diagnoses/procedures, labs/results, medications, vitals, immunizations, and other supported categories. If the current deterministic pipeline cannot canonicalize one category from C-CDA yet, report that category as `needs_logic_refinement` instead of silently storing the entire source as a History review record.

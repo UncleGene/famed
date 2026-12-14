@@ -8,10 +8,11 @@ import pytest
 import yaml
 
 from famed import import_person
+from famed.person_sync import store_person
 from famed.setup import SCHEMA_SQL
 
 
-def test_import_person_merges_existing_note_relationships_for_same_person(
+def test_import_person_merges_relationships_already_in_famed_db(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -24,22 +25,16 @@ def test_import_person_merges_existing_note_relationships_for_same_person(
     with sqlite3.connect(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
 
-    (persons_dir / "dummy_alice.md").write_text(
-        "---\n"
-        "person_id: dummy_alice\n"
-        "record_type: person\n"
-        "display_name: Dummy Alice\n"
-        "birth_year: 1990\n"
-        "sex: female\n"
-        "relationships:\n"
-        "  - relationship_type: spouse\n"
-        "    target_person_id: dummy_bob\n"
-        "---\n\n"
-        "# Dummy Alice\n\n"
-        "## Notes\n\n"
-        "- Existing note.\n",
-        encoding="utf-8",
-    )
+        store_person(
+            conn,
+            {
+                "person_id": "dummy_alice",
+                "display_name": "Dummy Alice",
+                "birth_year": 1990,
+                "sex": "female",
+                "relationships": [{"relationship_type": "spouse", "target_person_id": "dummy_bob"}],
+            },
+        )
 
     inbox_dir = data_dir / "inbox" / "persons"
     inbox_dir.mkdir(parents=True)
@@ -65,7 +60,6 @@ def test_import_person_merges_existing_note_relationships_for_same_person(
     note_content = (persons_dir / "dummy_alice.md").read_text(encoding="utf-8")
     assert "target_person_id: dummy_bob" in note_content
     assert "target_person_id: dummy_carol" in note_content
-    assert "Existing note." in note_content
 
     with sqlite3.connect(db_path) as conn:
         rows = conn.execute(

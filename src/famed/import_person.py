@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Import person profiles from inbox YAML files into vault notes and SQLite."""
+"""Import person profiles from inbox YAML files into famed.db and person pages."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import argparse
 import sqlite3
 import sys
 from pathlib import Path
-from typing import Any
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -20,11 +19,11 @@ from famed.person_sync import (
     check_relationship_age_plausibility,
     ensure_person_inbox_scaffold,
     ensure_person_record_scaffold,
-    load_person_from_note,
     load_person_from_yaml,
+    load_persons,
     merge_relationships,
-    sync_person_to_db,
-    write_person_note_idempotent,
+    store_person,
+    write_person_page,
 )
 
 
@@ -70,17 +69,6 @@ def collect_yaml_files(inbox_dir: Path, single_file: str | None) -> list[Path]:
     return sorted(inbox_dir.glob("*.yaml")) + sorted(inbox_dir.glob("*.yml"))
 
 
-def load_known_person_notes(vault_root: Path) -> dict[str, dict[str, Any]]:
-    persons_dir = vault_root / "Persons"
-    persons_by_id: dict[str, dict[str, Any]] = {}
-    for note_path in sorted(
-        path for path in persons_dir.glob("*.md") if not path.name.startswith("_")
-    ):
-        person = load_person_from_note(note_path)
-        persons_by_id[person["person_id"]] = person
-    return persons_by_id
-
-
 def main() -> int:
     args = parse_args()
     root = repo_root()
@@ -102,7 +90,7 @@ def main() -> int:
     errors: list[str] = []
 
     with sqlite3.connect(db_path) as conn:
-        persons_by_id = load_known_person_notes(vault_root)
+        persons_by_id = load_persons(conn)
 
         for yaml_file in yaml_files:
             try:
@@ -116,10 +104,6 @@ def main() -> int:
                 imported_person_ids.add(person["person_id"])
                 ensure_person_record_scaffold(vault_root, person["person_id"])
                 ensure_person_inbox_scaffold(inbox_root, person["person_id"])
-
-                note_path = vault_root / "Persons" / f"{person['person_id']}.md"
-                write_person_note_idempotent(note_path, person)
-
                 # Ensure every category hub index exists and is current.
                 person_records_dir = vault_root / "Records" / person["person_id"]
                 for subdir in PERSON_RECORD_SUBDIRS:
@@ -135,16 +119,20 @@ def main() -> int:
 
         changed_person_ids = apply_relationship_closure(persons_by_id)
         person_ids_to_sync = imported_person_ids | changed_person_ids
+        stored_person_ids: list[str] = []
         for person_id in sorted(person_ids_to_sync):
             try:
-                person = persons_by_id[person_id]
-                note_path = vault_root / "Persons" / f"{person_id}.md"
-                write_person_note_idempotent(note_path, person)
-                sync_person_to_db(conn, person)
-            except (OSError, sqlite3.Error, PersonSyncError) as exc:
+                store_person(conn, persons_by_id[person_id])
+                stored_person_ids.append(person_id)
+            except (sqlite3.Error, PersonSyncError) as exc:
                 errors.append(f"{person_id}: {exc}")
 
         conn.commit()
+        for person_id in stored_person_ids:
+            try:
+                write_person_page(vault_root, persons_by_id[person_id])
+            except OSError as exc:
+                errors.append(f"{person_id}: stored in famed.db, page not written: {exc}")
 
     for warning in check_relationship_age_plausibility(persons_by_id):
         print(f"[relationship warning] {warning}")

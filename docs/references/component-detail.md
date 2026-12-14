@@ -120,11 +120,11 @@ Cold rebuild orchestration begins with `fm-rebuild-vault` →
 `src/famed/retained_replay.py`, `src/famed/authority_replay.py`,
 `src/famed/dna_replay.py`, and `src/famed/rebuild_compare.py`. Its identity
 stage requires explicit
-non-overlapping source and target vault/DB paths, parses
-and validates every source person note before creating target storage, closes
-reciprocal relationships, writes all target people before family links, and
-requires a clean SQLite foreign-key check. It preserves source person-note user
-context and does not mutate source storage. The next stage copies the retained
+non-overlapping source and target vault/DB paths, reads
+and validates every person in the source `famed.db` before creating target
+storage, closes reciprocal relationships, writes all target people before family
+links, regenerates target person pages, and requires a clean SQLite
+foreign-key check. It does not mutate source storage. The next stage copies the retained
 medical corpus into an explicit isolated processed root, replays the shared
 single-source registry with a savepoint and visible outcome per source, preserves
 canonical `data/processed/...` provenance, and defers report refresh until batch

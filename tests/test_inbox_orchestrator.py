@@ -26,6 +26,7 @@ from famed.inbox_orchestrator import (
     load_resolution_file,
     resolve_person_interactive,
 )
+from famed.person_sync import store_person, write_person_page
 from famed.record_tables import load_history_records
 from famed.setup import SCHEMA_SQL
 
@@ -267,21 +268,23 @@ def _lab_pdf_text() -> str:
     )
 
 
-def _write_person_note(vault_root: Path, person_id: str = "dummy_alice") -> None:
-    person_dir = vault_root / "Persons"
-    person_dir.mkdir(parents=True, exist_ok=True)
-    (person_dir / f"{person_id}.md").write_text(
-        "---\n"
-        f"person_id: {person_id}\n"
-        "record_type: person\n"
-        "display_name: Dummy Alice\n"
-        "birth_year: 1990\n"
-        "sex: f\n"
-        "relationships: []\n"
-        "---\n\n"
-        "# Dummy Alice\n",
-        encoding="utf-8",
-    )
+def _write_person_note(
+    vault_root: Path, person_id: str = "dummy_alice", display_name: str = "Dummy Alice"
+) -> None:
+    """Store the person in the sibling famed.db and write its generated page."""
+    person = {
+        "person_id": person_id,
+        "display_name": display_name,
+        "birth_year": 1990,
+        "sex": "f",
+        "relationships": [],
+    }
+    db_path = vault_root.parent / "data" / "famed.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(SCHEMA_SQL)
+        store_person(conn, person)
+    write_person_page(vault_root, person)
 
 
 def test_inspect_inbox_routes_person_scoped_lab_csv(tmp_path: Path) -> None:
@@ -2193,15 +2196,7 @@ def test_execute_routes_creates_placeholder_for_prescription_text_without_fact_e
 
 
 def _make_person_note(vault_root: Path, person_id: str, display_name: str) -> None:
-    persons_dir = vault_root / "Persons"
-    persons_dir.mkdir(parents=True, exist_ok=True)
-    note = persons_dir / f"{person_id}.md"
-    note.write_text(
-        f"---\nperson_id: {person_id}\ndisplay_name: {display_name}\n"
-        f"birth_year: 1990\nsex: female\nrelationships: []\n---\n\n"
-        f"# {display_name}\n\n## Records\n\n## Notes\n",
-        encoding="utf-8",
-    )
+    _write_person_note(vault_root, person_id, display_name)
 
 
 def _patch_input(monkeypatch: pytest.MonkeyPatch, lines: str) -> None:

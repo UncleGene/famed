@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from famed.person_sync import validate_vault_notes
+from famed.person_sync import store_person, validate_vault_notes, write_person_page
 from famed.rebuild_vault import (
     RebuildError,
     rebuild_identity_layer,
@@ -21,41 +21,42 @@ from famed.user_facts import user_update_source_key
 TEMPLATE_ROOT = Path(__file__).resolve().parents[1] / "vault-template"
 
 
+def _person(
+    person_id: str, display_name: str, relationships: list[tuple[str, str]]
+) -> dict[str, object]:
+    return {
+        "person_id": person_id,
+        "display_name": display_name,
+        "birth_year": 1990,
+        "sex": "unknown",
+        "relationships": [
+            {"relationship_type": kind, "target_person_id": target}
+            for kind, target in relationships
+        ],
+    }
+
+
 def _write_person(
     vault: Path,
     person_id: str,
     display_name: str,
     relationships: list[tuple[str, str]],
+    db: Path | None = None,
 ) -> None:
-    persons_dir = vault / "Persons"
-    persons_dir.mkdir(parents=True, exist_ok=True)
-    relationship_yaml = "".join(
-        f"  - relationship_type: {kind}\n    target_person_id: {target}\n"
-        for kind, target in relationships
-    )
-    (persons_dir / f"{person_id}.md").write_text(
-        "---\n"
-        f"person_id: {person_id}\n"
-        "record_type: person\n"
-        f"display_name: {display_name}\n"
-        "birth_year: 1990\n"
-        "sex: unknown\n"
-        "relationships:\n"
-        f"{relationship_yaml}"
-        "---\n\n"
-        f"# {display_name}\n\n"
-        "## Notes\n\n"
-        "- Source-vault context.\n",
-        encoding="utf-8",
-    )
+    """Store the person in ``db`` (when given) and write its generated page."""
+    person = _person(person_id, display_name, relationships)
+    if db is not None:
+        with sqlite3.connect(db) as conn:
+            store_person(conn, person)
+    write_person_page(vault, person)
 
 
 def _source(tmp_path: Path) -> tuple[Path, Path]:
     vault = tmp_path / "source-vault"
-    _write_person(vault, "dummy_alice", "Dummy Alice", [("spouse", "dummy_bob")])
-    _write_person(vault, "dummy_bob", "Dummy Bob", [])
     db = tmp_path / "source.db"
     initialize_database(db)
+    _write_person(vault, "dummy_alice", "Dummy Alice", [("spouse", "dummy_bob")], db)
+    _write_person(vault, "dummy_bob", "Dummy Bob", [], db)
     return vault, db
 
 
@@ -96,7 +97,7 @@ def test_identity_rebuild_is_isolated_fk_clean_and_idempotent(tmp_path: Path) ->
     assert first.person_count == 2
     assert first.family_link_count == 2
     assert validate_vault_notes(target_vault) == []
-    assert "Source-vault context." in (target_vault / "Persons" / "dummy_alice.md").read_text(
+    assert "Generated from famed.db" in (target_vault / "Persons" / "dummy_alice.md").read_text(
         encoding="utf-8"
     )
     assert (target_vault / "Records" / "dummy_alice" / "History" / "_index.md").exists()
@@ -395,10 +396,6 @@ def test_fresh_cli_replay_copies_user_rows_from_the_source_db(
     (source_processed / "dummy_alice").mkdir(parents=True)
     with sqlite3.connect(source_db) as conn:
         conn.executemany(
-            "INSERT INTO persons (id, display_name) VALUES (?, ?)",
-            (("dummy_alice", "Dummy Alice"), ("dummy_bob", "Dummy Bob")),
-        )
-        conn.executemany(
             """
             INSERT INTO medications (
                 id, person_id, medication_name, medication_type, dose, frequency,
@@ -476,9 +473,11 @@ def test_fresh_cli_replay_copies_user_rows_from_the_source_db(
 
 def test_identity_rebuild_rejects_dangling_relationship_before_writes(tmp_path: Path) -> None:
     source_vault = tmp_path / "source-vault"
-    _write_person(source_vault, "dummy_alice", "Dummy Alice", [("parent", "dummy_missing")])
     source_db = tmp_path / "source.db"
     initialize_database(source_db)
+    _write_person(
+        source_vault, "dummy_alice", "Dummy Alice", [("parent", "dummy_missing")], source_db
+    )
     target_vault = tmp_path / "target-vault"
     target_db = tmp_path / "target.db"
 
@@ -600,20 +599,15 @@ def test_identity_rebuild_rejects_dirty_same_person_target_db(tmp_path: Path) ->
         )
 
 
-def test_identity_rebuild_wraps_malformed_yaml_before_writes(tmp_path: Path) -> None:
+def test_identity_rebuild_requires_people_in_the_source_db(tmp_path: Path) -> None:
     source_vault = tmp_path / "source-vault"
-    persons_dir = source_vault / "Persons"
-    persons_dir.mkdir(parents=True)
-    (persons_dir / "dummy_alice.md").write_text(
-        "---\nperson_id: [unterminated\n---\n",
-        encoding="utf-8",
-    )
+    _write_person(source_vault, "dummy_alice", "Dummy Alice", [])  # a page alone is not identity
     source_db = tmp_path / "source.db"
     initialize_database(source_db)
     target_vault = tmp_path / "target-vault"
     target_db = tmp_path / "target.db"
 
-    with pytest.raises(RebuildError, match="invalid person note"):
+    with pytest.raises(RebuildError, match="source DB has no people"):
         rebuild_identity_layer(
             source_vault=source_vault,
             source_db=source_db,

@@ -29,11 +29,11 @@ The system may provide best-effort guidance, but must use conservative clinical 
 ## Core Principles
 
 1. **Local-first by default.** Personal medical data, DNA data, vault notes, and database files remain local unless the user explicitly initiates an external action.
-2. **Source-first authority.** Retained source documents outrank vault notes, and vault notes outrank the derived SQLite index.
+2. **Source-first authority.** User-authored facts outrank retained source documents, and retained sources outrank `famed.db`, the only store of canonical records. The vault holds generated views.
 3. **Human authority for ambiguity.** When the system cannot confidently resolve person identity, conflicting values, ambiguous source authority, or low-confidence normalization, it must ask the user or quarantine the record.
 4. **AI-assisted, not AI-authoritative.** AI may interpret and propose. Deterministic validation and explicit authority rules decide persistence.
 5. **Frictionless ingestion.** Where person, category, and content are unambiguous, ingestion runs end-to-end without per-file prompts. Human input is reserved for ambiguity, conflict, or low-confidence proposals.
-6. **Vault-as-context.** Report generation, insight derivation, and query answering read from the Obsidian vault and its retained sources. The vault is not just the user-facing presentation — it is the AI's authoritative context. Outputs cite vault notes and source files.
+6. **Cited context.** Report generation, insight derivation, and query answering read `famed.db`, the generated reports, and the retained sources the DB cites. Outputs cite source files.
 7. **Reports refresh on dependency changes.** Every successful ingestion event or reference-cache change triggers regeneration of all configured per-person reports affected by the change, including reports that read a relative's records (ADR-025). Derived outputs are not allowed to drift behind canonical state between ingestion runs or successful reference-cache updates.
 8. **Schema-constrained normalization.** Medical facts must pass structured validation before becoming canonical records.
 9. **Reversible deduplication.** Duplicate detection must preserve linkage and provenance; it must not perform opaque destructive merges.
@@ -61,21 +61,16 @@ The system may provide best-effort guidance, but must use conservative clinical 
 Imported data follows this hierarchy:
 
 ```text
-Retained source document > Obsidian vault note > famed.db
+User correction / user update > retained source document > famed.db
 ```
 
 Rules:
 
 - Source files remain locally available for reprocessing until the user deletes them.
-- The Obsidian vault is the canonical human-readable working record.
-- `famed.db` is a derived operational index.
-- Any disagreement between layers is resolved using the higher-authority layer unless both layers changed independently.
-- Ambiguous divergence halts the affected record and requires user resolution or quarantine.
-- `--non-interactive` must quarantine unresolved ambiguity rather than auto-picking a winner.
-- Data may be duplicated across source, Markdown, and DB only for explicit UX,
-  navigation, provenance, or query-performance reasons. Rebuildable DB indexes,
-  reports, category hubs, and stale-state markers must be derived again from the
-  higher-authority layer rather than treated as independent truth.
+- `famed.db` is the canonical store; the Obsidian vault holds reports and person pages generated from it.
+- Reports, person pages, category hubs, and stale-state markers are regenerated from `famed.db` and never read back as authority.
+- Ambiguity a source cannot settle halts the affected record and requires user resolution or quarantine.
+- Non-interactive runs skip or quarantine unresolved ambiguity rather than auto-picking a winner.
 
 ## Confidence Policy
 

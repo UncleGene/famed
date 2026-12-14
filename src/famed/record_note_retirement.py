@@ -53,11 +53,10 @@ from famed.immunization_sync import (
 from famed.lab_sync import write_category_index_note
 from famed.medication_sync import write_current_medications_report
 from famed.person_sync import (
-    PersonSyncError,
     category_placeholder_note_path,
     load_person_display_name,
-    load_person_from_note,
-    write_person_note_idempotent,
+    load_persons,
+    write_person_page,
 )
 from famed.record_tables import (
     VITAL_COLUMNS,
@@ -541,14 +540,8 @@ def _refresh_navigation_and_reports(
     person_ids: set[str],
     history_person_ids: set[str],
 ) -> None:
-    for person_note in sorted((vault_root / "Persons").glob("*.md")):
-        if person_note.name.startswith("_"):
-            continue
-        try:
-            person: dict[str, Any] = load_person_from_note(person_note)
-        except PersonSyncError:
-            continue  # vault validation reports an invalid person note
-        write_person_note_idempotent(person_note, person)
+    for person in load_persons(conn).values():
+        write_person_page(vault_root, person)
     for person_id in sorted(person_ids | history_person_ids):
         refresh_lab_dependent_reports(conn, vault_root, person_id)
         write_current_medications_report(vault_root, person_id, conn)
