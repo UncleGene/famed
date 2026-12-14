@@ -75,7 +75,8 @@ Authority: `user_correction / user_update > retained source > vault note > famed
 HealthSummary replay combines structured results and reviewed narrative labs
 for each XML member before replacing its source-owned rows. Previously applied
 narrative reviews require their decision bundles during replay and isolated
-rebuild (ADR-039).
+rebuild (ADR-039); History facts read from narrative sources replay from the
+same cumulative reviewed bundle ([component-detail](references/component-detail.md#retained-semantic-decision-bundles)).
 Reviewed PDF-member readings cite the exact member and pages, and replay after
 the XML members.
 The additive application mode imports reviewed narrative lab rows without

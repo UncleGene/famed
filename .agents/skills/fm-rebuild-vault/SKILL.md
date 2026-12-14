@@ -73,6 +73,10 @@ metadata:
    `rebuild-diff-v1` or replacement-readiness proof.
    Add `--replay-dna --compare` only when the active issue or declared audit
    task touches DNA/genotypes or DNA-dependent report behavior.
+   Every medical replay passes the working vault's cumulative reviewed bundle,
+   `--retained-decisions data/exports/retained-decisions-reviewed-v7.json`:
+   History facts read from narrative sources (scans, imaging and visit PDFs,
+   HealthSummary member narrative) and archive lab narrative replay only from it.
    If retained evidence remains unresolved because it requires semantic
    interpretation, compose the category owner in proposal-only decision-bundle
    mode against the isolated target. Then rerun with `--resume-medical` and

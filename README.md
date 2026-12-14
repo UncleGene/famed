@@ -116,7 +116,7 @@ python scripts/setup.py               # creates the vault, database, and folders
 | `data/processed/` | Original documents, kept after import |
 | `data/quarantine/` | Files that need your attention |
 | `data/famed.db` | Local database; the only copy of facts you enter yourself |
-| `data/backups/`, `data/exports/` | Automatic database copies and a readable list of your entered facts, refreshed on each update or correction |
+| `data/backups/`, `data/exports/` | Automatic database copies, a readable list of your entered facts (refreshed on each update or correction), and the reviewed decision bundle that replay needs |
 
 All of these are git-ignored. On an existing vault, setup also backs up and
 retires legacy lab, medication, vitals and History record notes, and moves medication review
@@ -215,10 +215,11 @@ current medications and the other reports), History, and Genes.
 - **Health-summary archives first.** A portal's full record export usually
   contains labs, medications, immunizations, and problems in structured form;
   import it before individual PDFs.
-- **Keep reviewed archive lab bundles.** If results were recovered from an
-  archive's XML narrative or PDF pages, retain the reviewed decision bundle
-  alongside your backup. Reprocessing and rebuilding need it to reproduce
-  those readings.
+- **Keep the reviewed decision bundle.** Facts read from narrative text (scans,
+  imaging and visit PDFs, an archive's XML narrative or PDF pages) replay only
+  from the reviewed decision bundle, kept at
+  `data/exports/retained-decisions-reviewed-v7.json`. Back it up with `data/`;
+  reprocessing and rebuilding need it to reproduce those facts.
   Use `fm-reprocess-source` to add just the reviewed readings to an existing
   vault.
 - **Disagreeing sources are expected.** When two documents disagree about a

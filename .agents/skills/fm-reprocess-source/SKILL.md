@@ -30,15 +30,19 @@ metadata:
   durable checksum/selector/count-bound decisions. Legacy summary-only audit
   records require the existing reviewed bundle; stale, missing, or malformed
   decision coverage stops archive replay before mutation (ADR-039).
-- Previously applied archive Lab extractions require their reviewed bundle.
-  Confirm the exact member, checksums, cited XML Results text or PDF pages,
-  reviewer and review timestamp before applying it (ADR-039).
+- Previously applied archive Lab extractions, and History facts read from
+  narrative sources (scans, imaging and visit PDFs, HealthSummary member
+  narrative), require the cumulative reviewed bundle,
+  `data/exports/retained-decisions-reviewed-v7.json`.
+  Confirm the affected source's decisions (exact member, checksums, cited XML
+  Results text or PDF pages, reviewer and review timestamp) before applying it
+  (ADR-039).
 
 # Procedure
 1. Verify the source path exists under `data/processed/<person_id>/<Category>/` by direct filesystem check. When reprocessing an edit, confirm the edit is complete before proceeding.
 2. Invoke: `python scripts/reprocess_source.py <source_path>` from the repo root.
-   When an explicitly reviewed bundle is present, add
-   `--retained-decisions <bundle>`. Bundle validation must finish before replay
+   When the source has a reviewed decision, add
+   `--retained-decisions data/exports/retained-decisions-reviewed-v7.json`. Bundle validation must finish before replay
    mutation; do not fall back to an unbound or retyped value.
    To apply only the reviewed readings for one HealthSummary
    archive, add `--apply-reviewed-archive-labs`. This mode leaves existing

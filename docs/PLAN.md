@@ -70,20 +70,7 @@ Guardrails every importer and report must honor.
 In order. Each item still goes through scoping and user confirmation before
 implementation.
 
-1. **Replayable History decisions.** 36 standalone retained History sources
-   (scans, imaging reports, visit PDFs and XML) have facts the Clinical
-   Interpreter accepted but no source-bound retained decision, so History
-   replay and isolated rebuild fail closed on them and cannot reproduce their
-   facts; those facts now exist only in `famed.db`. Propose each source's facts
-   in decision-bundle mode (`fm-history-extract`, which reads no stored facts),
-   replay the bundle on a scratch copy, compare the result with the stored
-   records, resolve differences with the user, and keep the reviewed
-   `famed.history-extraction-decisions.v1` bundle with the other retained
-   decisions, documenting where it is kept. Done when a full History replay on
-   a scratch copy covers every retained History source with no fail-closed
-   source and leaves the stored records equal, or differs only where the user
-   accepted it.
-2. **DB-authoritative records (ADR-045).** Decided: record facts move into
+1. **DB-authoritative records (ADR-045).** Decided: record facts move into
    `famed.db`; the vault keeps reports and person pages. Slices, each reversible,
    audited and verified by replay comparison before any note is deleted.
    Lab, medication, vitals and History records and user-authored facts live
@@ -93,7 +80,7 @@ implementation.
    and authority documentation.
    - Before restoring other discrepancies flagged by the stricter retirement
      check, verify them against the retained sources and the note backup.
-3. **Storage reduction.** Retire processed files whose facts other retained
+2. **Storage reduction.** Retire processed files whose facts other retained
    files already cover; let a newer health-history export from the same network
    replace the older one; replace re-downloadable DNA sources with a textual
    reference to what to re-download from the vendor; sweep data the vault and DB
@@ -101,7 +88,7 @@ implementation.
    audited removal (ADR-006); likely amends ADR-017 and ADR-044.
    - **Further lossless DB compaction.** Remaining candidate: `genotype_calls`
      (about 94 MB: text rsIDs and allele pairs).
-4. **iPhone companion app.** Read access on the phone to the generated data and
+3. **iPhone companion app.** Read access on the phone to the generated data and
    reports. Needs a decision on transport and sync (local-first, no conflicting
    editable state) before design.
 
@@ -131,5 +118,7 @@ work starts.
 | Frequency normalization treats a titration instruction ("start ½ tablet daily, then increase…") as a frequency, and parses a tablet count as a dose. | Latent: both are excluded from contradiction comparison. | Fix with other frequency-normalization work. Do not rewrite provider text. |
 | `_medication_conflict_name_key` groups by the first parenthetical brand alias, so a brand-labeled and a generic-labeled entry for the same drug are compared separately. | No contradiction is lost today. | Decide between brand alias and ingredient as the key; check dedup impact first. |
 | Imported vitals stay `needs_review` with no step that confirms them, and the only vitals reader (diagnosis-support prompts) skips `needs_review` rows, so imported vitals reach no report. | Every stored vitals row is `needs_review`. | Decide whether source-structured C-CDA vitals are accepted on import or get a review step; check against REQ-010's latest-value snapshot. |
-| Some vitals and medication rows cite retained C-CDA visit summaries that `data/processed` no longer holds (only same-date PDFs), so replay cannot reproduce them. | Rows kept in `famed.db`; replay parity excludes them. | Trace where the XML sources went (backups, archive members) before restoring or retiring those rows. |
+| Some vitals, medication and History rows cite retained C-CDA visit summaries that `data/processed` no longer holds (only same-date PDFs), so replay cannot reproduce them; History replay fails closed on those two sources. | Rows kept in `famed.db`; replay parity excludes them. | Trace where the XML sources went (backups, archive members) before restoring or retiring those rows. |
+| Two retained domain-study PDFs carry a filing date in their name that differs from the study date in the text (an ECG and an echocardiogram, filed two months late), so their History records are keyed on the filing date. | Facts carry the study date; the record key does not. | Decide whether a record key follows the study date; if so, re-key through an audited rename after re-reading the source. |
+| Ingestion keeps no source-bound decision for facts the Clinical Interpreter accepts from narrative History sources, so each such import is again unreplayable until its decision is added to the reviewed bundle by hand. | Every retained source imported so far is covered. | Decide whether accepted interpreter extractions are recorded as retained decisions at ingestion (ADR-039). |
 | `lab_sync.py` and `history_sync.py` are very large modules. | No decomposition planned. | Revisit when one fix touches more than three unrelated concerns, or a bug is hard to isolate. |
