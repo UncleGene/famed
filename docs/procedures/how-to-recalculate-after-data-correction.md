@@ -24,7 +24,7 @@ Use:
 Use fm-reprocess-source on data/processed/<person_id>/<Category>/<filename>.
 ```
 
-That re-parses the source, replaces the rows derived from it, marks dependent outputs stale, and regenerates the affected reports.
+That snapshots the database, re-parses the source, replaces the rows derived from it, marks dependent outputs stale, and regenerates the affected reports.
 
 ### You are recording a new caregiver-authored update
 

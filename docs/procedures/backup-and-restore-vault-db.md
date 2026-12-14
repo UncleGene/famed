@@ -13,6 +13,15 @@ keeps the five newest. After the write, a readable list of that person's user
 facts is refreshed at `data/exports/<person_id>-user-facts.md`. These copies
 stay on the same disk, so they do not replace the full backup below.
 
+Before any other in-place data change (a reprocess, restore or repair), take
+the snapshot with `python scripts/backup_db.py`. It writes the same
+`famed-<stamp>.db` copy, so one five-copy limit covers every database snapshot
+under `data/backups/`. Do not copy the vault or `famed.db` into `data/backups/` by
+hand (the full backup below goes to a separate top-level `backups/`): the
+vault is generated from the database, and hand copies are never pruned.
+Setup's note and person-page migration backups (`retired-record-notes-*`,
+`person-pages-*`) are small and kept.
+
 ## Backup
 
 Run from repository root:

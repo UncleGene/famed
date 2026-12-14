@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -47,6 +49,24 @@ def test_backup_is_a_readable_copy_and_only_the_newest_are_kept(tmp_path: Path) 
     assert sorted((tmp_path / "backups").iterdir()) == backups[-2:]
     with sqlite3.connect(backups[-1]) as copy:
         assert copy.execute("SELECT id FROM persons").fetchall() == [(PERSON,)]
+
+
+def test_backup_script_snapshots_into_the_capped_backup_folder(tmp_path: Path) -> None:
+    script = Path(__file__).parents[1] / "scripts" / "backup_db.py"
+    db = _database(tmp_path / "famed.db")
+
+    done = subprocess.run(
+        [sys.executable, str(script), "--db", str(db)], capture_output=True, text=True
+    )
+    missing = subprocess.run(
+        [sys.executable, str(script), "--db", str(tmp_path / "missing.db")],
+        capture_output=True,
+        text=True,
+    )
+
+    [backup] = (tmp_path / "backups").glob("famed-*.db")
+    assert done.returncode == 0 and done.stdout.strip() == str(backup)
+    assert missing.returncode != 0 and "database not found" in missing.stderr
 
 
 def test_user_write_backs_up_first_commits_then_exports(tmp_path: Path) -> None:

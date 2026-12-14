@@ -40,6 +40,8 @@ metadata:
 
 # Procedure
 1. Verify the source path exists under `data/processed/<person_id>/<Category>/` by direct filesystem check. When reprocessing an edit, confirm the edit is complete before proceeding.
+   Snapshot the database first with `python scripts/backup_db.py` (capped at
+   the five newest copies); never copy the vault or DB by hand.
 2. Invoke: `python scripts/reprocess_source.py <source_path>` from the repo root.
    When the source has a reviewed decision, add
    `--retained-decisions data/exports/retained-decisions-reviewed-v7.json`. Bundle validation must finish before replay
