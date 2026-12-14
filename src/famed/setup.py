@@ -652,6 +652,18 @@ def run_dependency_check(skip_keychain: bool) -> int:
             "status": _python_pkg_status("pypdf", "4.3.0"),
         },
         {
+            "name": "Markdown",
+            "required_for": "Phone export",
+            "failure_mode": "Warn",
+            "status": _python_pkg_status("Markdown", "3.5"),
+        },
+        {
+            "name": "cryptography",
+            "required_for": "Phone export",
+            "failure_mode": "Warn",
+            "status": _python_pkg_status("cryptography", "42.0"),
+        },
+        {
             "name": "macOS Keychain",
             "required_for": "All workflows",
             "failure_mode": "Block",

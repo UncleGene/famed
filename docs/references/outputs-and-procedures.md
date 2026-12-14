@@ -181,6 +181,7 @@ path where one exists. Procedures live in `docs/procedures/`.
 | Import DNA data | `how-to-import-dna-data.md` |
 | Generate the Genetics report / PGx wallet card | `how-to-generate-pgx-wallet-card.md` |
 | Export a FHIR R4 bundle | `how-to-export-fhir-r4-bundle.md` |
+| Read reports on a phone | `how-to-read-reports-on-phone.md` |
 | Recalculate after a correction | `how-to-recalculate-after-data-correction.md` |
 | Revoke a correction | `how-to-revoke-manual-override-and-rerun-inference.md` |
 | Clean temporary files | `tmp-cleanup.md` |

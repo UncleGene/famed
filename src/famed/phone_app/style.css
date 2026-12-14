@@ -1,0 +1,77 @@
+[hidden] { display: none !important; }
+
+:root {
+  color-scheme: light dark;
+  --accent: #1f3a5f;
+  --muted: #6b7280;
+  --border: #d1d5db;
+  --panel: #f3f4f6;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  line-height: 1.45;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --accent: #8ab4f8;
+    --muted: #9ca3af;
+    --border: #374151;
+    --panel: #1f2937;
+  }
+}
+
+body {
+  margin: 0;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+header {
+  position: sticky;
+  top: 0;
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  padding: 0.5rem 1rem;
+  background: Canvas;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.85rem;
+}
+
+#updated { flex: 1; color: var(--muted); }
+
+main, form { padding: 0 1rem 2rem; max-width: 60rem; margin: 0 auto; }
+
+form { display: grid; gap: 0.5rem; max-width: 22rem; padding-top: 3rem; }
+
+input, button { font: inherit; padding: 0.55rem 0.75rem; border-radius: 8px; border: 1px solid var(--border); }
+
+button { background: var(--accent); color: Canvas; border: none; }
+
+#unlock-error { color: #b91c1c; min-height: 1.5em; }
+
+a { color: var(--accent); }
+
+h1 { font-size: 1.4rem; }
+h2 { font-size: 1.15rem; margin-top: 1.6rem; }
+h3 { font-size: 1rem; }
+
+.persons { list-style: none; padding: 0; }
+.persons li { border-bottom: 1px solid var(--border); }
+.persons a { display: block; padding: 0.9rem 0; text-decoration: none; font-size: 1.05rem; }
+
+table { display: block; overflow-x: auto; border-collapse: collapse; font-size: 0.85rem; }
+th, td { border: 1px solid var(--border); padding: 0.3rem 0.45rem; vertical-align: top; }
+th { background: var(--panel); text-align: left; }
+
+svg { max-width: 100%; height: auto; }
+
+blockquote { margin: 1rem 0; padding: 0.1rem 0.9rem; border-left: 4px solid var(--border); }
+
+.callout { margin: 1rem 0; padding: 0.5rem 0.9rem; border-left: 4px solid var(--border); background: var(--panel); border-radius: 6px; }
+.callout-title, .callout summary { font-weight: 600; margin: 0.25rem 0; }
+.callout summary { cursor: pointer; }
+.callout-info, .callout-note { border-left-color: #3b82f6; }
+.callout-warning { border-left-color: #f59e0b; }
+.callout-success { border-left-color: #10b981; }
+.callout-example { border-left-color: #8b5cf6; }
+
+.missing-link { color: var(--muted); }

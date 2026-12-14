@@ -144,6 +144,7 @@ over as stale on every deterministic refresh (ADR-026).
 | `doctor-visit-packets/` | `doctor_visit_packet.py` |
 | `prs-validation.md` | `prs_validation.py` |
 | FHIR bundle | `fhir_export.py` |
+| Encrypted phone bundle and PWA, `data/exports/phone/` (ADR-046) | `phone_export.py`, `phone_app/` |
 
 ## Rebuild and Replay
 

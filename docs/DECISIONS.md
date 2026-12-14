@@ -53,6 +53,7 @@ so this file never carries an overridden decision.
 | ADR-043 | Pending-review reports | `pending-review.md`, `fm-review-pending` |
 | ADR-044 | Low-pass sequencing imputation | CRAM/BAM inputs, `fm-impute-lowpass-dna`, GP quality |
 | ADR-045 | DB-authoritative records, reports-only vault | Record storage, vault scope, authority migration |
+| ADR-046 | Encrypted phone bundle | Phone PWA, bundle format, household passphrase |
 
 ---
 
@@ -1311,3 +1312,47 @@ to change a fact, not storage.
   keeps about 1,100 unread files and their rendering code, for little gain.
 - Keep vault authority and do only storage wins: leaves the duplicate layer
   in place, which is the user's actual pressure.
+
+## ADR-046 Encrypted Phone Bundle
+Status: accepted | Related REQs: REQ-021, REQ-026
+
+### Context
+The user wants read access to the household's reports on an iPhone without
+building or maintaining a native app. A static PWA can be hosted on a public
+service (Cloudflare Pages is the intended host), which means health data leaves
+the FileVault-protected Mac for the first time.
+
+### Decision
+1. The phone reads a derived, read-only bundle of the generated vault Markdown,
+   rendered to HTML on the Mac. It never writes back; the vault and `famed.db`
+   stay the only stores.
+2. The bundle is encrypted before it leaves the Mac: gzip-compressed JSON under
+   AES-256-GCM, key from PBKDF2-SHA256 (600,000 iterations) over one household
+   passphrase, the format string bound as associated data. Both primitives are
+   built into browsers, so the PWA uses no third-party code.
+3. One household passphrase, one reader: the user. It is kept in the macOS
+   Keychain (service `famed`, account `FAMED_PHONE_PASSPHRASE`). Rebuilds keep
+   the previous bundle's salt so a remembering device keeps working; a new
+   passphrase means a new key.
+4. The device stores the derived key non-extractable in IndexedDB until Lock.
+   The page's Content-Security-Policy allows only its own scripts.
+5. Building and uploading are separate user actions; nothing uploads
+   automatically.
+
+### Alternatives considered
+- Login gate only (Cloudflare Access) in front of readable files: rejected; the
+  host could read the data and one policy mistake exposes it.
+- Syncing the vault itself to the phone: rejected; phone edits would be
+  overwritten by regeneration and backups would travel too.
+- Native iOS app reading the Mac over home Wi-Fi: likely later; more to build
+  and maintain, and only works at home.
+- Per-person keys: not needed while the user is the only reader; sharing one
+  member's records stays a derived per-person export (ADR-010).
+
+### Consequences
+- The plan's encryption trigger (data leaving the disk) is answered for this
+  path only; `famed.db` and its backups stay unencrypted on the Mac.
+- A forgotten passphrase loses nothing: set a new one and rebuild.
+- Anyone with the passphrase and the bundle URL can read the whole household;
+  the passphrase must be long (the export requires at least 12 characters).
+- Runtime dependencies `Markdown` and `cryptography` are added.

@@ -58,7 +58,7 @@ famed-specific review gates are in [AGENTS.md](../AGENTS.md).
 
 | Path | Contents |
 |---|---|
-| `src/famed/` | Library code: ingestion, canonicalization, sync, reports, exports |
+| `src/famed/` | Library code: ingestion, canonicalization, sync, reports, exports; `phone_app/` holds the static phone PWA |
 | `scripts/` | Thin CLI entry points that skills call |
 | `tests/` | Pytest suite with synthetic fixtures |
 | `.agents/skills/` | Canonical skills (`fm-*` business skills, design skills) |
@@ -75,10 +75,10 @@ famed-specific review gates are in [AGENTS.md](../AGENTS.md).
 
 | Area | Choice |
 |---|---|
-| Language | Python 3.11+ (`PyYAML`, `pypdf`; optional `pytesseract`/`Pillow` for OCR) |
+| Language | Python 3.11+ (`PyYAML`, `pypdf`, `Markdown`, `cryptography`; optional `pytesseract`/`Pillow` for OCR) |
 | Storage | SQLite via the standard-library `sqlite3` module |
 | Vault | Obsidian (no plugins) |
-| Secrets | macOS Keychain (setup creates a placeholder slot; `--skip-keychain` elsewhere) |
+| Secrets | macOS Keychain (setup creates a placeholder slot; `--skip-keychain` elsewhere); the household phone passphrase (REQ-026) |
 | AI | The executing agent; no provider SDKs in the runtime (ADR-013) |
 | Optional tools | Tesseract OCR; PLINK for advanced genetics workflows |
 
@@ -128,4 +128,5 @@ Skills call these; they are useful for debugging:
 | `scripts/cache.py` | Reference data `status`, `download`, `refresh`, `clean` |
 | `scripts/correct_fact.py`, `scripts/record_user_update.py` | Corrections and dated updates |
 | `scripts/export_fhir.py` | FHIR export and validation |
+| `scripts/export_phone.py` | Encrypted phone bundle and PWA to `data/exports/phone/` (`fm-export-phone`, ADR-046) |
 | `scripts/impute_lowpass_cram.py` | Low-pass CRAM/BAM to imputed VCF via Beagle 4.1 (`fm-impute-lowpass-dna`, ADR-044) |

@@ -36,6 +36,7 @@ Status values: `active`, `planned`.
 | REQ-023 | Fact corrections | User corrections, refutation, revocation |
 | REQ-024 | Dated user updates | User-authored updates |
 | REQ-025 | Flagged for discussion | Out-of-range and trending labs report |
+| REQ-026 | Phone access | Encrypted phone bundle, PWA viewer |
 
 ---
 
@@ -547,6 +548,7 @@ Caregiver and clinician outputs generated from validated data.
   | `doctor-visit-packets/<timestamp>.md` | `fm-prepare-doctor-visit` |
   | `prs-validation.md` | `fm-prs-validation` (on request) |
   | FHIR R4 bundle | `fm-export-fhir` |
+  | Encrypted phone bundle (all persons, REQ-026) | `fm-export-phone` |
 
 - The doctor-visit packet is the one doctor-facing artifact (ADR-031).
 - The health advisory holds genetic risk flags (ADR-022, ADR-023), preventive
@@ -659,7 +661,7 @@ Status: active
 **Acceptance:** No personal medical data in tracked paths. External network use
 is opt-in and auditable.
 
-**Links:** ADR-010, ADR-011, ADR-022, ADR-023, ADR-024, ADR-032, ADR-033
+**Links:** ADR-010, ADR-011, ADR-022, ADR-023, ADR-024, ADR-032, ADR-033, ADR-046
 
 ---
 
@@ -805,3 +807,40 @@ intervals identify the two plotted readings. The advisory's lab observations
 match this report's set. Tests cover every rule above.
 
 **Links:** ADR-030, ADR-031, ADR-035, ADR-037 | See also: REQ-008, REQ-016
+
+---
+
+## REQ-026 Phone Access
+Status: active
+
+The user reads every household member's generated reports on a phone, read-only,
+from a copy that is encrypted before it leaves the Mac.
+
+**Behavior:**
+- `fm-export-phone` renders all Markdown in every stored person's vault folder
+  (person page, reports, doctor-visit packets, review placeholders) to HTML,
+  dropping script-capable markup, packs it into one bundle, and encrypts
+  it with a household passphrase kept in the macOS Keychain. `fhir-export.json`
+  is not included.
+- The output folder holds only the static PWA and the encrypted bundle; no
+  readable health text, names or values. The export stops if the folder holds
+  any other file, since the folder is uploaded as is.
+- The PWA decrypts on the device, lists household members, and follows report
+  links as Obsidian does. Links to retired notes show as plain text.
+- The PWA has no edit surface; the bundle is a derived view of the vault and is
+  rebuilt only when the user asks.
+- After one unlock the device remembers a non-extractable key until the user
+  taps Lock. The app and the last bundle work offline.
+- Hosting is a separate, explicit user action (REQ-021).
+
+**Key scenarios:** Rebuild after a new lab import → the phone shows the new
+values on next open, with no new passphrase. | Wrong passphrase → rejected, no
+content shown. | Passphrase missing from Keychain → the export stops and names
+the command that adds it. | Phone offline → last bundle opens.
+
+**Acceptance:** Tests show no fixture health text or display name in any output
+file, an exact decrypt round trip in Python and in the browser decryption code,
+rejection of a wrong passphrase, stable salt across rebuilds, and Obsidian link
+and callout rendering.
+
+**Links:** ADR-010, ADR-015, ADR-046 | See also: REQ-016, REQ-021

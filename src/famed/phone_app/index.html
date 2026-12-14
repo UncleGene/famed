@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="famed">
+  <meta name="theme-color" content="#1f3a5f">
+  <title>famed</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header>
+    <a id="home" href="#/" hidden>Household</a>
+    <span id="updated"></span>
+    <button id="lock" type="button" hidden>Lock</button>
+  </header>
+  <form id="unlock" hidden>
+    <h1>famed</h1>
+    <label for="passphrase">Passphrase</label>
+    <input id="passphrase" type="password" autocomplete="current-password" required>
+    <button type="submit">Unlock</button>
+    <p id="unlock-error" role="alert"></p>
+  </form>
+  <main id="view"></main>
+</body>
+</html>

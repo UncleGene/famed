@@ -78,9 +78,13 @@ implementation.
    audited removal (ADR-006); likely amends ADR-017 and ADR-044.
    - **Further lossless DB compaction.** Remaining candidate: `genotype_calls`
      (about 94 MB: text rsIDs and allele pairs).
-2. **iPhone companion app.** Read access on the phone to the generated data and
-   reports. Needs a decision on transport and sync (local-first, no conflicting
-   editable state) before design.
+2. **Phone access: hosting.** The encrypted bundle and PWA exist (REQ-026,
+   ADR-046) and work locally. Remaining: deploy `data/exports/phone/` to
+   Cloudflare Pages through a skill (needs the user's account and `wrangler`;
+   each upload is an explicit user action), then check on the iPhone. A browser
+   needs HTTPS (or localhost) for WebCrypto and offline support, so the iPhone
+   check comes with hosting. Later, probably: a native app reading the Mac over
+   home Wi-Fi.
 
 ## Possible Future Work
 
@@ -98,7 +102,7 @@ work starts.
 | Interaction severity scoring | A source-backed non-normal phenotype × medication pair and an approved non-dosing contract |
 | External FHIR profile validation | A concrete exchange target |
 | Per-person export for sharing | A sharing requirement (ADR-010) |
-| Encryption of `famed.db`, its backups and user-fact exports | The data leaves a FileVault-protected disk (sync, cloud backup, shared machine), or a concrete threat model; needs its own decision on key storage and the SQLite build |
+| Encryption of `famed.db`, its backups and user-fact exports | The data leaves a FileVault-protected disk (sync, cloud backup, shared machine), or a concrete threat model; needs its own decision on key storage and the SQLite build. The phone bundle is already encrypted (ADR-046) |
 
 ## Open Findings
 

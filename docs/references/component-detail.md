@@ -239,7 +239,8 @@ inheritance refinement, display-only gnomAD frequency, annotated screening
 reminders, blood-relative family history); the Genetics report (gene-centric
 PGx table and carrier screening); FHIR export (Patient, lab Observation,
 MedicationStatement, DiagnosticReport, accepted-history Condition,
-FamilyMemberHistory, Immunization) with standalone validation; on-demand
+FamilyMemberHistory, Immunization) with standalone validation; the encrypted
+read-only phone bundle and PWA (`fm-export-phone`, REQ-026, ADR-046); on-demand
 imputation readiness and PRS model/input validation; the append-only findings
 ledger; and scrubbed-generic correctness audits for lab, medication, and
 DNA/ClinVar annotation facts. PRS score rendering, interaction severity scoring,

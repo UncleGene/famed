@@ -45,6 +45,7 @@ For each family member, famed maintains:
 | Health advisory | Non-authoritative conversation starters: genetic risk flags, screening reminders, notable labs, blood-relative family history |
 | Review queue | Everything that is waiting for your decision, per person |
 | FHIR export | A standard FHIR R4 bundle you can hand to other health software |
+| Phone app | An encrypted, read-only copy of every report, readable in a phone browser |
 
 Supported inputs:
 
@@ -116,7 +117,7 @@ python scripts/setup.py               # creates the vault, database, and folders
 | `data/processed/` | Original documents, kept after import |
 | `data/quarantine/` | Files that need your attention |
 | `data/famed.db` | Local database; the only copy of facts you enter yourself |
-| `data/backups/`, `data/exports/` | Automatic database copies, a readable list of your entered facts (refreshed on each update or correction), and the reviewed decision bundle that replay needs |
+| `data/backups/`, `data/exports/` | Automatic database copies, a readable list of your entered facts (refreshed on each update or correction), the reviewed decision bundle that replay needs, and the encrypted phone bundle (`phone/`) |
 
 All of these are git-ignored. On an existing vault, setup also backs up and
 retires legacy lab, medication, vitals, immunization and History record notes, and moves an
@@ -207,6 +208,7 @@ doctor-visit packets and exports.
 | Check medications for review prompts | `Use fm-generate-medication-safety-alerts for dummy_alice.` | — |
 | Get conversation starters for a check-up | `Use fm-generate-health-advisory for dummy_alice.` | — |
 | Send records to another app | `Use fm-export-fhir for dummy_alice.` | [how-to-export-fhir-r4-bundle](docs/procedures/how-to-export-fhir-r4-bundle.md) |
+| Read reports on your phone | `Use fm-export-phone.` Builds an encrypted copy of every report for the phone app; nothing is uploaded. | [how-to-read-reports-on-phone](docs/procedures/how-to-read-reports-on-phone.md) |
 | Double-check medical coding | `Use fm-correctness-audit.` (sends only generic code lookups to the web) | — |
 | Re-run a document after a fix | `Use fm-reprocess-source on data/processed/<path>.` | [how-to-recalculate-after-data-correction](docs/procedures/how-to-recalculate-after-data-correction.md) |
 | Back up | Copy `famed-vault/` and `data/` together. | [backup-and-restore-vault-db](docs/procedures/backup-and-restore-vault-db.md) |
