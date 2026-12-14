@@ -995,7 +995,7 @@ def test_validate_vault_notes_accepts_linked_reports_and_skips_root_and_legacy_f
         encoding="utf-8",
     )
     write_person_page(vault_root, _make_person())
-    (vault_root / "_index.md").write_text("# Family Members\n", encoding="utf-8")
+    (vault_root / "notes.md").write_text("# My own note\n", encoding="utf-8")
     legacy = vault_root / "Records" / "_person_id" / "History"
     legacy.mkdir(parents=True)
     (legacy / "_template.md").write_text("# Template\n", encoding="utf-8")

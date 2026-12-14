@@ -2,9 +2,8 @@
 
 Each person has one top-level folder named by person id. It holds the person
 page (the person's only index), every generated report, review placeholders,
-and ``doctor-visit-packets/``. The household index is ``_index.md`` at the
-vault root. ``Records/`` and ``Persons/`` are the legacy layout that setup
-migrates away from.
+and ``doctor-visit-packets/``. ``Records/`` and ``Persons/`` are the legacy
+layout that setup migrates away from.
 """
 
 from __future__ import annotations

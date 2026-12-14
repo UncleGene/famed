@@ -91,7 +91,6 @@ carry `user_update:<person_id>/<date>/<category>` instead (ADR-005).
 
 ```text
 famed-vault/
-  _index.md               household index
   <person_id>/
     <person_id>.md        person page: identity, links to every report
     *.md, fhir-export.json   generated reports and exports

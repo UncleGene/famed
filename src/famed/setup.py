@@ -247,27 +247,6 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def copy_template_tree(
-    template_root: Path,
-    vault_root: Path,
-    *,
-    overwrite: bool = False,
-) -> None:
-    vault_root.mkdir(parents=True, exist_ok=True)
-
-    for source in template_root.rglob("*"):
-        relative = source.relative_to(template_root)
-        destination = vault_root / relative
-
-        if source.is_dir():
-            destination.mkdir(parents=True, exist_ok=True)
-            continue
-
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        if overwrite or not destination.exists():
-            shutil.copy2(source, destination)
-
-
 def ensure_data_directories(root: Path) -> None:
     storage_roots = configured_storage_roots(root)
     paths = [
@@ -731,18 +710,13 @@ def run_dependency_check(vault_root: Path, skip_keychain: bool) -> int:
 def main() -> int:
     args = parse_args()
     root = repo_root()
-    template_root = root / "vault-template"
     vault_root = (root / args.vault_path).resolve()
     db_path = (root / args.db_path).resolve()
 
     if args.check:
         return run_dependency_check(vault_root, skip_keychain=args.skip_keychain)
 
-    if not template_root.exists():
-        print(f"Missing template directory: {template_root}")
-        return 1
-
-    copy_template_tree(template_root, vault_root)
+    vault_root.mkdir(parents=True, exist_ok=True)
     ensure_data_directories(root)
     initialize_database(db_path)
     with sqlite3.connect(db_path) as conn:

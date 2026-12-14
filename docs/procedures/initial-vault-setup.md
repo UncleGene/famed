@@ -30,8 +30,8 @@ python scripts/setup.py
    - `data/inbox/<person_id>/`
 5. Open Obsidian and choose **Open folder as vault**.
 6. Select `famed-vault/`.
-7. Verify the household index `_index.md` and one `<person_id>/` folder per
-   family member, each holding its person page `<person_id>.md`.
+7. Verify one `<person_id>/` folder per family member, each holding its person
+   page `<person_id>.md`.
 
 ## Troubleshooting
 
@@ -47,7 +47,7 @@ python scripts/setup.py --check            # on Linux add --skip-keychain
 python scripts/setup.py --skip-keychain
 ```
 
-- If the vault exists already, setup will only add missing template files and directories.
+- If the vault folder exists already, setup leaves its files as they are.
 - An older database's flat genotype table is moved into compact storage on the
   next setup run. If its rows cannot be moved without losing information, setup
   stops with `GenotypeMigrationError` and leaves the table unchanged.

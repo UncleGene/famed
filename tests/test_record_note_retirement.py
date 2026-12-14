@@ -227,7 +227,6 @@ def test_setup_reports_a_refused_retirement_without_a_traceback(
     conn.close()
     note = vault / "Records" / PERSON / "Medications" / "2099-01-03-list-medications.md"
     note.write_text(note.read_text(encoding="utf-8") + "\nTaken with food.\n", encoding="utf-8")
-    (tmp_path / "vault-template").symlink_to(famed_setup.repo_root() / "vault-template")
     monkeypatch.setattr(famed_setup, "repo_root", lambda: tmp_path)
     monkeypatch.setattr(
         sys,

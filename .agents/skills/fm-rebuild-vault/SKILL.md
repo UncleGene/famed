@@ -123,8 +123,7 @@ metadata:
 10. Fix confirmed implementation bugs through their owning workflow. Reprocess working storage only as a separately reviewed action; comparison itself never mutates it.
 11. To rerun after correcting a parser or classification, replace
     `--replay-medical` with `--resume-medical`; the command revalidates identity
-    and foreign keys, resets target-derived state to the identity boundary,
-    refreshes static target files from the current tracked template, and
+    and foreign keys, resets target-derived state to the identity boundary, and
     replays from scratch.
 
 # Skeptic pass

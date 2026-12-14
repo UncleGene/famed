@@ -286,7 +286,6 @@ Status: accepted | Related REQs: REQ-006, REQ-007, REQ-016, REQ-021
 
 ```text
 famed-vault/
-  _index.md                      household index (people, relationships)
   <person_id>/
     <person_id>.md               person page: identity and links to every file
     <report>.md  fhir-export.json

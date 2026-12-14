@@ -15,7 +15,7 @@ from famed.person_sync import (
     validate_vault_notes,
     write_person_page,
 )
-from famed.setup import copy_template_tree, initialize_database
+from famed.setup import initialize_database
 from famed.vault_layout import person_page_path
 
 EXPECTED_TARGET_TABLES = frozenset(
@@ -130,12 +130,11 @@ def _reject_unexpected_target_people(target_vault: Path, source_person_ids: set[
 
 def _reject_non_identity_target_vault_content(
     target_vault: Path,
-    template_root: Path,
     source_person_ids: set[str],
 ) -> None:
     if not target_vault.exists():
         return
-    allowed = _identity_vault_paths(template_root, source_person_ids)
+    allowed = _identity_vault_paths(source_person_ids)
     unexpected = sorted(
         path.relative_to(target_vault)
         for path in target_vault.rglob("*")
@@ -148,12 +147,8 @@ def _reject_non_identity_target_vault_content(
         )
 
 
-def _identity_vault_paths(template_root: Path, person_ids: set[str]) -> set[Path]:
-    allowed = {
-        path.relative_to(template_root) for path in template_root.rglob("*") if path.is_file()
-    }
-    allowed.update(person_page_path(Path(), person_id) for person_id in person_ids)
-    return allowed
+def _identity_vault_paths(person_ids: set[str]) -> set[Path]:
+    return {person_page_path(Path(), person_id) for person_id in person_ids}
 
 
 def target_person_ids(target_vault: Path) -> set[str]:
@@ -282,15 +277,13 @@ def reset_existing_target_to_identity(
     *,
     target_vault: Path,
     target_db: Path,
-    template_root: Path,
     person_ids: set[str],
 ) -> None:
     """Remove derived medical state after identity validation for a clean replay."""
-    allowed = _identity_vault_paths(template_root, person_ids)
+    allowed = _identity_vault_paths(person_ids)
     for path in target_vault.rglob("*"):
         if path.is_file() and path.relative_to(target_vault) not in allowed:
             path.unlink()
-    copy_template_tree(template_root, target_vault, overwrite=True)
     with sqlite3.connect(target_db) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
         # Sorted order deletes child tables first (audit_event_rows before audit_texts,
@@ -307,9 +300,8 @@ def rebuild_identity_layer(
     source_db: Path,
     target_vault: Path,
     target_db: Path,
-    template_root: Path,
 ) -> IdentityRebuildResult:
-    """Rebuild people, person pages, category hubs, and reciprocal family links.
+    """Rebuild people, person pages, and reciprocal family links.
 
     The complete source family graph is parsed and validated before the target
     vault or database is created. Source paths are read-only inputs.
@@ -318,7 +310,6 @@ def rebuild_identity_layer(
     source_db = source_db.resolve()
     target_vault = target_vault.resolve()
     target_db = target_db.resolve()
-    template_root = template_root.resolve()
 
     _validate_isolated_paths(
         source_vault=source_vault,
@@ -326,17 +317,14 @@ def rebuild_identity_layer(
         target_vault=target_vault,
         target_db=target_db,
     )
-    if not template_root.is_dir():
-        raise RebuildError(f"vault template does not exist: {template_root}")
-
     persons = _load_source_people(source_db)
     source_person_ids = set(persons)
     _reject_unexpected_target_people(target_vault, source_person_ids)
-    _reject_non_identity_target_vault_content(target_vault, template_root, source_person_ids)
+    _reject_non_identity_target_vault_content(target_vault, source_person_ids)
     _reject_unexpected_target_db_people(target_db, source_person_ids)
     _reject_non_identity_target_db_rows(target_db)
 
-    copy_template_tree(template_root, target_vault)
+    target_vault.mkdir(parents=True, exist_ok=True)
     initialize_database(target_db)
 
     for _person_id, person in sorted(persons.items()):

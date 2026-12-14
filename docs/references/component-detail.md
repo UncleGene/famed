@@ -132,8 +132,7 @@ persistence completes for each affected person. A failed source restores both
 its DB savepoint and its person-scoped vault tree; a report-refresh failure
 restores pre-refresh reports while leaving already committed source notes and
 rows consistent. Resume mode revalidates the identity graph and foreign keys,
-resets target-derived medical state to that boundary, refreshes static target
-files from the current tracked vault template, and then replays the same
+resets target-derived medical state to that boundary, and then replays the same
 isolated target from scratch. When authority replay is requested, an ordered stage after
 ordinary sources copies every user-authored fact from the read-only source DB
 (ADR-045): dated `user_update` rows, then active `user_correction` rows

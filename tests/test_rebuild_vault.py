@@ -18,7 +18,7 @@ from famed.setup import initialize_database
 from famed.storage_contract import AUDIT_ARCHIVE_LAB_NARRATIVE_REVIEW_APPLIED, log_audit_event
 from famed.user_facts import user_update_source_key
 
-TEMPLATE_ROOT = Path(__file__).resolve().parents[1] / "vault-template"
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _person(
@@ -72,7 +72,6 @@ def test_identity_rebuild_is_isolated_fk_clean_and_idempotent(tmp_path: Path) ->
         source_db=source_db,
         target_vault=target_vault,
         target_db=target_db,
-        template_root=TEMPLATE_ROOT,
     )
     first_note_contents = {
         path.relative_to(target_vault): path.read_bytes() for path in target_vault.rglob("*.md")
@@ -90,7 +89,6 @@ def test_identity_rebuild_is_isolated_fk_clean_and_idempotent(tmp_path: Path) ->
         source_db=source_db,
         target_vault=target_vault,
         target_db=target_db,
-        template_root=TEMPLATE_ROOT,
     )
 
     assert first == second
@@ -133,7 +131,6 @@ def test_existing_identity_validation_allows_medical_resume(tmp_path: Path) -> N
         source_db=source_db,
         target_vault=target_vault,
         target_db=target_db,
-        template_root=TEMPLATE_ROOT,
     )
     medical_note = target_vault / "dummy_alice" / "visit.md"
     medical_note.write_text("synthetic medical artifact", encoding="utf-8")
@@ -158,7 +155,6 @@ def test_existing_identity_validation_allows_medical_resume(tmp_path: Path) -> N
     reset_existing_target_to_identity(
         target_vault=target_vault,
         target_db=target_db,
-        template_root=TEMPLATE_ROOT,
         person_ids={"dummy_alice", "dummy_bob"},
     )
 
@@ -166,35 +162,6 @@ def test_existing_identity_validation_allows_medical_resume(tmp_path: Path) -> N
     with sqlite3.connect(target_db) as conn:
         assert conn.execute("SELECT COUNT(*) FROM lab_results").fetchone() == (0,)
         assert conn.execute("SELECT COUNT(*) FROM persons").fetchone() == (2,)
-
-
-def test_resume_refreshes_static_vault_templates(tmp_path: Path) -> None:
-    source_vault, source_db = _source(tmp_path)
-    target_vault = tmp_path / "target-vault"
-    target_db = tmp_path / "target.db"
-    template_root = tmp_path / "vault-template"
-    person_template = template_root / "_template" / "_template.md"
-    person_template.parent.mkdir(parents=True)
-    person_template.write_text("old template\n", encoding="utf-8")
-    rebuild_identity_layer(
-        source_vault=source_vault,
-        source_db=source_db,
-        target_vault=target_vault,
-        target_db=target_db,
-        template_root=template_root,
-    )
-    person_template.write_text("current template\n", encoding="utf-8")
-
-    reset_existing_target_to_identity(
-        target_vault=target_vault,
-        target_db=target_db,
-        template_root=template_root,
-        person_ids={"dummy_alice", "dummy_bob"},
-    )
-
-    assert (target_vault / "_template" / "_template.md").read_text(
-        encoding="utf-8"
-    ) == "current template\n"
 
 
 def test_resume_preflight_failure_preserves_existing_medical_target(tmp_path: Path) -> None:
@@ -206,7 +173,6 @@ def test_resume_preflight_failure_preserves_existing_medical_target(tmp_path: Pa
         source_db=source_db,
         target_vault=target_vault,
         target_db=target_db,
-        template_root=TEMPLATE_ROOT,
     )
     medical_note = target_vault / "dummy_alice" / "visit.md"
     medical_note.write_text("synthetic medical artifact", encoding="utf-8")
@@ -221,7 +187,7 @@ def test_resume_preflight_failure_preserves_existing_medical_target(tmp_path: Pa
     result = subprocess.run(
         [
             sys.executable,
-            str(TEMPLATE_ROOT.parent / "scripts" / "rebuild_vault.py"),
+            str(REPO_ROOT / "scripts" / "rebuild_vault.py"),
             "--source-vault",
             str(source_vault),
             "--source-db",
@@ -252,7 +218,7 @@ def test_cli_requires_authority_replay_before_dna(tmp_path: Path) -> None:
     result = subprocess.run(
         [
             sys.executable,
-            str(TEMPLATE_ROOT.parent / "scripts" / "rebuild_vault.py"),
+            str(REPO_ROOT / "scripts" / "rebuild_vault.py"),
             "--source-vault",
             str(tmp_path / "source-vault"),
             "--source-db",
@@ -276,7 +242,7 @@ def test_cli_requires_dna_replay_before_comparison(tmp_path: Path) -> None:
     result = subprocess.run(
         [
             sys.executable,
-            str(TEMPLATE_ROOT.parent / "scripts" / "rebuild_vault.py"),
+            str(REPO_ROOT / "scripts" / "rebuild_vault.py"),
             "--source-vault",
             str(tmp_path / "source-vault"),
             "--source-db",
@@ -304,7 +270,7 @@ def test_cli_requires_medical_replay_for_retained_decisions(
     result = subprocess.run(
         [
             sys.executable,
-            str(TEMPLATE_ROOT.parent / "scripts" / "rebuild_vault.py"),
+            str(REPO_ROOT / "scripts" / "rebuild_vault.py"),
             "--source-vault",
             str(tmp_path / "source-vault"),
             "--source-db",
@@ -330,7 +296,7 @@ def test_retained_decision_cli_keeps_history_decisions_alias(script_name: str) -
     result = subprocess.run(
         [
             sys.executable,
-            str(TEMPLATE_ROOT.parent / "scripts" / script_name),
+            str(REPO_ROOT / "scripts" / script_name),
             "--help",
         ],
         check=False,
@@ -362,7 +328,7 @@ def test_medical_rebuild_requires_previously_applied_archive_lab_bundle(tmp_path
     result = subprocess.run(
         [
             sys.executable,
-            str(TEMPLATE_ROOT.parent / "scripts" / "rebuild_vault.py"),
+            str(REPO_ROOT / "scripts" / "rebuild_vault.py"),
             "--source-vault",
             str(source_vault),
             "--source-db",
@@ -440,7 +406,7 @@ def test_fresh_cli_replay_copies_user_rows_from_the_source_db(
     result = subprocess.run(
         [
             sys.executable,
-            str(TEMPLATE_ROOT.parent / "scripts" / "rebuild_vault.py"),
+            str(REPO_ROOT / "scripts" / "rebuild_vault.py"),
             "--source-vault",
             str(source_vault),
             "--source-db",
@@ -487,7 +453,6 @@ def test_identity_rebuild_rejects_dangling_relationship_before_writes(tmp_path: 
             source_db=source_db,
             target_vault=target_vault,
             target_db=target_db,
-            template_root=TEMPLATE_ROOT,
         )
 
     assert not target_vault.exists()
@@ -502,7 +467,6 @@ def test_identity_rebuild_rejects_overlapping_vaults(tmp_path: Path) -> None:
             source_db=source_db,
             target_vault=source_vault / "rebuild",
             target_db=tmp_path / "target.db",
-            template_root=TEMPLATE_ROOT,
         )
 
 
@@ -517,7 +481,6 @@ def test_identity_rebuild_rejects_unexpected_existing_target_person(tmp_path: Pa
             source_db=source_db,
             target_vault=target_vault,
             target_db=tmp_path / "target.db",
-            template_root=TEMPLATE_ROOT,
         )
 
 
@@ -538,7 +501,6 @@ def test_identity_rebuild_rejects_unexpected_existing_target_db_person(tmp_path:
             source_db=source_db,
             target_vault=tmp_path / "target-vault",
             target_db=target_db,
-            template_root=TEMPLATE_ROOT,
         )
 
     assert not (tmp_path / "target-vault").exists()
@@ -553,7 +515,6 @@ def test_identity_rebuild_rejects_dirty_same_person_target_vault(tmp_path: Path)
         source_db=source_db,
         target_vault=target_vault,
         target_db=target_db,
-        template_root=TEMPLATE_ROOT,
     )
     stale_note = target_vault / "dummy_alice" / "stale.md"
     stale_note.write_text("stale medical content", encoding="utf-8")
@@ -564,7 +525,6 @@ def test_identity_rebuild_rejects_dirty_same_person_target_vault(tmp_path: Path)
             source_db=source_db,
             target_vault=target_vault,
             target_db=target_db,
-            template_root=TEMPLATE_ROOT,
         )
 
     assert stale_note.read_text(encoding="utf-8") == "stale medical content"
@@ -579,7 +539,6 @@ def test_identity_rebuild_rejects_dirty_same_person_target_db(tmp_path: Path) ->
         source_db=source_db,
         target_vault=target_vault,
         target_db=target_db,
-        template_root=TEMPLATE_ROOT,
     )
     with sqlite3.connect(target_db) as conn:
         conn.execute(
@@ -595,7 +554,6 @@ def test_identity_rebuild_rejects_dirty_same_person_target_db(tmp_path: Path) ->
             source_db=source_db,
             target_vault=target_vault,
             target_db=target_db,
-            template_root=TEMPLATE_ROOT,
         )
 
 
@@ -613,7 +571,6 @@ def test_identity_rebuild_requires_people_in_the_source_db(tmp_path: Path) -> No
             source_db=source_db,
             target_vault=target_vault,
             target_db=target_db,
-            template_root=TEMPLATE_ROOT,
         )
 
     assert not target_vault.exists()
@@ -635,7 +592,6 @@ def test_identity_rebuild_rejects_unrecognized_quoted_target_table(tmp_path: Pat
             source_db=source_db,
             target_vault=tmp_path / "target-vault",
             target_db=target_db,
-            template_root=TEMPLATE_ROOT,
         )
 
     assert not (tmp_path / "target-vault").exists()

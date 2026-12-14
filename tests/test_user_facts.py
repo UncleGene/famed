@@ -234,7 +234,6 @@ def test_setup_migrates_then_exports_and_backs_up_only_when_it_changed_something
     (tmp_path / "data").mkdir()
     (tmp_path / "famed.db").rename(tmp_path / "data" / "famed.db")
     (tmp_path / "processed").rename(tmp_path / "data" / "processed")
-    (tmp_path / "vault-template").symlink_to(setup.repo_root() / "vault-template")
     monkeypatch.setattr(setup, "repo_root", lambda: tmp_path)
     monkeypatch.setattr(setup, "run_dependency_check", lambda *_a, **_k: 0)
     monkeypatch.setattr("sys.argv", ["setup", "--vault-path", "vault", "--skip-keychain"])

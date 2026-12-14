@@ -22,26 +22,6 @@ def _make_person(person_id: str = "dummy_alice") -> dict[str, object]:
     }
 
 
-def test_vault_template_holds_only_the_household_index() -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    files = sorted(
-        p.relative_to(repo_root / "vault-template").as_posix()
-        for p in (repo_root / "vault-template").rglob("*")
-        if p.is_file()
-    )
-    assert files == ["_index.md"]
-
-
-def test_person_index_has_expected_columns() -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    content = (repo_root / "vault-template" / "_index.md").read_text(encoding="utf-8")
-
-    assert 'file.link AS "Person"' in content
-    assert 'WHERE record_type = "person"' in content
-    assert '"Persons"' not in content
-    assert "Records/" not in content
-
-
 def _db_with_person(
     path: Path | str = ":memory:", person_id: str = "dummy_alice"
 ) -> sqlite3.Connection:

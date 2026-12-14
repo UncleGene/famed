@@ -175,7 +175,6 @@ def main() -> int:
             reset_existing_target_to_identity(
                 target_vault=target_vault,
                 target_db=target_db,
-                template_root=root / "vault-template",
                 person_ids=target_person_ids(target_vault),
             )
         result = rebuild_identity_layer(
@@ -183,7 +182,6 @@ def main() -> int:
             source_db=source_db,
             target_vault=target_vault,
             target_db=target_db,
-            template_root=root / "vault-template",
         )
     except (
         OSError,

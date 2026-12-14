@@ -67,7 +67,7 @@ famed-specific review gates are in [AGENTS.md](../AGENTS.md).
 | `CLAUDE.md`, `GEMINI.md` | Provider entry points that defer to `AGENTS.md` |
 | `.gemini/`, `.github/copilot-instructions.md`, `.github/prompts/` | Gemini and Copilot adapters |
 | `.aiexclude`, `.geminiignore` | Keep agent indexing away from local medical data |
-| `vault-template/`, `templates/` | Files copied into a new vault; person YAML template |
+| `templates/` | Person YAML template |
 | `docs/` | Core docs, `references/`, caregiver `procedures/` |
 | `famed-vault/`, `data/`, `ledger/`, `tmp/` | Local data (git-ignored) |
 
