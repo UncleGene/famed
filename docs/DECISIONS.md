@@ -115,9 +115,10 @@ user_correction / user_update > retained source document > Obsidian vault note >
   derived index.
 - A `user_correction` row, or a dated `user_update` row, is the
   highest-authority representation of its fact until the user revokes it
-  (ADR-004, ADR-005). User-authored facts and lab, medication, vitals and
-  History records live only in `famed.db` (ADR-045); the vault-above-DB order
-  above and the divergence rules cover only the remaining Immunization notes.
+  (ADR-004, ADR-005). User-authored facts and every record (lab, medication,
+  vitals, immunization and History) live only in `famed.db` (ADR-045), so the
+  vault-above-DB order above and the divergence rules no longer govern any
+  record.
 
 Divergence rules:
 
@@ -301,7 +302,7 @@ slices land.
 famed-vault/
   Persons/<person_id>.md
   Records/<person_id>/
-    History/  Genes/  Immunizations/  Insights/  Reports/
+    History/  Genes/  Insights/  Reports/
 ```
 
 - Person data stays under `Records/<person_id>/` and `Persons/<person_id>.md`.
@@ -1276,21 +1277,25 @@ to change a fact, not storage.
 5. Until a migration slice lands, ADR-003, ADR-009, ADR-010, ADR-014, ADR-017
    and ADR-028 describe current behavior. Each slice trims them to what still
    holds, and its final slice removes the vault-above-DB order. User-authored
-   facts (ADR-004, ADR-005), lab, medication, vitals and History records have
-   moved: they live only in `famed.db`. Immunization notes remain.
+   facts (ADR-004, ADR-005) and lab, medication, vitals, immunization and
+   History records have moved: they live only in `famed.db`.
 
 ### Consequences
 - `famed.db` is the only copy of user-entered facts. Every user write first
   takes a consistent backup (the five newest kept in `data/backups/`) and then
   refreshes a readable export, `data/exports/<person_id>-user-facts.md`.
 - Records can no longer be browsed in Obsidian.
-- Lab, medication, vitals and History notes are retired. `scripts/setup.py` runs a
+- Lab, medication, vitals, immunization and History notes are retired.
+  `scripts/setup.py` runs a
   one-time migration (`record_note_retirement.py`): it checks every note
   against `famed.db`, moves hand-written lab note lines into lab source
   remarks, and writes unmatched rows into each note's `record_note_retired`
   audit event. Lab matching checks the analyte, reading, unit, date, and
   stated reference bounds. Medication matching checks the name, type, dose,
-  frequency, status, and dates. Vitals notes were authoritative, so a note
+  frequency, status, and dates. Immunization matching looks up the stored
+  event the row would merge into on import (person, date, CVX code, lot
+  number) and checks its status; a merged event keeps one vaccine name for all
+  its sources. Vitals notes were authoritative, so a note
   wins: where its rows differ from the stored rows for its source (matched by
   row position on every column), the note's rows replace them and the
   replaced rows go into the audit event. History notes were authoritative too:

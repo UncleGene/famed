@@ -59,8 +59,8 @@ This contract follows the FHIR R4
   backward-compatible for bundle readers. The local validator continues to
   accept an otherwise-valid historical bundle with zero Immunization resources;
   regeneration adds all currently eligible rows.
-- **Producer:** the canonical `immunizations` DB table and its source-linked
-  `Records/<person_id>/Immunizations/` notes. **Consumer:** the deterministic FHIR
+- **Producer:** the canonical `immunizations` DB table, the only store of
+  immunization records (ADR-045). **Consumer:** the deterministic FHIR
   collection-bundle builder and local validator
   (`persist_immunization_rows` in `src/famed/immunization_sync.py`;
   `_load_immunization_rows` and `_immunization` in `src/famed/fhir_export.py`).
@@ -146,7 +146,7 @@ This contract follows the FHIR R4
 | Supported statuses | Each of `completed`, `entered-in-error`, and `not-done` round-trips unchanged. |
 | Unsupported status | Export fails; no guessed status and no silent omission. |
 | Missing vaccine name or provenance | Export fails with an actionable contract error. |
-| Unreviewed or quarantined input | Note-only candidate produces no Immunization because it is outside the canonical producer boundary. |
+| Unreviewed or quarantined input | Candidate not persisted to the `immunizations` table produces no Immunization because it is outside the canonical producer boundary. |
 | Equivalent event from multiple sources | One resource is emitted for the converged canonical id and all retained source paths are present. |
 | Conflicting same-event sources | Canonical persistence routes disagreement to human resolution before export; no preferred-string merge or resource is produced. |
 | Person isolation | Only canonical rows for the requested person reference that bundle's sole Patient. |

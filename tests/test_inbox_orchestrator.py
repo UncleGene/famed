@@ -1260,22 +1260,12 @@ def test_execute_routes_fans_out_mixed_ccda_into_labs_medications_vitals_and_imm
         vital_rows = conn.execute("SELECT vital_name, source_path FROM vitals").fetchall()
     assert {name for name, _ in vital_rows} >= {"temperature", "pulse"}
     assert {path for _, path in vital_rows} == {processed_source}
-    immunization_note = (
-        vault_root
-        / "Records"
-        / "dummy_alice"
-        / "Immunizations"
-        / "2023-02-03-mixed-summary-immunizations.md"
-    )
-    assert immunization_note.exists()
-    immunization_text = immunization_note.read_text(encoding="utf-8")
-    assert "record_type: immunization" in immunization_text
-    assert "Influenza vaccine" in immunization_text
-    assert "140" in immunization_text
-    assert "2023-01-15" in immunization_text
-    assert "FLU-2026" in immunization_text
-    assert f"source_path: {processed_source}" in immunization_text
+    assert not (vault_root / "Records" / "dummy_alice" / "Immunizations").exists()
     with sqlite3.connect(data_dir / "famed.db") as conn:
+        immunization_rows = conn.execute(
+            "SELECT vaccine_name, cvx_code, administered_date, lot_number, source_path "
+            "FROM immunizations"
+        ).fetchall()
         lab_rows = conn.execute(
             "SELECT test_name, value, unit, source_path FROM lab_results ORDER BY test_name"
         ).fetchall()
@@ -1283,6 +1273,9 @@ def test_execute_routes_fans_out_mixed_ccda_into_labs_medications_vitals_and_imm
             "SELECT medication_name, rxnorm_cui, start_date, source_path FROM medications"
         ).fetchall()
     assert lab_rows == [("Hemoglobin A1c", 5.8, "%", processed_source)]
+    assert immunization_rows == [
+        ("Influenza vaccine", "140", "2023-01-15", "FLU-2026", processed_source)
+    ]
     assert medication_rows == [
         (
             "Omeprazole 20 mg delayed release capsule",
@@ -1306,7 +1299,6 @@ def test_execute_routes_quarantines_same_event_immunization_status_conflict(
             conn=conn,
             vault_root=vault_root,
             person_id="dummy_alice",
-            source_file=Path("existing-summary.xml"),
             processed_source_path=(
                 "data/processed/dummy_alice/History/2023-01-20-existing-summary.xml"
             ),
@@ -1324,7 +1316,6 @@ def test_execute_routes_quarantines_same_event_immunization_status_conflict(
                     "evidence_snippet": "Influenza vaccine not given",
                 }
             ],
-            document_date="2023-01-20",
         )
         conn.commit()
 
@@ -1388,14 +1379,7 @@ def test_execute_routes_processes_person_root_health_summary_archive(
         ]
     assert not (vault_root / "Records" / "dummy_alice" / "Medications").exists()
     assert not (vault_root / "Records" / "dummy_alice" / "Labs").exists()
-    immunization_note = (
-        vault_root
-        / "Records"
-        / "dummy_alice"
-        / "Immunizations"
-        / "2023-02-03-doc0001-immunizations.md"
-    )
-    assert immunization_note.exists()
+    assert not (vault_root / "Records" / "dummy_alice" / "Immunizations").exists()
     assert not (vault_root / "Records" / "dummy_alice" / "Vitals").exists()
     with sqlite3.connect(data_dir / "famed.db") as conn:
         assert conn.execute("SELECT COUNT(*) FROM vitals").fetchone()[0] > 0
@@ -1406,13 +1390,12 @@ def test_execute_routes_processes_person_root_health_summary_archive(
             "SELECT medication_name, source_path FROM medications WHERE person_id = 'dummy_alice'"
         ).fetchall()
         immunization_rows = conn.execute(
-            "SELECT vaccine_name, source_path FROM immunizations WHERE person_id = 'dummy_alice'"
+            "SELECT vaccine_name, administered_date, source_path FROM immunizations "
+            "WHERE person_id = 'dummy_alice'"
         ).fetchall()
     assert lab_rows == [("Hemoglobin A1c", member_source)]
     assert medication_rows == [("Omeprazole 20 mg delayed release capsule", member_source)]
-    assert immunization_rows == [("Influenza vaccine", member_source)]
-    immunization_text = immunization_note.read_text(encoding="utf-8")
-    assert "2023-01-15" in immunization_text
+    assert immunization_rows == [("Influenza vaccine", "2023-01-15", member_source)]
     with sqlite3.connect(data_dir / "famed.db") as conn:
         (history_record,) = load_history_records(conn, "dummy_alice")
     assert history_record["verification_status"] == "needs_review"

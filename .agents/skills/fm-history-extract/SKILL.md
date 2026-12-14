@@ -120,7 +120,6 @@ metadata:
         conn=conn,
         vault_root=Path('famed-vault'),
         person_id='<person_id>',
-        source_file=source_path,
         processed_source_path='<source_path>',
         checksum=source_file_checksum(source_path),
         source_type='history_extract',
@@ -135,7 +134,6 @@ metadata:
             },
             # one dict per accepted immunization-category fact from this record
         ],
-        document_date='<event_date>',
         retained_source=True,
     )
     conn.commit()

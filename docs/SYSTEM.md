@@ -58,7 +58,7 @@ Files dropped into data/inbox/ → fm-ingest-inbox
 
 ## Storage Model
 
-Authority: `user_correction / user_update > retained source > vault note > famed.db` (ADR-003); only Immunization notes remain as record notes, and every other record lives only in `famed.db` (ADR-045).
+Authority: `user_correction / user_update > retained source > vault note > famed.db` (ADR-003); no record notes remain, and every record lives only in `famed.db` (ADR-045).
 
 | Surface | Location | Notes |
 |---|---|---|
@@ -94,7 +94,6 @@ famed-vault/
   Records/<person_id>/
     History/        review placeholders + index
     Genes/          DNA source notes
-    Immunizations/  canonical immunization notes + index
     Insights/
     Reports/        derived reports, doctor-visit-packets/
 ```

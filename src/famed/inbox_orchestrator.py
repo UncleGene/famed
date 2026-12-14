@@ -40,12 +40,10 @@ from famed.history_sync import (
     persist_history_document_review,
     processed_history_source_path,
     read_history_review_document,
-    remove_linked_category_placeholder_note,
     reprocess_retained_history_archive,
 )
 from famed.immunization_sync import (
     ImmunizationSyncError,
-    immunization_document_date,
     persist_immunization_rows,
     validate_immunization_rows_for_persistence,
 )
@@ -1990,16 +1988,10 @@ def _process_history_review_source(
                     conn=conn,
                     vault_root=vault_root,
                     person_id=person_id,
-                    source_file=source_file,
                     processed_source_path=processed_source_path,
                     checksum=checksum,
                     source_type=source_type,
                     rows=immunization_rows,
-                    document_date=immunization_document_date(
-                        immunization_rows,
-                        document.document_date,
-                        str(route.relative_path),
-                    ),
                 )
             if medication_rows:
                 fill_rxnorm_cuis(medication_rows, load_rxnorm_index(storage_roots.reference))
@@ -2027,12 +2019,6 @@ def _process_history_review_source(
                         str(route.relative_path),
                     ),
                 )
-            remove_linked_category_placeholder_note(
-                vault_root=vault_root,
-                person_id=person_id,
-                category_dir_name="Immunizations",
-                source_path=processed_source_path,
-            )
         persist_history_document_review(
             conn=conn,
             vault_root=vault_root,

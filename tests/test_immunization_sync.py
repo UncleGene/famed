@@ -12,7 +12,6 @@ from famed.immunization_sync import (
     remove_immunization_artifacts_for_source_path,
     write_immunizations_report,
 )
-from famed.person_sync import validate_note_front_matter
 from famed.setup import SCHEMA_SQL
 
 
@@ -31,36 +30,26 @@ def _rows() -> list[dict[str, str]]:
     ]
 
 
-def test_persist_immunization_rows_writes_note_rows_and_report(tmp_path: Path) -> None:
+def test_persist_immunization_rows_writes_rows_and_report_without_a_note(
+    tmp_path: Path,
+) -> None:
+    """Immunizations live only in famed.db; the vault keeps the report (ADR-045)."""
     conn = sqlite3.connect(":memory:")
     conn.executescript(SCHEMA_SQL)
     vault_root = tmp_path / "vault"
 
-    note_path = persist_immunization_rows(
+    stored = persist_immunization_rows(
         conn=conn,
         vault_root=vault_root,
         person_id="dummy_alice",
-        source_file=Path("2023-02-03-mixed-summary.xml"),
         processed_source_path="data/processed/dummy_alice/History/2023-02-03-mixed-summary.xml",
         checksum="abc123",
         source_type="ccda_xml",
         rows=_rows(),
-        document_date="2023-02-03",
     )
 
-    assert note_path == (
-        vault_root
-        / "Records"
-        / "dummy_alice"
-        / "Immunizations"
-        / "2023-02-03-mixed-summary-immunizations.md"
-    )
-    note_text = note_path.read_text(encoding="utf-8")
-    assert "record_type: immunization" in note_text
-    assert "Influenza vaccine" in note_text
-    assert "FLU-2026" in note_text
-    assert validate_note_front_matter(note_path) == []
-
+    assert stored == 1
+    assert not (vault_root / "Records" / "dummy_alice" / "Immunizations").exists()
     db_rows = conn.execute(
         """
         SELECT vaccine_name, cvx_code, administered_date, status, lot_number,
@@ -122,18 +111,15 @@ def test_persist_immunization_rows_deduplicates_same_event_across_sources(tmp_pa
         conn=conn,
         vault_root=vault_root,
         person_id="dummy_alice",
-        source_file=Path("2023-05-30-doc0001.xml"),
         processed_source_path="data/processed/dummy_alice/History/2023-05-30-doc0001.xml",
         checksum="abc123",
         source_type="ccda_xml",
         rows=rows,
-        document_date="2023-05-30",
     )
     persist_immunization_rows(
         conn=conn,
         vault_root=vault_root,
         person_id="dummy_alice",
-        source_file=Path("2023-05-30-doc0002.xml"),
         processed_source_path="data/processed/dummy_alice/History/2023-05-30-doc0002.xml",
         checksum="def456",
         source_type="ccda_xml",
@@ -145,7 +131,6 @@ def test_persist_immunization_rows_deduplicates_same_event_across_sources(tmp_pa
                 ),
             }
         ],
-        document_date="2023-05-30",
     )
 
     db_rows = conn.execute(
@@ -192,13 +177,10 @@ def test_persist_immunization_rows_prunes_superseded_healthsummary_archive_sourc
             conn=conn,
             vault_root=vault_root,
             person_id="dummy_alice",
-            source_file=Path("DOC0001.XML"),
             processed_source_path=source_path,
             checksum="abc123",
             source_type="zip_xml",
             rows=_rows(),
-            document_date="2023-02-03",
-            source_file_name="HealthSummary.zip#DOC0001.XML",
         )
 
     source_path, source_paths = conn.execute(
@@ -228,13 +210,10 @@ def test_persist_immunization_rows_keeps_different_healthsummary_provider_source
             conn=conn,
             vault_root=vault_root,
             person_id="dummy_alice",
-            source_file=Path("DOC0001.XML"),
             processed_source_path=source_path,
             checksum="abc123",
             source_type="zip_xml",
             rows=_rows(),
-            document_date="2023-02-03",
-            source_file_name="HealthSummary.zip#DOC0001.XML",
         )
 
     assert json.loads(conn.execute("SELECT source_paths FROM immunizations").fetchone()[0]) == [
@@ -256,12 +235,10 @@ def test_persist_immunization_rows_rejects_same_event_status_conflict_before_wri
         conn=conn,
         vault_root=vault_root,
         person_id="dummy_alice",
-        source_file=Path("2023-05-30-doc0001.xml"),
         processed_source_path=first_source,
         checksum="abc123",
         source_type="ccda_xml",
         rows=_rows(),
-        document_date="2023-05-30",
     )
 
     with pytest.raises(
@@ -272,24 +249,15 @@ def test_persist_immunization_rows_rejects_same_event_status_conflict_before_wri
             conn=conn,
             vault_root=vault_root,
             person_id="dummy_alice",
-            source_file=Path("2023-05-31-doc0002.xml"),
             processed_source_path=second_source,
             checksum="def456",
             source_type="ccda_xml",
             rows=[{**_rows()[0], "status": "not-done"}],
-            document_date="2023-05-31",
         )
 
     assert conn.execute(
         "SELECT status, source_path, source_paths FROM immunizations"
     ).fetchall() == [("completed", first_source, f'["{first_source}"]')]
-    assert not (
-        vault_root
-        / "Records"
-        / "dummy_alice"
-        / "Immunizations"
-        / "2023-05-31-doc0002-immunizations.md"
-    ).exists()
 
 
 def test_write_immunizations_report_omits_source_references(tmp_path: Path) -> None:
@@ -303,13 +271,10 @@ def test_write_immunizations_report_omits_source_references(tmp_path: Path) -> N
             conn=conn,
             vault_root=vault_root,
             person_id="dummy_alice",
-            source_file=Path("DOC0001.XML"),
             processed_source_path=f"{archive_path}#{member_name}",
             checksum="abc123",
             source_type="zip_xml",
             rows=_rows(),
-            document_date="2023-02-03",
-            source_file_name=f"HealthSummary_May_30_2026.zip#{Path(member_name).name}",
         )
 
     report_text = (
@@ -345,12 +310,10 @@ def test_immunization_mutations_refresh_configured_fhir_export(
         conn=conn,
         vault_root=vault_root,
         person_id="dummy_alice",
-        source_file=Path("summary.xml"),
         processed_source_path=source_path,
         checksum="abc123",
         source_type="ccda_xml",
         rows=_rows(),
-        document_date="2023-02-03",
     )
     remove_immunization_artifacts_for_source_path(
         conn=conn,

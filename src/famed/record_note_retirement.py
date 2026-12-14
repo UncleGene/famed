@@ -1,15 +1,18 @@
-"""One-time removal of the Labs, Medications, Vitals and History record notes (ADR-045).
+"""One-time removal of the Labs, Medications, Vitals, Immunizations and History record
+notes (ADR-045).
 
-Lab and medication facts live in famed.db; their vault notes were side output.
-Vitals and History notes were authoritative and famed.db mirrored them. This
-migration checks every note before anything is deleted:
+Lab, medication and immunization facts live in famed.db; their vault notes were
+side output. Vitals and History notes were authoritative and famed.db mirrored
+them. This migration checks every note before anything is deleted:
 
 - A hand-written line under a lab note's ``## Notes`` moves into
   ``lab_source_remarks`` as a panel remark for that note's person and source.
   A hand-written line on a medication note stops the migration with nothing
   deleted.
 - Each table row is matched against famed.db. Unmatched rows are recorded in
-  the audit log and preserved in the backup for source-backed recovery.
+  the audit log and preserved in the backup for source-backed recovery. An
+  immunization row matches the stored event it would be merged into on import
+  when the statuses agree; a merged event keeps one name for all its sources.
 - A vitals note wins over its stored rows: rows famed.db lacks or holds
   differently are written from the note, and each replaced stored row is
   recorded in the audit log.
@@ -21,9 +24,10 @@ migration checks every note before anything is deleted:
 - Legacy medication review placeholders are moved into History unchanged.
 
 One audit event per note. After the transaction commits, the folders are
-copied under the backup directory, the Labs, Medications and Vitals folders
-and the History record notes are deleted (History keeps its index and review
-placeholders), and the person pages and record reports are regenerated.
+copied under the backup directory, the Labs, Medications, Vitals and
+Immunizations folders and the History record notes are deleted (History keeps
+its index and review placeholders), and the person pages and record reports
+are regenerated.
 Re-running it finds nothing to do.
 """
 
@@ -41,6 +45,11 @@ from famed.dependent_reports import (
     refresh_lab_dependent_reports,
 )
 from famed.history_sync import write_medical_history_summary_report
+from famed.immunization_sync import (
+    immunization_event_key,
+    immunization_row_id,
+    normalize_vaccine_name,
+)
 from famed.lab_sync import write_category_index_note
 from famed.medication_sync import write_current_medications_report
 from famed.person_sync import (
@@ -62,7 +71,7 @@ from famed.storage_contract import AUDIT_RECORD_NOTE_RETIRED, STATE_PROCESSED, l
 from famed.user_fact_migration import _split, _table_rows
 from famed.user_facts import add_lab_source_remark
 
-RETIRED_FOLDERS = ("Labs", "Medications", "Vitals")
+RETIRED_FOLDERS = ("Labs", "Medications", "Vitals", "Immunizations")
 HISTORY_TEMPLATE = Path("Records/_person_id/History/_template.md")
 # History note body sections the note writers generated from front matter or the source.
 _GENERATED_HISTORY_SECTIONS = frozenset(
@@ -179,6 +188,29 @@ def _medication_row_in_db(conn: sqlite3.Connection, person_id: str, row: dict[st
                 row.get("start_date", ""),
                 row.get("end_date", ""),
             ),
+        ).fetchone()
+    )
+
+
+def _immunization_row_in_db(
+    conn: sqlite3.Connection, person_id: str, source_path: str, row_index: int, row: dict[str, str]
+) -> bool:
+    event_id = immunization_row_id(
+        immunization_event_key(
+            person_id=person_id,
+            vaccine_name=normalize_vaccine_name(row.get("vaccine_name")) or "",
+            cvx_code=row.get("cvx_code"),
+            administered_date=row.get("administered_date"),
+            lot_number=row.get("lot_number"),
+            source_path=source_path,
+            row_index=row_index,
+        )
+    )
+    status = (row.get("status") or "completed").strip().casefold()
+    return bool(
+        conn.execute(
+            "SELECT 1 FROM immunizations WHERE id = ? AND person_id = ? AND status = ?",
+            (event_id, person_id, status),
         ).fetchone()
     )
 
@@ -341,6 +373,13 @@ def _check_note(
             descriptions = [
                 _describe(r) for r in rows if not _medication_row_in_db(conn, person_id, r)
             ]
+    elif record_type == "immunization":
+        rows = _table_rows(body, "Immunization Records")
+        descriptions = [
+            _describe(r)
+            for index, r in enumerate(rows, start=1)
+            if not _immunization_row_in_db(conn, person_id, source_path, index, r)
+        ]
     elif record_type == "vitals":
         rows = _table_rows(body, "Candidate Vital Signs")
         moved_vitals, replaced = _check_vitals_note(conn, relative, person_id, front_matter, rows)
@@ -404,9 +443,9 @@ def retire_record_notes(
 ) -> RecordNoteRetirementSummary:
     """Delete the record notes once every note is accounted for in famed.db.
 
-    Removes the Labs, Medications and Vitals folders and the History record
-    notes. All notes are checked before the transaction commits. Files are
-    removed only once their backup and any History placeholders exist.
+    Removes the Labs, Medications, Vitals and Immunizations folders and the
+    History record notes. All notes are checked before the transaction commits.
+    Files are removed only once their backup and any History placeholders exist.
     """
     summary = RecordNoteRetirementSummary()
     records_root = vault_root / "Records"

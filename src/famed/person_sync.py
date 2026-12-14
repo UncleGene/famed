@@ -30,7 +30,6 @@ from famed.storage_contract import (
 PERSON_RECORD_SUBDIRS = [
     "Genes",
     "History",
-    "Immunizations",
     "Insights",
     "Reports",
 ]

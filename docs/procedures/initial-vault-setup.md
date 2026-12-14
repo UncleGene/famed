@@ -57,8 +57,9 @@ python scripts/setup.py --skip-keychain
   History and vitals live only in `famed.db`: setup re-keys older
   note-mirrored tables (History by retained source and event date, vitals by
   source and row position), stopping with nothing changed if a row has no
-  source or two rows would share a key. It then retires the History and
-  Vitals notes with the lab and medication notes: each note is checked
-  against `famed.db` (a History or Vitals note wins over its stored rows),
+  source or two rows would share a key. It then retires the History, Vitals
+  and Immunizations notes with the lab and medication notes: each note is
+  checked against `famed.db` (a History or Vitals note wins over its stored
+  rows),
   backed up under `data/backups/`, and deleted only after the database
   commits. Re-running setup finds no notes and changes nothing.

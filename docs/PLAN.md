@@ -73,11 +73,11 @@ implementation.
 1. **DB-authoritative records (ADR-045).** Decided: record facts move into
    `famed.db`; the vault keeps reports and person pages. Slices, each reversible,
    audited and verified by replay comparison before any note is deleted.
-   Lab, medication, vitals and History records and user-authored facts live
-   only in the DB; every report reads the DB, and the doctor-visit packet reads
-   reports. Next, retire the Immunizations record notes, then remove the
-   vault-above-DB order from ADR-003 and trim the remaining affected decisions
-   and authority documentation.
+   Every record (lab, medication, vitals, immunization, History) and every
+   user-authored fact lives only in the DB; every report reads the DB, and the
+   doctor-visit packet reads reports. Next, remove the vault-above-DB order
+   from ADR-003 and trim the remaining affected decisions and authority
+   documentation.
    - Before restoring other discrepancies flagged by the stricter retirement
      check, verify them against the retained sources and the note backup.
 2. **Storage reduction.** Retire processed files whose facts other retained

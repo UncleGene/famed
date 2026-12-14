@@ -764,7 +764,7 @@ def main() -> int:
         backup.unlink(missing_ok=True)
     if retired.removed_files:
         print(
-            f"Retired {retired.notes} lab, medication, vitals and History notes; "
+            f"Retired {retired.notes} lab, medication, vitals, immunization and History notes; "
             f"originals copied to {retired.backup}."
         )
         if retired.moved_vital_rows:

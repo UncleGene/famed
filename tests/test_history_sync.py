@@ -1992,10 +1992,8 @@ def test_auto_accept_history_routes_semantic_immunization_through_domain_steward
     )
 
     assert (accepted, unresolved) == (1, 0)
-    assert captured["source_file"] == source_file.resolve()
     assert captured["processed_source_path"] == canonical_source
     assert captured["source_type"] == "history_extract"
-    assert captured["document_date"] == "2099-01-15"
     assert captured["rows"] == [
         {
             "person_id": "dummy_alice",
@@ -3506,21 +3504,19 @@ def test_reprocess_history_source_refreshes_fanned_out_categories() -> None:
         assert {path for _, path in vital_rows} == {
             "processed/dummy_alice/History/2019-10-31-ccda.xml"
         }
-        immunization_note = (
-            vault_root
-            / "Records"
-            / "dummy_alice"
-            / "Immunizations"
-            / "2019-10-31-ccda-immunizations.md"
-        )
-        assert immunization_note.exists()
-        immunization_text = immunization_note.read_text(encoding="utf-8")
-        assert "record_type: immunization" in immunization_text
-        assert "Influenza vaccine" in immunization_text
-        assert "140" in immunization_text
-        assert "2019-10-15" in immunization_text
-        assert "FLU-2022" in immunization_text
-        assert "source_path: processed/dummy_alice/History/2019-10-31-ccda.xml" in immunization_text
+        assert not (vault_root / "Records" / "dummy_alice" / "Immunizations").exists()
+        assert conn.execute(
+            "SELECT vaccine_name, cvx_code, administered_date, lot_number, source_path "
+            "FROM immunizations"
+        ).fetchall() == [
+            (
+                "Influenza vaccine",
+                "140",
+                "2019-10-15",
+                "FLU-2022",
+                "processed/dummy_alice/History/2019-10-31-ccda.xml",
+            )
+        ]
 
 
 def test_extract_ccda_lab_rows_handles_oth_reference_range_and_companion_unit() -> None:
@@ -4399,7 +4395,7 @@ def test_reprocess_retained_history_archive_refreshes_lab_and_medication_reports
         assert lab_refreshes == ["dummy_alice"]
 
 
-def test_reprocess_history_source_removes_stale_immunization_placeholder() -> None:
+def test_reprocess_history_source_removes_immunizations_the_source_no_longer_has() -> None:
     from famed.history_sync import reprocess_retained_history_source
     from famed.setup import SCHEMA_SQL
 
@@ -4423,34 +4419,7 @@ def test_reprocess_history_source_removes_stale_immunization_placeholder() -> No
             conn=conn,
             source_path=source_path,
         )
-        immunization_note = (
-            vault_root
-            / "Records"
-            / "dummy_alice"
-            / "Immunizations"
-            / "2019-10-31-ccda-immunizations.md"
-        )
-        assert immunization_note.exists()
-        placeholder_path = (
-            vault_root
-            / "Records"
-            / "dummy_alice"
-            / "Immunizations"
-            / "2019-10-31-ccda-placeholder.md"
-        )
-        placeholder_path.parent.mkdir(parents=True, exist_ok=True)
-        placeholder_path.write_text(
-            "---\n"
-            "person_id: dummy_alice\n"
-            "record_type: category_placeholder\n"
-            "category: Immunizations\n"
-            "review_status: needs_review\n"
-            "source_type: xml\n"
-            "source_path: processed/dummy_alice/History/2019-10-31-ccda.xml\n"
-            "source_file_name: 2019-10-31-ccda.xml\n"
-            "---\n",
-            encoding="utf-8",
-        )
+        assert conn.execute("SELECT COUNT(*) FROM immunizations").fetchone() == (1,)
 
         _make_ccda_xml(source_path, title="Visit Summary", date="20191031")
         reprocess_retained_history_source(
@@ -4461,8 +4430,6 @@ def test_reprocess_history_source_removes_stale_immunization_placeholder() -> No
             source_path=source_path,
         )
 
-        assert not placeholder_path.exists()
-        assert not immunization_note.exists()
         assert conn.execute("SELECT COUNT(*) FROM immunizations").fetchone() == (0,)
         assert not (
             vault_root / "Records" / "dummy_alice" / "Reports" / "immunizations.md"

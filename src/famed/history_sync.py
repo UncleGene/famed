@@ -550,25 +550,6 @@ def persist_history_document_review(
     _refresh_history_pending_review(conn, vault_root, person_id)
 
 
-def remove_linked_category_placeholder_note(
-    *,
-    vault_root: Path,
-    person_id: str,
-    category_dir_name: str,
-    source_path: str,
-) -> None:
-    category_dir = vault_root / "Records" / person_id / category_dir_name
-    if not category_dir.is_dir():
-        return
-    for candidate in category_dir.glob("*-placeholder.md"):
-        try:
-            text = candidate.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        if "record_type: category_placeholder" in text and source_path in text:
-            candidate.unlink(missing_ok=True)
-
-
 def _history_record_summaries(conn: sqlite3.Connection, person_id: str) -> list[dict[str, Any]]:
     facts_by_record: dict[tuple[str, Any], list[dict[str, Any]]] = {}
     for record, fact in load_history_facts(conn, person_id):
@@ -1415,14 +1396,11 @@ def _persist_semantic_history_immunizations(
         conn=conn,
         vault_root=vault_root,
         person_id=person_id,
-        source_file=source_file,
         processed_source_path=str(record["source_path"]),
         checksum=source_file_checksum(source_file),
         source_type="history_extract",
         rows=immunization_rows,
-        document_date=record["event_date"],
         retained_source=True,
-        source_file_name=record["source_file_name"] or None,
         refresh_export=False,
     )
 
@@ -3426,7 +3404,6 @@ def reprocess_retained_history_source(
     Raises ``HistorySyncError`` on parse failure or path mismatch.
     """
     from famed.immunization_sync import (
-        immunization_document_date,
         persist_immunization_rows,
         remove_immunization_artifacts_for_source_path,
     )
@@ -3578,16 +3555,10 @@ def reprocess_retained_history_source(
                 conn=conn,
                 vault_root=vault_root,
                 person_id=person_id,
-                source_file=source_path,
                 processed_source_path=processed_source_path,
                 checksum=checksum,
                 source_type="xml",
                 rows=immunization_rows,
-                document_date=immunization_document_date(
-                    immunization_rows,
-                    document.document_date,
-                    source_path.name,
-                ),
                 retained_source=True,
                 refresh_export=False,
             )
@@ -3612,13 +3583,6 @@ def reprocess_retained_history_source(
         document_kind=document_kind,
         retained_source=True,
     )
-    if suffix == ".xml":
-        remove_linked_category_placeholder_note(
-            vault_root=vault_root,
-            person_id=person_id,
-            category_dir_name="Immunizations",
-            source_path=processed_source_path,
-        )
     if refresh_reports:
         if suffix == ".xml" and lab_rows:
             refresh_lab_dependent_reports(conn, vault_root, person_id)
@@ -3896,7 +3860,6 @@ def reprocess_retained_history_archive(
     refresh_reports: bool = True,
 ) -> ReprocessResult:
     from famed.immunization_sync import (
-        immunization_document_date,
         persist_immunization_rows,
         remove_immunization_artifacts_for_source_path,
     )
@@ -4173,18 +4136,11 @@ def reprocess_retained_history_archive(
                     conn=conn,
                     vault_root=vault_root,
                     person_id=person_id,
-                    source_file=temp_path,
                     processed_source_path=processed_source_path,
                     checksum=archive_checksum,
                     source_type="zip_xml",
                     rows=immunization_rows,
-                    document_date=immunization_document_date(
-                        immunization_rows,
-                        document.document_date,
-                        member_name,
-                    ),
                     retained_source=True,
-                    source_file_name=source_file_name,
                     refresh_export=False,
                 )
             else:
@@ -4209,12 +4165,6 @@ def reprocess_retained_history_archive(
                 retained_source=True,
                 source_file_name=source_file_name,
                 legacy_source_paths=legacy_source_paths,
-            )
-            remove_linked_category_placeholder_note(
-                vault_root=vault_root,
-                person_id=person_id,
-                category_dir_name="Immunizations",
-                source_path=processed_source_path,
             )
             imported_rows += 1
 

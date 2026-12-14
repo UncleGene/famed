@@ -535,3 +535,76 @@ def test_retire_history_notes_fail_closed(
     assert (vault / "Records" / PERSON / "Labs").exists()
     assert _history_rows(conn) == []
     assert _audit_messages(conn) == []
+
+
+IMMUNIZATION_SOURCE = f"data/processed/{PERSON}/History/2099-01-04-summary.xml"
+IMMUNIZATION_NOTE_TABLE = (
+    "| vaccine_name | cvx_code | administered_date | status | lot_number | evidence |\n"
+    "| --- | --- | --- | --- | --- | --- |\n"
+)
+
+
+def _immunization_note(vault: Path, rows: str) -> Path:
+    folder = vault / "Records" / PERSON / "Immunizations"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "_index.md").write_text("# Immunizations\n", encoding="utf-8")
+    note = folder / "2099-01-04-summary-immunizations.md"
+    note.write_text(
+        f"---\nperson_id: {PERSON}\nrecord_type: immunization\n"
+        f"source_file_name: summary.xml\nsource_path: {IMMUNIZATION_SOURCE}\n"
+        "event_date: '2099-01-04'\n---\n\n# Immunizations\n\n[[_index|← Immunizations]]\n\n"
+        f"## Immunization Records\n\n{IMMUNIZATION_NOTE_TABLE}{rows}",
+        encoding="utf-8",
+    )
+    return note
+
+
+def _store_immunization(conn: sqlite3.Connection, vaccine_name: str) -> None:
+    from famed.immunization_sync import replace_immunizations_for_source_path
+
+    replace_immunizations_for_source_path(
+        conn,
+        IMMUNIZATION_SOURCE,
+        [
+            {
+                "person_id": PERSON,
+                "vaccine_name": vaccine_name,
+                "cvx_code": "999",
+                "administered_date": "2099-01-01",
+                "status": "completed",
+                "lot_number": "LOT1",
+            }
+        ],
+    )
+    conn.commit()
+
+
+def test_retire_immunization_notes_audits_rows_famed_db_lacks_then_deletes(
+    tmp_path: Path,
+) -> None:
+    conn, vault = _store(tmp_path)
+    _store_immunization(conn, "Synthetic vaccine")
+    note = _immunization_note(
+        vault,
+        # A merged event keeps the shortest name across sources: still a match.
+        "| Synthetic vaccine (Given 1/1/2099) | 999 | 2099-01-01 | completed | LOT1 | x |\n"
+        "| Synthetic vaccine | 999 | 2099-01-01 | not-done | LOT1 | x |\n"
+        "| Other vaccine | 998 | 2099-01-02 | completed |  | x |\n",
+    )
+    stored_before = conn.execute("SELECT * FROM immunizations").fetchall()
+
+    summary = retire_record_notes(conn, vault, tmp_path / "backups")
+
+    assert summary.unmatched_rows == 3  # one lab row, two immunization rows
+    assert not (vault / "Records" / PERSON / "Immunizations").exists()
+    assert summary.backup is not None
+    assert (summary.backup / note.relative_to(vault)).is_file()
+    assert conn.execute("SELECT * FROM immunizations").fetchall() == stored_before
+    message = next(m for m in _audit_messages(conn) if "Immunizations" in m)
+    assert message.startswith(
+        f"retired Records/{PERSON}/Immunizations/2099-01-04-summary-immunizations.md (3 row(s))"
+    )
+    assert "2 row(s) only in this note" in message
+    assert "vaccine_name=Synthetic vaccine, cvx_code=999" in message
+    assert "status=not-done" in message
+    assert "vaccine_name=Other vaccine" in message

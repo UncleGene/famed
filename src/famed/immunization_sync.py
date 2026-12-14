@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Immunization canonicalization and vault persistence helpers."""
+"""Immunization canonicalization and famed.db persistence (ADR-045)."""
 
 from __future__ import annotations
 
@@ -14,11 +14,6 @@ from typing import Any
 import yaml
 
 from famed.dependent_reports import refresh_fhir_dependent_export
-from famed.import_labs import (
-    display_source_file_name,
-    slugify_filename,
-    source_stem_without_redundant_date_prefix,
-)
 from famed.lab_sync import log_ingestion_event, write_category_index_note
 from famed.person_sync import ensure_person_record_scaffold, load_person_display_name
 from famed.source_paths import prune_superseded_healthsummary_source_paths
@@ -96,7 +91,7 @@ def _validate_optional_iso_date(
     return normalized
 
 
-def _canonical_immunization_event_key(
+def immunization_event_key(
     *,
     person_id: str,
     vaccine_name: str,
@@ -132,24 +127,6 @@ def _canonical_immunization_event_key(
 def immunization_row_id(event_key: str) -> str:
     raw = event_key.encode()
     return hashlib.sha1(raw).hexdigest()
-
-
-def immunization_document_date(
-    rows: list[dict[str, Any]],
-    document_date: str | None,
-    source_label: str,
-) -> str | None:
-    normalized_document_date = _validate_optional_iso_date(
-        document_date, "document_date", source_label
-    )
-    if normalized_document_date:
-        return normalized_document_date.split("T", 1)[0]
-    dates = [
-        str(row["administered_date"]).split("T", 1)[0]
-        for row in rows
-        if row.get("administered_date")
-    ]
-    return min(dates) if dates else None
 
 
 def ensure_immunizations_schema(conn: sqlite3.Connection) -> None:
@@ -212,7 +189,7 @@ def validate_immunization_rows_for_persistence(
         lot_number = _normalize_optional_text(row.get("lot_number"))
         status = (_normalize_optional_text(row.get("status")) or "completed").casefold()
         row_id = immunization_row_id(
-            _canonical_immunization_event_key(
+            immunization_event_key(
                 person_id=person_id,
                 vaccine_name=vaccine_name,
                 cvx_code=cvx_code,
@@ -316,7 +293,7 @@ def _replace_validated_immunizations_for_source_path(
         source_type = _normalize_optional_text(row.get("source_type")) or "source_import"
         evidence_snippet = _normalize_optional_text(row.get("evidence_snippet"))
         status = (_normalize_optional_text(row.get("status")) or "completed").casefold()
-        event_key = _canonical_immunization_event_key(
+        event_key = immunization_event_key(
             person_id=person_id,
             vaccine_name=vaccine_name,
             cvx_code=cvx_code,
@@ -382,71 +359,8 @@ def _replace_validated_immunizations_for_source_path(
     return inserted
 
 
-def render_immunization_note(
-    rows: list[dict[str, Any]],
-    *,
-    source_file_name: str,
-    source_path: str,
-    document_date: str | None,
-) -> str:
-    if not rows:
-        raise ImmunizationSyncError("at least one immunization row is required to render a note")
-    person_ids = {row["person_id"] for row in rows}
-    if len(person_ids) != 1:
-        raise ImmunizationSyncError(
-            "all immunization rows in one note must belong to one person_id"
-        )
-    front_matter: dict[str, Any] = {
-        "person_id": rows[0]["person_id"],
-        "record_type": "immunization",
-        "source_file_name": source_file_name,
-        "source_path": source_path,
-        "event_date": document_date,
-    }
-    yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
-    table_rows = [
-        "| vaccine_name | cvx_code | administered_date | status | lot_number | evidence |",
-        "| --- | --- | --- | --- | --- | --- |",
-    ]
-    for row in rows:
-        table_rows.append(
-            "| "
-            + " | ".join(
-                [
-                    _markdown_table_cell(row.get("vaccine_name")),
-                    _markdown_table_cell(row.get("cvx_code")),
-                    _markdown_table_cell(row.get("administered_date")),
-                    _markdown_table_cell(row.get("status")),
-                    _markdown_table_cell(row.get("lot_number")),
-                    _markdown_table_cell(row.get("evidence_snippet")),
-                ]
-            )
-            + " |"
-        )
-    return (
-        f"---\n{yaml_block}\n---\n\n"
-        "# Immunizations\n\n"
-        "[[_index|← Immunizations]]\n\n"
-        "## Immunization Records\n\n"
-        f"{chr(10).join(table_rows)}\n"
-    )
-
-
 def _markdown_table_cell(value: Any) -> str:
     return str(value or "").replace("|", "\\|").replace("\n", " ")
-
-
-def immunization_note_path(
-    person_immunizations_dir: Path,
-    document_date: str | None,
-    source_file: Path,
-) -> Path:
-    date_prefix = document_date or "undated"
-    slug = slugify_filename(
-        source_stem_without_redundant_date_prefix(source_file.stem, document_date)
-    )
-    suffix = "" if slug.endswith("-immunizations") else "-immunizations"
-    return person_immunizations_dir / f"{date_prefix}-{slug}{suffix}.md"
 
 
 def _query_immunization_rows(
@@ -531,46 +445,26 @@ def persist_immunization_rows(
     conn: sqlite3.Connection,
     vault_root: Path,
     person_id: str,
-    source_file: Path,
     processed_source_path: str,
     checksum: str,
     source_type: str,
     rows: list[dict[str, Any]],
-    document_date: str | None,
     retained_source: bool = False,
-    source_file_name: str | None = None,
     refresh_export: bool = True,
-) -> Path:
+) -> int:
+    """Store one source's immunization rows in famed.db and refresh the report (ADR-045).
+
+    Returns the number of rows stored.
+    """
     ensure_person_record_scaffold(vault_root, person_id)
-    person_immunizations_dir = vault_root / "Records" / person_id / "Immunizations"
-    person_immunizations_dir.mkdir(parents=True, exist_ok=True)
-    normalized_rows: list[dict[str, Any]] = []
-    for row in rows:
-        normalized_row = dict(row)
-        normalized_row["vaccine_name"] = normalize_vaccine_name(
-            str(normalized_row.get("vaccine_name") or "")
-        )
-        normalized_rows.append(normalized_row)
+    normalized_rows = [
+        {**row, "vaccine_name": normalize_vaccine_name(str(row.get("vaccine_name") or ""))}
+        for row in rows
+    ]
     validate_immunization_rows_for_persistence(conn, processed_source_path, normalized_rows)
-    note_path = immunization_note_path(person_immunizations_dir, document_date, source_file)
-    note_path.write_text(
-        render_immunization_note(
-            normalized_rows,
-            source_file_name=source_file_name
-            or display_source_file_name(source_file, document_date),
-            source_path=processed_source_path,
-            document_date=document_date,
-        ),
-        encoding="utf-8",
+    stored = _replace_validated_immunizations_for_source_path(
+        conn, processed_source_path, normalized_rows
     )
-    display_name = load_person_display_name(vault_root, person_id)
-    write_category_index_note(
-        person_immunizations_dir,
-        person_id,
-        "Immunizations",
-        display_name=display_name,
-    )
-    _replace_validated_immunizations_for_source_path(conn, processed_source_path, normalized_rows)
     if retained_source:
         mark_dependent_output_stale(
             conn,
@@ -579,34 +473,30 @@ def persist_immunization_rows(
             source_path=processed_source_path,
             person_id=person_id,
         )
-    note_source_path = str(note_path.relative_to(vault_root))
-    message_prefix = "reprocessed note" if retained_source else "immunization note"
-    audit_event = (
-        AUDIT_IMMUNIZATION_SOURCE_REPROCESSED
-        if retained_source
-        else AUDIT_IMMUNIZATION_IMPORT_ACCEPTED
-    )
+    message = f"{'reprocessed' if retained_source else 'stored'} {stored} immunization row(s)"
     log_ingestion_event(
         conn,
         source_type=source_type,
         source_path=processed_source_path,
         source_checksum=checksum,
         status=STATE_PROCESSED,
-        message=f"{message_prefix}: {note_source_path}",
+        message=message,
     )
     log_audit_event(
         conn,
-        event_type=audit_event,
+        event_type=AUDIT_IMMUNIZATION_SOURCE_REPROCESSED
+        if retained_source
+        else AUDIT_IMMUNIZATION_IMPORT_ACCEPTED,
         subject_type="immunization",
         subject_id=person_id,
         source_path=processed_source_path,
         status=STATE_PROCESSED,
-        message=f"{message_prefix}: {note_source_path}",
+        message=message,
     )
     write_immunizations_report(vault_root, person_id, conn)
     if refresh_export:
         refresh_fhir_dependent_export(conn, vault_root, person_id)
-    return note_path
+    return stored
 
 
 def remove_immunization_artifacts_for_source_path(
@@ -617,26 +507,6 @@ def remove_immunization_artifacts_for_source_path(
     processed_source_path: str,
     refresh_export: bool = True,
 ) -> None:
-    person_immunizations_dir = vault_root / "Records" / person_id / "Immunizations"
-    if person_immunizations_dir.is_dir():
-        for candidate in person_immunizations_dir.glob("*.md"):
-            if candidate.name == "_index.md":
-                continue
-            try:
-                text = candidate.read_text(encoding="utf-8")
-            except OSError:
-                continue
-            if (
-                "record_type: immunization" in text
-                and f"source_path: {processed_source_path}" in text
-            ):
-                candidate.unlink(missing_ok=True)
-        write_category_index_note(
-            person_immunizations_dir,
-            person_id,
-            "Immunizations",
-            display_name=load_person_display_name(vault_root, person_id),
-        )
     remove_immunizations_for_source_path(conn, processed_source_path)
     write_immunizations_report(vault_root, person_id, conn)
     if refresh_export:
