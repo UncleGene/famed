@@ -1,6 +1,6 @@
 ---
 name: fm-history-extract
-description: Extract structured facts automatically from the retained sources of History records awaiting review in famed.db. Auto-accepts high and medium confidence facts without interactive per-fact confirmation. Medium confidence facts are marked for review. Vitals are included.
+description: Extract structured facts automatically from the retained sources of History records awaiting review in famed.db. Auto-accepts high and medium confidence facts without interactive per-fact confirmation. Medium confidence facts are marked for review. Vitals are included. Also tags each fact description with the body system, body site and relevance that place it in the medical history report.
 metadata:
   reasoning_class: medium
   business_logic: true
@@ -19,6 +19,8 @@ metadata:
 # Inputs
 - Person identifier, or one record named by its retained `source_path` and `event_date`. A person_id processes all of that person's `needs_review` records.
 - Optional: `--dry-run` flag to show what would be accepted without persisting.
+- Optional: `--tag-only` to run only the tagging step (step 14) over every
+  untagged accepted fact.
 - Optional isolated rebuild mode: explicit vault, database, and processed-source
   roots plus a decision-bundle output path. This mode proposes only; it never
   reads working accepted facts or persists directly.
@@ -162,10 +164,58 @@ metadata:
    ```
    Use this only after reading the source and confirming no high- or medium-confidence structured facts should be accepted. Explicit negative clinical facts, encounter metadata, care-team details, immunizations, medication absence/presence, allergy absence/presence, and active-problem absence/presence count as useful facts when source-backed. If the source could not be read, leave the record at `needs_review` and record `skipped: source_unavailable`.
 13. Repeat steps 2–12 for each resolved record.
-14. Verify the person's `pending-review.md` was refreshed and the resolved record
+14. Tag every accepted fact description that has no navigation tag yet
+    (ADR-018). This also covers facts from deterministic C-CDA extraction and
+    replays, so run it even when no record needed extraction; `--tag-only`
+    runs just this step. List the untagged descriptions:
+   ```
+   python -c "
+   import sqlite3
+   from famed.history_tags import untagged_history_descriptions
+   conn = sqlite3.connect('data/famed.db')
+   print(*untagged_history_descriptions(conn), sep='\n')
+   "
+   ```
+   For each description propose one tag from the description's meaning alone:
+   - `body_system`: one key of `famed.history_tags.BODY_SYSTEMS`. Use the organ
+     system the fact is about, even for a test, procedure, plan or medication
+     change (an elbow ultrasound and a patch started for elbow tendinitis are
+     both `musculoskeletal`). Use `family_history` for a relative's condition,
+     `social_history` for tobacco, alcohol, occupation and similar,
+     `allergy_intolerance` for allergies and drug intolerances, `prevention`
+     for screening, routine exams and immunizations, `medications` only for a
+     medication change with no stated condition, and `general` for
+     constitutional findings or tests not tied to one organ system.
+   - `body_site`: a short noun phrase naming the body part or topic, with
+     laterality when the description gives it (`Right elbow`, `Colon and
+     rectum`, `Lungs`, `Lipids`); reuse a site already used for the same part
+     (check `load_history_fact_tags`); leave it empty when the system needs no
+     subdivision.
+   - `relevance`: `administrative` for visit and encounter entries, billing or
+     encounter-reason codes with no clinical content (preprocedural lab
+     encounter, "other specified postprocedural states", screening-encounter
+     codes duplicated by a result), coverage or scheduling outcomes, and
+     provider or care-team details; otherwise `clinical`. A finding, a result,
+     a decision a clinician made or a risk factor is always `clinical`.
+   Write the proposals as a JSON list of `{description, body_system,
+   body_site, relevance}` to a temp file, then store them; one invalid row
+   stores none:
+   ```
+   python -c "
+   import json, sqlite3
+   from famed.history_tags import record_history_fact_tags
+   conn = sqlite3.connect('data/famed.db')
+   record_history_fact_tags(conn, json.load(open('<tags_json>')))
+   conn.commit()
+   "
+   ```
+   Then regenerate the medical history summary of every person whose facts
+   were tagged (`write_medical_history_summary_report`). To fix a wrong tag,
+   record the description again with the corrected tag.
+15. Verify the person's `pending-review.md` was refreshed and the resolved record
     is absent from the current queue. A remaining entry must correspond to a
     still-current `needs_review` record.
-15. Output the structured extraction result (see Output section).
+16. Output the structured extraction result (see Output section).
 
 # Skeptic pass
 - Stop if any accepted fact would be written without going through `accept_history_candidates` (the deterministic Data Steward gate).
@@ -177,6 +227,9 @@ metadata:
 - Stop if a C-CDA source with encounter details, explicit negative clinical statements, or care-team data would be treated as having no useful facts.
 - Stop if the proposed improvement would add deterministic clinical phrase lists or broad keyword inference to split/interpret heterogeneous prose. Per ADR-018, semantic interpretation belongs in this AI-assisted skill output; deterministic code validates and persists the resulting schema-shaped facts.
 - Stop if `--dry-run` is not honored when specified.
+- Stop if a tag would hide a clinical fact as `administrative`, or if a fact
+  about one organ is tagged by the specialty of the visit rather than by the
+  organ it concerns.
 - Stop if isolated decision-bundle mode reads a working accepted fact, omits
   canonical provenance/checksum/evidence, contains a below-threshold proposal,
   or persists before the rebuild validates the bundle.
@@ -186,6 +239,7 @@ metadata:
 ## History Extraction Result
 - Records processed:
 - Records skipped (source unavailable / all low-confidence):
+- Tags recorded: <n> (administrative: <n>); still untagged: <n>
 - Per record:
   - Source: <source_path>
   - Event date: <event_date or undated>

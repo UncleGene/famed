@@ -377,7 +377,8 @@ allergies, and other free-form history.
   semantic splitting is AI-assisted (ADR-018).
 - `medical-history-summary.md` is fact-oriented, not a visit log: a Digest of
   chronic conditions, cancers, and cerebrovascular events (ADR-029); facts
-  grouped by topic with dates; vitals as a latest-value snapshot; visits only as
+  grouped by body system and body site, as tagged by the Clinical Interpreter
+  (ADR-018), with dates; administrative entries counted, not listed; vitals as a latest-value snapshot; visits only as
   provenance or review gaps; diagnosis-support prompts for labels with weak or
   conflicting local support.
 - Reprocessing never clears accepted facts without matching replay decisions

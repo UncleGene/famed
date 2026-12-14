@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from famed.history_tags import copy_history_fact_tags
 from famed.person_sync import (
     apply_relationship_closure,
     load_persons,
@@ -26,6 +27,7 @@ EXPECTED_TARGET_TABLES = frozenset(
         "family_links",
         "genotype_calls",
         "genotype_sources",
+        "history_fact_tags",
         "history_facts",
         "history_records",
         "history_refutations",
@@ -41,7 +43,11 @@ EXPECTED_TARGET_TABLES = frozenset(
         "vitals",
     }
 )
-NON_IDENTITY_TARGET_TABLES = tuple(sorted(EXPECTED_TARGET_TABLES - {"persons", "family_links"}))
+# Carried over from the source database rather than replayed: people, family
+# links, and the history-fact navigation tags (ADR-018), which are keyed by fact
+# text and hold no medical content of their own.
+PRESERVED_TARGET_TABLES = frozenset({"persons", "family_links", "history_fact_tags"})
+NON_IDENTITY_TARGET_TABLES = tuple(sorted(EXPECTED_TARGET_TABLES - PRESERVED_TARGET_TABLES))
 
 
 class RebuildError(ValueError):
@@ -342,6 +348,7 @@ def rebuild_identity_layer(
             store_person(conn, {**person, "relationships": []})
         for person in persons.values():
             replace_relationships(conn, person)
+        copy_history_fact_tags(source_db, conn)
         violations = conn.execute("PRAGMA foreign_key_check").fetchall()
         if violations:
             raise RebuildError(f"target foreign-key validation failed: {violations}")

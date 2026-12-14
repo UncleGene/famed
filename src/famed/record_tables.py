@@ -49,6 +49,13 @@ RECORD_TABLE_STATEMENTS: tuple[str, ...] = (
     PRIMARY KEY (source_path, event_date, fact_status, ordinal),
     FOREIGN KEY (source_path, event_date) REFERENCES history_records(source_path, event_date)
 ) WITHOUT ROWID""",
+    # Render-time navigation tags, one per distinct fact description (ADR-018).
+    """CREATE TABLE IF NOT EXISTS history_fact_tags (
+    description_key TEXT PRIMARY KEY,
+    body_system TEXT NOT NULL,
+    body_site TEXT,
+    relevance TEXT NOT NULL CHECK (relevance IN ('clinical', 'administrative'))
+) WITHOUT ROWID""",
     """CREATE TABLE IF NOT EXISTS vitals (
     source_path TEXT NOT NULL,
     ordinal INTEGER NOT NULL,

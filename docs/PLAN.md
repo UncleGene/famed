@@ -38,6 +38,9 @@ Guardrails every importer and report must honor.
 | Medication import | Export date taken as list currency | Judge a list by its drugs' start dates, never by archive or import date (ADR-041) |
 | Legacy migration | A user-fact note deleted before its facts are proven in the DB | Check every note and copy against `famed.db` in one transaction; delete files only after commit |
 | History summary | Same-day screening aliases shown twice | Collapse narrow same-event aliases at render time; keep accepted facts |
+| History summary | Stored "Last Filed Vital Signs" facts predate the parser that reads combined blood pressure, °C temperature and per-reading dates, so the snapshot shows no blood pressure after 2023 and document dates | Reprocess the retained HealthSummary sources (`fm-reprocess-source`); sources with accepted interpreter facts need replay decisions (ADR-039) |
+| History summary | One finding restated several ways on one day (per-polyp diagnosis, procedure summary, pathology line) renders as several lines | Have the Clinical Interpreter mark restatements at extraction; no render-time phrase matching (ADR-018) |
+| History summary | A source vital entered in the wrong unit (weight recorded as 203 kg, BMI 61.6) widens the weight range | Correct or refute through `fm-correct-fact` once the user confirms |
 | Lab import | One retained source key shared by several imports, so the last import replaces the others' rows | Each archive member is its own `source_path`; record unmatched rows during note retirement, including different analytes with the same numeric value |
 | Test isolation | A test writes fixtures into the live processed tree | Writers resolve storage from an injected root; tests run from an unrelated CWD |
 | Cross-source matching | The same draw dated differently across sources (local date vs UTC timestamp) | Match on analyte plus value with a one-day tolerance anchored on the value |

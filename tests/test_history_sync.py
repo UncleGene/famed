@@ -39,6 +39,7 @@ from famed.history_sync import (
     remove_history_review_without_facts,
     write_medical_history_summary_report,
 )
+from famed.history_tags import HistoryFactTag, record_history_fact_tags
 from famed.person_sync import store_person, write_person_page
 from famed.record_tables import (
     ensure_record_tables,
@@ -223,9 +224,25 @@ def _load_history_fixtures(conn: sqlite3.Connection, vault_root: Path, person_id
 
 
 def _write_summary_from_note_fixtures(
-    conn: sqlite3.Connection, vault_root: Path, person_id: str
+    conn: sqlite3.Connection,
+    vault_root: Path,
+    person_id: str,
+    tags: dict[str, tuple[str, str | None]] | None = None,
+    administrative: tuple[str, ...] = (),
 ) -> int:
+    """Load note fixtures, record ``description -> (body_system, body_site)`` tags, render."""
     _load_history_fixtures(conn, vault_root, person_id)
+    record_history_fact_tags(
+        conn,
+        [
+            {"description": d, "body_system": system, "body_site": site, "relevance": "clinical"}
+            for d, (system, site) in (tags or {}).items()
+        ]
+        + [
+            {"description": d, "body_system": "general", "relevance": "administrative"}
+            for d in administrative
+        ],
+    )
     return write_medical_history_summary_report(conn, vault_root, person_id)
 
 
@@ -824,7 +841,15 @@ def test_write_medical_history_summary_report_groups_facts_by_medical_topic() ->
             encoding="utf-8",
         )
 
-        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(
+            _schema_conn(),
+            vault_root,
+            "dummy_alice",
+            tags={
+                "Colonoscopy": ("gastrointestinal", "Colon"),
+                "Repeat colonoscopy in 5 years": ("gastrointestinal", "Colon"),
+            },
+        )
 
         report = vault_root / "dummy_alice" / "medical-history-summary.md"
         content = report.read_text(encoding="utf-8")
@@ -834,8 +859,7 @@ def test_write_medical_history_summary_report_groups_facts_by_medical_topic() ->
             > diabetes_heading
         )
         assert "### Gastroenterology" in content
-        assert "#### Colonoscopy and Colon Polyps" in content
-        assert "Reported on: 2020-06-15" in content
+        assert "#### Colon\nReported on: 2020-06-15" in content
         assert "Repeat colonoscopy in 5 years" in content
         assert "### 2021-03-10" not in content
 
@@ -948,7 +972,7 @@ def test_write_medical_history_summary_report_digest_sorted_chronologically() ->
         assert digest_section.index("GERD") < digest_section.index("Anxiety")
 
 
-def test_write_medical_history_summary_report_routes_psychiatric_injury_respiratory_areas() -> None:
+def test_write_medical_history_summary_report_routes_tagged_facts_by_body_system() -> None:
     with tempfile.TemporaryDirectory() as td:
         tmp_path = Path(td)
         vault_root, history_dir = _scaffold(tmp_path, "dummy_alice")
@@ -999,37 +1023,54 @@ def test_write_medical_history_summary_report_routes_psychiatric_injury_respirat
             encoding="utf-8",
         )
 
-        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(
+            _schema_conn(),
+            vault_root,
+            "dummy_alice",
+            tags={
+                "Anxiety about health": ("mental_health", None),
+                "Attention deficit hyperactivity disorder (ADHD)": ("mental_health", None),
+                "Closed displaced fracture of shaft of right clavicle": (
+                    "musculoskeletal",
+                    "injury",
+                ),
+                "Fall": ("musculoskeletal", "Injury"),
+                "Cough, unspecified type": ("respiratory", None),
+                "Age-related osteoporosis without current pathological fracture": (
+                    "musculoskeletal",
+                    "Bones",
+                ),
+            },
+        )
 
         content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
             encoding="utf-8"
         )
 
-        assert "### Psychiatry" in content
-        assert "#### Mental Health" in content
+        assert "### Mental Health\nReported on:" in content
+        assert "#### Mental Health" not in content
         assert "### Musculoskeletal" in content
         assert "#### Injury" in content
-        assert "### Respiratory" in content
-        assert "#### Respiratory Symptoms" in content
+        assert "### Respiratory\nReported on:" in content
 
         def section(start_marker: str) -> str:
             start = content.index(start_marker)
             rest = content[start + len(start_marker) :]
-            end_offset = next(
+            end_offset = min(
                 (rest.index(m) for m in ("\n### ", "\n#### ") if m in rest),
-                len(rest),
+                default=len(rest),
             )
             return rest[:end_offset]
 
-        assert "Anxiety about health" in section("### Psychiatry")
-        assert "Attention deficit hyperactivity disorder" in section("### Psychiatry")
+        assert "Anxiety about health" in section("### Mental Health")
+        assert "Attention deficit hyperactivity disorder" in section("### Mental Health")
 
         injury_body = section("#### Injury")
         assert "Closed displaced fracture of shaft of right clavicle" in injury_body
         assert "Fall" in injury_body
-        # A negative/qualifier mention of "fracture" (osteoporosis without a
-        # current fracture) must not be swept into the Injury bucket.
+        # A tag's body site is capitalized, so "injury" and "Injury" share a heading.
         assert "osteoporosis" not in injury_body.casefold()
+        assert "Age-related osteoporosis" in section("#### Bones")
 
         assert "Cough, unspecified type" in section("### Respiratory")
 
@@ -1361,7 +1402,20 @@ def test_write_medical_history_summary_report_groups_related_knee_and_colonoscop
             encoding="utf-8",
         )
 
-        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(
+            _schema_conn(),
+            vault_root,
+            "dummy_alice",
+            tags={
+                "Colonoscopy": ("gastrointestinal", "Colonoscopy and Colon Polyps"),
+                "Right knee pain": ("musculoskeletal", "Right Knee"),
+                "Small popliteal cyst (MRI)": ("musculoskeletal", "Right Knee"),
+                "Tubular adenoma, colon proximal sigmoid": (
+                    "gastrointestinal",
+                    "Colonoscopy and Colon Polyps",
+                ),
+            },
+        )
 
         content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
             encoding="utf-8"
@@ -1409,7 +1463,15 @@ def test_write_medical_history_summary_report_moves_history_entries_to_context()
             encoding="utf-8",
         )
 
-        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(
+            _schema_conn(),
+            vault_root,
+            "dummy_alice",
+            tags={
+                "History of right knee osteoarthritis": ("musculoskeletal", "Right Knee"),
+                "Right knee pain": ("musculoskeletal", "Right Knee"),
+            },
+        )
 
         content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
             encoding="utf-8"
@@ -1554,7 +1616,24 @@ def test_write_medical_history_summary_report_routes_heartburn_and_preventive_it
             encoding="utf-8",
         )
 
-        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(
+            _schema_conn(),
+            vault_root,
+            "dummy_alice",
+            tags={
+                "Encounter for breast and pelvic examination": ("prevention", "Exam History"),
+                "Encounter for screening for malignant neoplasm of prostate": (
+                    "prevention",
+                    "Screening",
+                ),
+                "Heartburn": ("gastrointestinal", "Upper GI / Reflux"),
+                "Physical exam": ("prevention", "Exam History"),
+                "Postnasal drip": ("ent", "Upper Airway / Sinus"),
+                "Preventative health care": ("prevention", "Exam History"),
+                "Well woman exam with routine gynecological exam": ("prevention", "Exam History"),
+            },
+            administrative=("Other specified postprocedural states",),
+        )
 
         content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
             encoding="utf-8"
@@ -1589,10 +1668,8 @@ def test_write_medical_history_summary_report_routes_heartburn_and_preventive_it
             )
             > screening_heading
         )
-        assert (
-            content.index("Other specified postprocedural states", exam_history_heading)
-            > exam_history_heading
-        )
+        assert "Other specified postprocedural states" not in content
+        assert "1 administrative entries (visits, billing codes, coverage)" in content
         ent_heading = content.index("#### Upper Airway / Sinus")
         assert content.index("Postnasal drip", ent_heading) > ent_heading
 
@@ -2043,11 +2120,18 @@ def test_write_medical_history_summary_report_shows_value_unit_confidence() -> N
             encoding="utf-8",
         )
 
-        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(
+            _schema_conn(),
+            vault_root,
+            "dummy_alice",
+            tags={
+                "Hiatal hernia": ("gastrointestinal", "Upper GI / Reflux"),
+            },
+        )
 
         content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text()
         assert "## Vital Signs Snapshot" in content
-        assert ("| Blood pressure systolic | 118 mm Hg | 2021-01-15 | 116 mm Hg | 2 |") in content
+        assert ("| Systolic blood pressure | 118 mm Hg | 2021-01-15 | 116 mm Hg | 2 |") in content
         assert "### Measurements" not in content
         assert "#### Vital Signs" not in content
         assert "#### Upper GI / Reflux" in content
@@ -4996,7 +5080,25 @@ def test_history_summary_suppresses_procedure_order_when_later_result_exists() -
             ],
         )
 
-        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(
+            _schema_conn(),
+            vault_root,
+            "dummy_alice",
+            tags={
+                "Colonoscopy ordered (colon cancer screening)": (
+                    "gastrointestinal",
+                    "Colonoscopy and Colon Polyps",
+                ),
+                "Polypectomy — adenoma removed during colonoscopy": (
+                    "gastrointestinal",
+                    "Colonoscopy and Colon Polyps",
+                ),
+                "Suprep Bowel Prep Kit — prescribed for colonoscopy prep": (
+                    "gastrointestinal",
+                    "Colonoscopy and Colon Polyps",
+                ),
+            },
+        )
 
         content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
             encoding="utf-8"
@@ -5181,7 +5283,16 @@ def test_history_summary_rolls_up_repeated_chronic_mentions_in_multi_condition_i
             ],
         )
 
-        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(
+            _schema_conn(),
+            vault_root,
+            "dummy_alice",
+            tags={
+                "High cholesterol": ("cardiovascular", "Lipids and Vascular Risk"),
+                "Hyperlipidemia": ("cardiovascular", "Lipids and Vascular Risk"),
+                "LDL Cholesterol": ("cardiovascular", "Lipids and Vascular Risk"),
+            },
+        )
 
         content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
             encoding="utf-8"
@@ -5222,7 +5333,14 @@ def test_history_summary_rolls_up_repeated_urinary_incontinence_mentions() -> No
                 ],
             )
 
-        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(
+            _schema_conn(),
+            vault_root,
+            "dummy_alice",
+            tags={
+                "Urinary incontinence, mixed": ("genitourinary", "Genitourinary"),
+            },
+        )
 
         content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
             encoding="utf-8"
@@ -5264,31 +5382,23 @@ def test_history_digest_chronic_label_does_not_match_fecal_incontinence() -> Non
     )
 
 
-def test_history_medical_area_does_not_route_st_or_respiratory_depression_to_psychiatry() -> None:
-    """Bare "depression" would also match unrelated cardiac/respiratory phrases;
-    these specific known collisions must not be routed to Psychiatry."""
-    st_depression = {"fact": {"category": "diagnosis", "description": "ST depression on EKG"}}
-    assert _history_medical_area(st_depression, {}) != ("Psychiatry", "Mental Health")
-
-    respiratory_depression = {
-        "fact": {"category": "diagnosis", "description": "Respiratory depression"}
+def test_history_medical_area_uses_tag_then_falls_back_to_category() -> None:
+    """A tagged fact renders under its body system and site (ADR-018); an
+    untagged fact falls back to its category, with no keyword inference."""
+    tagged = {
+        "fact": {"category": "procedure", "description": "Ultrasound of nonvascular extremity"},
+        "tag": HistoryFactTag("musculoskeletal", "Right elbow", "clinical"),
     }
-    assert _history_medical_area(respiratory_depression, {}) != ("Psychiatry", "Mental Health")
+    assert _history_medical_area(tagged, {}) == ("Musculoskeletal", "Right elbow")
 
-    real_depression = {"fact": {"category": "diagnosis", "description": "Depression"}}
-    assert _history_medical_area(real_depression, {}) == ("Psychiatry", "Mental Health")
-
-
-def test_history_medical_area_does_not_route_fallopian_to_injury() -> None:
-    """Bare "fall" would also match inside "fallopian"; require it as a
-    standalone word."""
-    fallopian = {
-        "fact": {"category": "diagnosis", "description": "History of fallopian tube ligation"}
+    site_less = {
+        "fact": {"category": "diagnosis", "description": "Cough"},
+        "tag": HistoryFactTag("respiratory", None, "clinical"),
     }
-    assert _history_medical_area(fallopian, {}) != ("Musculoskeletal", "Injury")
+    assert _history_medical_area(site_less, {}) == ("Respiratory", "Respiratory")
 
-    real_fall = {"fact": {"category": "diagnosis", "description": "Fall"}}
-    assert _history_medical_area(real_fall, {}) == ("Musculoskeletal", "Injury")
+    untagged = {"fact": {"category": "diagnosis", "description": "ST depression on EKG"}}
+    assert _history_medical_area(untagged, {}) == ("Diagnoses", "ST depression on EKG")
 
 
 def test_history_summary_keeps_single_chronic_mention_individually_dated() -> None:
@@ -5311,7 +5421,14 @@ def test_history_summary_keeps_single_chronic_mention_individually_dated() -> No
             ],
         )
 
-        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(
+            _schema_conn(),
+            vault_root,
+            "dummy_alice",
+            tags={
+                "High cholesterol": ("cardiovascular", "Lipids and Vascular Risk"),
+            },
+        )
 
         content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
             encoding="utf-8"
@@ -5359,7 +5476,15 @@ def test_history_summary_suppresses_context_redundant_with_same_issue_event() ->
             ],
         )
 
-        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(
+            _schema_conn(),
+            vault_root,
+            "dummy_alice",
+            tags={
+                "GERD": ("gastrointestinal", "Upper GI / Reflux"),
+                "History of GERD": ("gastrointestinal", "Upper GI / Reflux"),
+            },
+        )
 
         content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
             encoding="utf-8"
@@ -5390,7 +5515,14 @@ def test_history_summary_keeps_context_when_sole_evidence_for_issue() -> None:
             ],
         )
 
-        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(
+            _schema_conn(),
+            vault_root,
+            "dummy_alice",
+            tags={
+                "History of GERD": ("gastrointestinal", "Upper GI / Reflux"),
+            },
+        )
 
         content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
             encoding="utf-8"
@@ -5616,7 +5748,15 @@ def test_history_summary_prefers_natural_language_condition_name_over_coded_labe
             encoding="utf-8",
         )
 
-        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
+        _write_summary_from_note_fixtures(
+            _schema_conn(),
+            vault_root,
+            "dummy_alice",
+            tags={
+                "Malignant neoplasm of prostate": ("genitourinary", "Genitourinary"),
+                "Prostate cancer": ("genitourinary", "Genitourinary"),
+            },
+        )
 
         content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
             encoding="utf-8"
@@ -5851,7 +5991,15 @@ def test_identical_history_events_on_three_or_more_dates_roll_up(tmp_path: Path)
         [{"description": "Gross hematuria", "category": "diagnosis"}],
     )
 
-    _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
+    _write_summary_from_note_fixtures(
+        _schema_conn(),
+        vault_root,
+        "dummy_alice",
+        tags={
+            "Gross hematuria": ("genitourinary", "Genitourinary"),
+            "Mass of urinary bladder": ("genitourinary", "Genitourinary"),
+        },
+    )
     content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
         encoding="utf-8"
     )
@@ -5944,3 +6092,134 @@ def test_history_fact_exists_ignores_records_not_yet_accepted() -> None:
 
     conn.execute("UPDATE history_records SET verification_status = 'needs_review'")
     assert not history_fact_exists(conn, "dummy_alice", key)
+
+
+def test_history_summary_keeps_diagnosis_named_inside_a_same_day_medication() -> None:
+    """Same-day subsumption compares facts of one category only: a diagnosis
+    whose text appears inside a medication line is still a separate fact."""
+    with tempfile.TemporaryDirectory() as td:
+        vault_root, history_dir = _scaffold(Path(td), "dummy_alice")
+        _write_accepted_history_note(
+            history_dir,
+            "2021-04-01",
+            [
+                {"description": "Dummy tendon strain", "category": "diagnosis"},
+                {
+                    "description": "Dummy patch started for dummy tendon strain",
+                    "category": "medication",
+                },
+            ],
+        )
+
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
+
+        assert "#### Dummy tendon strain" in content
+        assert "Dummy patch started for dummy tendon strain" in content
+
+
+def test_history_summary_hides_administrative_facts_and_flags_untagged() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        vault_root, history_dir = _scaffold(Path(td), "dummy_alice")
+        _write_accepted_history_note(
+            history_dir,
+            "2021-04-01",
+            [
+                {"description": "Dummy elbow tendinosis", "category": "imaging_finding"},
+                {"description": "Dummy clinic follow-up visit", "category": "other"},
+                {"description": "Dummy untagged finding", "category": "diagnosis"},
+            ],
+        )
+
+        _write_summary_from_note_fixtures(
+            _schema_conn(),
+            vault_root,
+            "dummy_alice",
+            tags={"Dummy elbow tendinosis": ("musculoskeletal", "right elbow")},
+            administrative=("dummy clinic  FOLLOW-UP visit",),
+        )
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
+
+        assert "### Musculoskeletal\n#### Right elbow\n" in content
+        assert "Dummy clinic follow-up visit" not in content
+        assert "1 administrative entries" in content
+        assert "#### Dummy untagged finding" in content
+        assert "1 fact description(s) are not yet sorted by body system" in content
+
+
+def test_extract_structured_history_facts_reads_combined_blood_pressure_and_reading_dates() -> None:
+    document = _review_document(
+        (
+            "Last Filed Vital Signs",
+            "Vital Sign Reading Time Taken Comments Blood Pressure 121 / 79 02/03/2021 "
+            "9:47 AM PST Pulse 61 02/03/2021 8:50 AM PST Temperature 36.4 °C (97.5 °F) "
+            "02/03/2021 8:50 AM PST Weight 80.5 kg (177 lb 7.5 oz) 02/03/2021 8:50 AM PST "
+            "Height 175 cm (5' 8.9\") Inhaled Oxygen Concentration - -",
+        ),
+    )
+
+    facts = extract_structured_history_facts(document, event_date="2021-06-01")
+
+    readings = {
+        str(fact["description"]): (fact["value"], fact["unit"], fact["recorded_date"])
+        for fact in facts
+    }
+    assert readings["Systolic blood pressure"] == ("121", "mm Hg", "2021-02-03")
+    assert readings["Diastolic blood pressure"] == ("79", "mm Hg", "2021-02-03")
+    assert readings["Pulse"] == ("61", "/min", "2021-02-03")
+    assert readings["Temperature"] == ("36.4", "°C", "2021-02-03")
+    assert readings["Weight"] == ("80.5", "kg", "2021-02-03")
+    # No reading date in the row: the document date stands in.
+    assert readings["Height"] == ("175", "cm", "2021-06-01")
+
+
+def test_vital_snapshot_merges_name_variants_and_converts_units() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        vault_root, history_dir = _scaffold(Path(td), "dummy_alice")
+        _write_accepted_history_note(
+            history_dir,
+            "2021-01-10",
+            [
+                {
+                    "description": "Body mass index",
+                    "category": "vital_sign",
+                    "value": "25.1",
+                    "unit": "kg/m2",
+                },
+                {"description": "Weight", "category": "vital_sign", "value": "176", "unit": "lb"},
+                {
+                    "description": "Temperature",
+                    "category": "vital_sign",
+                    "value": "98.6",
+                    "unit": "F",
+                },
+            ],
+        )
+        _write_accepted_history_note(
+            history_dir,
+            "2021-02-10",
+            [
+                {"description": "BMI", "category": "vital_sign", "value": "25.3", "unit": "kg/m2"},
+                {"description": "Weight", "category": "vital_sign", "value": "80.5", "unit": "kg"},
+                {
+                    "description": "Temperature",
+                    "category": "vital_sign",
+                    "value": "36.4",
+                    "unit": "°C",
+                },
+            ],
+        )
+
+        _write_summary_from_note_fixtures(_schema_conn(), vault_root, "dummy_alice")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
+
+        assert "| BMI | 25.3 kg/m2 | 2021-02-10 | 25.1 kg/m2 | 2 |" in content
+        assert "Body mass index" not in content
+        assert "| Weight | 80.5 kg | 2021-02-10 | 79.8 kg | 2 |" in content
+        assert "| Temperature | 36.4 °C | 2021-02-10 | 37 °C | 2 |" in content

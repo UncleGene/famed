@@ -10,7 +10,7 @@ import sqlite3
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -36,6 +36,12 @@ from famed.dependent_reports import (
     refresh_medication_dependent_reports,
 )
 from famed.findings_ledger import FINDINGS_LEDGER_PATH
+from famed.history_tags import (
+    BODY_SYSTEMS,
+    HistoryFactTag,
+    history_tag_key,
+    load_history_fact_tags,
+)
 from famed.import_labs import (
     display_source_file_name,
     retain_processed_source,
@@ -869,6 +875,42 @@ def extract_structured_history_facts(
     return facts
 
 
+_NUMBER = r"(\d+(?:\.\d+)?)"
+# One row of the C-CDA "Last Filed Vital Signs" table: label, value, unit, then
+# an optional imperial equivalent in parentheses and the reading's own date.
+_LAST_FILED_VITAL_PATTERNS: tuple[tuple[str, tuple[str, ...], str], ...] = (
+    (
+        rf"(?<!Systolic )(?<!Diastolic )Blood Pressure[: ]+{_NUMBER}\s*/\s*{_NUMBER}(?:\s*mmHg)?",
+        ("Systolic blood pressure", "Diastolic blood pressure"),
+        "mm Hg",
+    ),
+    (rf"Systolic Blood Pressure[: ]+{_NUMBER}\s*mmHg", ("Systolic blood pressure",), "mm Hg"),
+    (rf"Diastolic Blood Pressure[: ]+{_NUMBER}\s*mmHg", ("Diastolic blood pressure",), "mm Hg"),
+    (rf"Pulse[: ]+{_NUMBER}", ("Pulse",), "/min"),
+    (rf"Temperature[: ]+{_NUMBER}\s*°C", ("Temperature",), "°C"),
+    (rf"Respiratory Rate[: ]+{_NUMBER}", ("Respiratory rate",), "/min"),
+    (rf"Oxygen Saturation[: ]+{_NUMBER}%", ("O2 saturation",), "%"),
+    (rf"Weight[: ]+{_NUMBER}\s*kg", ("Weight",), "kg"),
+    (rf"Height[: ]+{_NUMBER}\s*cm", ("Height",), "cm"),
+    (rf"Body Mass Index[: ]+{_NUMBER}", ("BMI",), "kg/m2"),
+)
+_LAST_FILED_VITAL_DATE_RE = re.compile(r"(?:\s*\([^)]*\))?\s+(\d{1,2}/\d{1,2}/\d{4})")
+
+
+def _last_filed_vital_readings(
+    section_text: str,
+) -> Iterator[tuple[str, str, str, str | None]]:
+    """Yield (description, unit, value, reading date) per Last Filed Vital Signs row."""
+    for pattern, descriptions, unit in _LAST_FILED_VITAL_PATTERNS:
+        match = re.search(pattern, section_text, flags=re.IGNORECASE)
+        if match is None:
+            continue
+        date_match = _LAST_FILED_VITAL_DATE_RE.match(section_text, match.end())
+        reading_date = _iso_date_from_slash_date(date_match.group(1)) if date_match else None
+        for index, description in enumerate(descriptions, start=1):
+            yield description, unit, match.group(index), reading_date
+
+
 def _extract_structured_history_facts(
     document: HistoryReviewDocument,
     *,
@@ -902,37 +944,17 @@ def _extract_structured_history_facts(
 
     vitals_section = sections.get("Last Filed Vital Signs")
     if vitals_section:
-        vital_patterns = (
-            (r"Pulse[: ]+(\d+(?:\.\d+)?)", "Pulse", "/min"),
-            (r"Respiratory Rate[: ]+(\d+(?:\.\d+)?)", "Respiratory rate", "/min"),
-            (r"Oxygen Saturation[: ]+(\d+(?:\.\d+)?)%", "O2 saturation", "%"),
-            (r"Weight[: ]+(\d+(?:\.\d+)?)\s*kg", "Weight", "kg"),
-            (r"Height[: ]+(\d+(?:\.\d+)?)\s*cm", "Height", "cm"),
-            (r"Body Mass Index[: ]+(\d+(?:\.\d+)?)", "BMI", "kg/m2"),
-            (
-                r"Systolic Blood Pressure[: ]+(\d+(?:\.\d+)?)\s*mmHg",
-                "Blood pressure systolic",
-                "mmHg",
-            ),
-            (
-                r"Diastolic Blood Pressure[: ]+(\d+(?:\.\d+)?)\s*mmHg",
-                "Blood pressure diastolic",
-                "mmHg",
-            ),
-        )
-        for pattern, description, unit in vital_patterns:
-            match = re.search(pattern, vitals_section, flags=re.IGNORECASE)
-            if match:
-                facts.append(
-                    {
-                        "description": description,
-                        "category": "vital_sign",
-                        "recorded_date": event_date,
-                        "value": match.group(1),
-                        "unit": unit,
-                        "confidence": "medium",
-                    }
-                )
+        for description, unit, value, reading_date in _last_filed_vital_readings(vitals_section):
+            facts.append(
+                {
+                    "description": description,
+                    "category": "vital_sign",
+                    "recorded_date": reading_date or event_date,
+                    "value": value,
+                    "unit": unit,
+                    "confidence": "medium",
+                }
+            )
 
     diagnoses_section = sections.get("Visit Diagnoses")
     if diagnoses_section:
@@ -2286,6 +2308,11 @@ def _suppress_subsumed_same_day_history_items(
             for other_idx, other in enumerate(same_day):
                 if other_idx == idx:
                     continue
+                if (
+                    str(other["fact"].get("category") or "").casefold()
+                    != str(item["fact"].get("category") or "").casefold()
+                ):
+                    continue
                 other_desc = _history_fact_dedup_description(other["fact"])
                 other_normalized = _normalize_punctuation_for_subsumption(other_desc)
                 if len(other_normalized) < 8 or other_normalized == desc_normalized:
@@ -2436,141 +2463,16 @@ def _history_medical_area(
     item: dict[str, Any],
     summary_condition_labels: dict[str, str],
 ) -> tuple[str, str]:
+    """Return the (area, issue) heading pair a fact renders under (ADR-018).
+
+    A tagged fact renders under its body system and body site. An untagged
+    fact (awaiting ``fm-history-extract`` tagging) falls back to its category.
+    """
+    tag: HistoryFactTag | None = item.get("tag")
+    if tag is not None:
+        return tag.area, tag.issue
     fact = item["fact"]
-    description = _history_fact_description_text(fact).casefold()
     category = str(fact.get("category") or "").casefold()
-    issue_rules = (
-        # Bilateral knee before right/left so shared findings don't get mis-routed.
-        (
-            ("bilateral knee", "patellofemoral", "both knees"),
-            "Musculoskeletal",
-            "Bilateral Knee",
-        ),
-        (
-            ("right knee", "patella", "popliteal", "quadriceps tendon"),
-            "Musculoskeletal",
-            "Right Knee",
-        ),
-        (("left knee",), "Musculoskeletal", "Left Knee"),
-        (("left wrist",), "Musculoskeletal", "Left Wrist"),
-        (("left shoulder",), "Musculoskeletal", "Left Shoulder"),
-        (("left plantar", "heel", "achilles", "plantaris"), "Musculoskeletal", "Left Foot / Heel"),
-        (
-            (
-                "colonoscopy",
-                "polypectomy",
-                "tubular adenoma",
-                "hyperplastic polyp",
-                "colon polyp",
-                "sigmoid",
-                "splenic flexure",
-                "rectum",
-            ),
-            "Gastroenterology",
-            "Colonoscopy and Colon Polyps",
-        ),
-        (
-            (
-                "egd",
-                "barrett",
-                "gastritis",
-                "hiatal hernia",
-                "gerd",
-                "esophagus",
-                "stomach",
-                "heartburn",
-                "reflux",
-            ),
-            "Gastroenterology",
-            "Upper GI / Reflux",
-        ),
-        (
-            ("familial hypercholesterolemia", "hyperlipidemia", "cholesterol"),
-            "Cardiovascular",
-            "Lipids and Vascular Risk",
-        ),
-        (
-            (
-                "preventative health care",
-                "preventive health care",
-                "encounter for breast and pelvic examination",
-                "well woman exam with routine gynecological exam",
-                "physical exam",
-            ),
-            "Prevention",
-            "Exam History",
-        ),
-        (
-            ("postprocedural states", "post procedural states"),
-            "Procedures",
-            "Exam History",
-        ),
-        (("screening", "phq-2", "audit-c"), "Prevention", "Screening"),
-        (
-            (
-                "coronary",
-                "cardiac",
-                "stemi",
-                "atrial fibrillation",
-                "carotid",
-                "vascular",
-                "aortic",
-                "rvsp",
-            ),
-            "Cardiovascular",
-            "Cardiovascular",
-        ),
-        (("varicose vein", "venous"), "Cardiovascular", "Venous Disease"),
-        (("prostate", "bladder", "urinary", "hematuria", "bph"), "Genitourinary", "Genitourinary"),
-        (("postnasal drip", "sinus", "rhinitis", "nasal"), "ENT", "Upper Airway / Sinus"),
-        (("rash", "dermatitis", "cellulitis", "skin"), "Dermatology", "Skin and Soft Tissue"),
-        (("cataract", "optic", "retina", "visual field", "eye"), "Ophthalmology", "Ophthalmology"),
-        (("hearing", "cerumen"), "ENT", "ENT"),
-        (
-            ("smoker", "tobacco", "alcohol", "exercise", "marital status", "language", "address"),
-            "Social / Preventive",
-            "Social History",
-        ),
-        (
-            (
-                "encounter for general adult medical examination without abnormal findings",
-                "annual wellness visit",
-                "well adult exam",
-                "general medical exam",
-            ),
-            "Prevention",
-            "Exam History",
-        ),
-        (
-            ("immunization", "vaccination", "influenza", "moderna", "vaccine"),
-            "Prevention",
-            "Immunizations",
-        ),
-        (
-            ("anxiety", "attention deficit", "adhd", "suicidal", "psychotic", "depressive"),
-            "Psychiatry",
-            "Mental Health",
-        ),
-        (("fracture of", "foreign body", "injury of"), "Musculoskeletal", "Injury"),
-        (("cough", "dyspnea", "shortness of breath"), "Respiratory", "Respiratory Symptoms"),
-        (("lab", "hemoglobin", "hematocrit", "troponin", "psa"), "Diagnostics", "Lab Findings"),
-    )
-    for keywords, area, issue in issue_rules:
-        if any(keyword in description for keyword in keywords):
-            return area, issue
-    # "depression" alone is ambiguous with unrelated clinical phrases ("ST
-    # depression" on an EKG, "respiratory depression"); only route to
-    # Psychiatry when neither false-positive phrase is present.
-    if "depression" in description and not any(
-        phrase in description for phrase in ("st depression", "respiratory depression")
-    ):
-        return "Psychiatry", "Mental Health"
-    # "fall" as a bare substring would also match unrelated terms like
-    # "fallopian"; require it as a standalone word.
-    if _history_term_matches(description, "fall"):
-        return "Musculoskeletal", "Injury"
-    if category == "vital_sign":
-        return "Measurements", "Vital Signs"
     if category == "medication":
         return "Medications", "Medication Changes"
     if category == "follow_up":
@@ -2583,29 +2485,21 @@ def _history_medical_area(
         return "Diagnostics", "Imaging Findings"
     if category == "lab":
         return "Diagnostics", "Lab Findings"
+    if category == "immunization":
+        return "Prevention", "Immunizations"
+    if category == "screening":
+        return "Prevention", "Screening"
     return "Other", _history_fact_label(fact)
 
 
+_UNTAGGED_AREA_ORDER = ("Diagnoses", "Procedures", "Diagnostics", "Plans", "Other")
+
+
 def _history_area_order(area: str) -> tuple[int, str]:
-    order = {
-        "Gastroenterology": 1,
-        "Musculoskeletal": 2,
-        "Cardiovascular": 3,
-        "Respiratory": 4,
-        "Genitourinary": 5,
-        "Psychiatry": 6,
-        "Diagnoses": 7,
-        "Medications": 8,
-        "Measurements": 9,
-        "Diagnostics": 10,
-        "Prevention": 11,
-        "Social / Preventive": 12,
-        "Plans": 13,
-        "Ophthalmology": 14,
-        "ENT": 15,
-        "Other": 16,
-    }
-    return order.get(area, 99), area.casefold()
+    order = {heading: index for index, heading in enumerate(BODY_SYSTEMS.values())}
+    for index, heading in enumerate(_UNTAGGED_AREA_ORDER, start=len(order)):
+        order.setdefault(heading, index)
+    return order.get(area, len(order)), area.casefold()
 
 
 def _group_history_items_by_description(
@@ -2738,6 +2632,37 @@ def _history_vital_range(measurement_key: str, items: list[dict[str, Any]]) -> s
     if len(unique_values) == 1:
         return unique_values[0]
     return f"{len(unique_values)} values"
+
+
+# Vital-sign names and units form a closed vocabulary; one spelling per measurement
+# and one unit per measurement let readings from different sources share a row.
+_VITAL_LABEL_ALIASES = {
+    "body mass index": "BMI",
+    "oxygen saturation": "O2 saturation",
+    "blood pressure systolic": "Systolic blood pressure",
+    "blood pressure diastolic": "Diastolic blood pressure",
+}
+_VITAL_UNIT_CONVERSIONS: dict[str, tuple[str, Callable[[float], float]]] = {
+    "lb": ("kg", lambda value: value * 0.45359237),
+    "in": ("cm", lambda value: value * 2.54),
+    "f": ("°C", lambda value: (value - 32) * 5 / 9),
+    "°f": ("°C", lambda value: (value - 32) * 5 / 9),
+    "mmhg": ("mm Hg", lambda value: value),
+}
+
+
+def _canonical_vital_fact(fact: dict[str, Any]) -> dict[str, Any]:
+    """Return ``fact`` with its measurement name and unit in their canonical form."""
+    canonical = dict(fact)
+    description = _history_fact_description_text(fact)
+    canonical["description"] = _VITAL_LABEL_ALIASES.get(description.casefold(), description)
+    conversion = _VITAL_UNIT_CONVERSIONS.get(str(fact.get("unit") or "").casefold())
+    number = _history_vital_numeric_value(fact)
+    if conversion is not None and number is not None:
+        unit, convert = conversion
+        canonical["unit"] = unit
+        canonical["value"] = _format_history_vital_number(round(convert(number), 1))
+    return canonical
 
 
 def _render_vital_signs_snapshot(items: list[dict[str, Any]]) -> list[str]:
@@ -3146,7 +3071,9 @@ def _render_issue_grouped_history_sections(
             ):
                 continue
 
-            lines.append(f"#### {issue}{_issue_support_marker(issue, support_reviews)}")
+            # A site-less tag's issue is its area; don't repeat the area heading.
+            if issue != area:
+                lines.append(f"#### {issue}{_issue_support_marker(issue, support_reviews)}")
             lines.append(f"Reported on: {_history_issue_reported_dates(grouped_items)}")
             lines.append("")
             if rendered_events:
@@ -3163,11 +3090,15 @@ def _render_issue_grouped_history_sections(
 def _render_medical_history_report_body(
     entries: list[dict[str, Any]],
     support_reviews: dict[str, DiagnosisSupportReview] | None = None,
+    fact_tags: dict[str, HistoryFactTag] | None = None,
 ) -> str:
     support_reviews = support_reviews or {}
+    fact_tags = fact_tags or {}
     fact_items: list[dict[str, Any]] = []
     vital_items: list[dict[str, Any]] = []
     excluded_low_confidence = 0
+    administrative_count = 0
+    untagged_descriptions: set[str] = set()
     for entry in entries:
         excluded_low_confidence += int(entry.get("excluded_low_confidence_count") or 0)
         for fact in entry.get("accepted_facts") or []:
@@ -3177,9 +3108,17 @@ def _render_medical_history_report_body(
                 continue
             item = {"entry": entry, "fact": fact}
             if str(fact.get("category") or "").casefold() == "vital_sign":
-                vital_items.append(item)
-            else:
-                fact_items.append(item)
+                vital_items.append({"entry": entry, "fact": _canonical_vital_fact(fact)})
+                continue
+            key = history_tag_key(_history_fact_description_text(fact))
+            tag = fact_tags.get(key)
+            if tag is None:
+                untagged_descriptions.add(key)
+            elif tag.relevance == "administrative":
+                administrative_count += 1
+                continue
+            item["tag"] = tag
+            fact_items.append(item)
     fact_items = _suppress_composite_same_day_history_items(fact_items)
     fact_items = _suppress_subsumed_same_day_history_items(fact_items)
     vital_items = _suppress_composite_same_day_history_items(vital_items)
@@ -3213,6 +3152,24 @@ def _render_medical_history_report_body(
             [
                 "> [!note]",
                 f"> {excluded_low_confidence} low-confidence finding(s) were not included.",
+                "",
+            ]
+        )
+    if administrative_count > 0:
+        lines.extend(
+            [
+                "> [!note]",
+                f"> {administrative_count} administrative entries (visits, billing codes, "
+                "coverage) were not included.",
+                "",
+            ]
+        )
+    if untagged_descriptions:
+        lines.extend(
+            [
+                "> [!note]",
+                f"> {len(untagged_descriptions)} fact description(s) are not yet sorted "
+                "by body system; run `fm-history-extract` to tag them.",
                 "",
             ]
         )
@@ -4229,7 +4186,9 @@ def write_medical_history_summary_report(
     heading = f"Medical History — {display_name}" if display_name else "Medical History"
 
     support_reviews = _build_diagnosis_support_reviews(conn, person_id, sorted_entries)
-    body = _render_medical_history_report_body(sorted_entries, support_reviews)
+    body = _render_medical_history_report_body(
+        sorted_entries, support_reviews, load_history_fact_tags(conn)
+    )
     content = f"---\n{yaml_block}\n---\n\n# {heading}\n\n[[{person_id}|← {display_name}]]\n{body}\n"
 
     person_reports_dir = person_dir(vault_root, person_id)

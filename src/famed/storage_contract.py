@@ -17,6 +17,7 @@ ConflictChoice = Literal["keep_correction", "accept_import", "revoke_and_import"
 AuditEventType = Literal[
     "history_import_needs_review",
     "history_candidates_accepted",
+    "history_fact_tags_recorded",
     "history_source_reviewed_no_facts",
     "history_source_reprocessed",
     "immunization_import_accepted",
@@ -82,6 +83,7 @@ VALID_RESOLUTIONS: tuple[Resolution, ...] = (
 
 AUDIT_HISTORY_IMPORT_NEEDS_REVIEW: AuditEventType = "history_import_needs_review"
 AUDIT_HISTORY_CANDIDATES_ACCEPTED: AuditEventType = "history_candidates_accepted"
+AUDIT_HISTORY_FACT_TAGS_RECORDED: AuditEventType = "history_fact_tags_recorded"
 AUDIT_HISTORY_SOURCE_REVIEWED_NO_FACTS: AuditEventType = "history_source_reviewed_no_facts"
 AUDIT_HISTORY_SOURCE_REPROCESSED: AuditEventType = "history_source_reprocessed"
 AUDIT_IMMUNIZATION_IMPORT_ACCEPTED: AuditEventType = "immunization_import_accepted"
@@ -124,6 +126,7 @@ AUDIT_VITAL_IMPORT_NEEDS_REVIEW: AuditEventType = "vital_import_needs_review"
 VALID_AUDIT_EVENT_TYPES: tuple[AuditEventType, ...] = (
     AUDIT_HISTORY_IMPORT_NEEDS_REVIEW,
     AUDIT_HISTORY_CANDIDATES_ACCEPTED,
+    AUDIT_HISTORY_FACT_TAGS_RECORDED,
     AUDIT_HISTORY_SOURCE_REVIEWED_NO_FACTS,
     AUDIT_HISTORY_SOURCE_REPROCESSED,
     AUDIT_IMMUNIZATION_IMPORT_ACCEPTED,

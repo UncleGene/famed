@@ -25,7 +25,7 @@ so this file never carries an overridden decision.
 | ADR-015 | Skills as user interface | User-facing surface, one intent per invocation |
 | ADR-016 | AI fallback for labs | Unrecognized lab formats |
 | ADR-017 | Health-summary archives | Archive retention, member provenance, provenance supersession |
-| ADR-018 | Deterministic processing boundary | Parser scope, phrase lists, render-time classification |
+| ADR-018 | Deterministic processing boundary | Parser scope, phrase lists, history-fact tags |
 | ADR-019 | Preventive screening currency | Screening annotations in the health advisory |
 | ADR-020 | Conservative DNA interpretation | PGx, carrier, risk boundaries |
 | ADR-021 | CPIC gene-result vocabularies | Metabolizer vs Function results |
@@ -457,13 +457,21 @@ keyword inference to **extract or interpret facts from heterogeneous clinical
 prose**. That belongs to the Clinical Interpreter or an `fm-*` skill, followed by
 the same deterministic validation.
 
-**Render-time classification is allowed.** Choosing which report heading an
-already-extracted, already-validated fact renders under (for example
-`_history_medical_area`) is not fact extraction. Such rules must:
-- be checked against real data for cross-specialty and negation collisions,
-  using multi-word phrases or word boundaries where a bare term could collide;
-- only ever affect navigation, never canonical content, dates, codes, or
-  downstream clinical claims.
+**Report navigation comes from interpreter tags, not keywords.** Where a
+history fact renders in `medical-history-summary.md` is a judgment about its
+meaning, so the Clinical Interpreter (`fm-history-extract`) proposes it:
+- one tag per distinct fact description (normalized text), stored in
+  `history_fact_tags`: a `body_system` from a fixed vocabulary
+  (`famed.history_tags.BODY_SYSTEMS`), an optional short `body_site`, and a
+  `relevance` of `clinical` or `administrative`;
+- deterministic code validates the vocabulary and stores the tag, and the
+  report uses it for the area and issue headings; administrative facts
+  (visits, billing codes, coverage) are counted, not listed;
+- a tag is keyed by text, so it survives re-imports, replays and isolated
+  rebuilds (which carry the table over); an untagged fact falls back to a
+  heading by its category, and the report says how many are untagged;
+- tags only ever affect navigation, never canonical content, dates, codes, or
+  downstream clinical claims. The report renderer keeps no keyword lists.
 
 ### Consequences
 - Some deterministic auto-accept coverage is intentionally smaller.
