@@ -80,13 +80,10 @@ implementation.
    audited removal (ADR-006); likely amends ADR-017 and ADR-044.
    - **Further lossless DB compaction.** Remaining candidate: `genotype_calls`
      (about 94 MB: text rsIDs and allele pairs).
-2. **Phone access: hosting.** The encrypted bundle and PWA exist (REQ-026,
-   ADR-046) and work locally. Remaining: deploy `data/exports/phone/` to
-   Cloudflare Pages through a skill (needs the user's account and `wrangler`;
-   each upload is an explicit user action), then check on the iPhone. A browser
-   needs HTTPS (or localhost) for WebCrypto and offline support, so the iPhone
-   check comes with hosting. Later, probably: a native app reading the Mac over
-   home Wi-Fi.
+2. **Phone access: first upload and iPhone check.** `fm-publish-phone` uploads
+   the encrypted bundle to Cloudflare Pages (REQ-026, ADR-046). Remaining: the
+   user signs in to Wrangler, approves the first upload, and unlocks the app on
+   the iPhone. Later, probably: a native app reading the Mac over home Wi-Fi.
 
 ## Possible Future Work
 

@@ -209,6 +209,7 @@ doctor-visit packets and exports.
 | Get conversation starters for a check-up | `Use fm-generate-health-advisory for dummy_alice.` | — |
 | Send records to another app | `Use fm-export-fhir for dummy_alice.` | [how-to-export-fhir-r4-bundle](docs/procedures/how-to-export-fhir-r4-bundle.md) |
 | Read reports on your phone | `Use fm-export-phone.` Builds an encrypted copy of every report for the phone app; nothing is uploaded. | [how-to-read-reports-on-phone](docs/procedures/how-to-read-reports-on-phone.md) |
+| Put the phone app online (HTTPS) | `Use fm-publish-phone.` Rebuilds and uploads the encrypted copy to your Cloudflare Pages project, after you approve each upload. | same |
 | Double-check medical coding | `Use fm-correctness-audit.` (sends only generic code lookups to the web) | — |
 | Re-run a document after a fix | `Use fm-reprocess-source on data/processed/<path>.` | [how-to-recalculate-after-data-correction](docs/procedures/how-to-recalculate-after-data-correction.md) |
 | Back up | Copy `famed-vault/` and `data/` together. | [backup-and-restore-vault-db](docs/procedures/backup-and-restore-vault-db.md) |

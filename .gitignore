@@ -42,3 +42,4 @@ tmp/*
 
 # Local agent session checkpoints (not tracked)
 docs/sessions/
+.wrangler/

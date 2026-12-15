@@ -549,7 +549,7 @@ Caregiver and clinician outputs generated from validated data.
   | `doctor-visit-packets/<timestamp>.md` | `fm-prepare-doctor-visit` |
   | `prs-validation.md` | `fm-prs-validation` (on request) |
   | FHIR R4 bundle | `fm-export-fhir` |
-  | Encrypted phone bundle (all persons, REQ-026) | `fm-export-phone` |
+  | Encrypted phone bundle (all persons, REQ-026) | `fm-export-phone`; online copy `fm-publish-phone` |
 
 - The doctor-visit packet is the one doctor-facing artifact (ADR-031).
 - The health advisory holds genetic risk flags (ADR-022, ADR-023), preventive
@@ -831,8 +831,9 @@ from a copy that is encrypted before it leaves the Mac.
   dropping script-capable markup, packs it into one bundle, and encrypts
   it with a household passphrase kept in the macOS Keychain. `fhir-export.json`
   is not included.
-- The output folder holds only the static PWA and the encrypted bundle; no
-  readable health text, names or values. The export stops if the folder holds
+- The output folder holds only the static PWA, its host headers (`_headers`:
+  no indexing, no referrer, bundle always revalidated) and the encrypted bundle;
+  no readable health text, names or values. The export stops if the folder holds
   any other file, since the folder is uploaded as is.
 - The PWA decrypts on the device, lists household members, and follows report
   links as Obsidian does. Links to retired notes show as plain text.
@@ -840,7 +841,10 @@ from a copy that is encrypted before it leaves the Mac.
   rebuilt only when the user asks.
 - After one unlock the device remembers a non-extractable key until the user
   taps Lock. The app and the last bundle work offline.
-- Hosting is a separate, explicit user action (REQ-021).
+- Hosting is a separate, explicit user action (REQ-021): `fm-publish-phone`
+  rebuilds the bundle and uploads the folder to the user's Cloudflare Pages
+  project, whose name reveals nothing about the household, after the user
+  approves that upload.
 
 **Key scenarios:** Rebuild after a new lab import → the phone shows the new
 values on next open, with no new passphrase. | Wrong passphrase → rejected, no

@@ -22,8 +22,8 @@ Ask your AI CLI:
 Use fm-export-phone.
 ```
 
-Output: `data/exports/phone/`, holding the app files and `bundle.json`
-(encrypted). Rebuild after reports change; the phone keeps its remembered key.
+Output: `data/exports/phone/`, holding the app files (including the host-headers
+file `_headers`) and `bundle.json` (encrypted). Rebuild after reports change; the phone keeps its remembered key.
 
 ## Preview on this Mac
 
@@ -38,6 +38,8 @@ is a fresh browser origin, with nothing cached or remembered.
 ## Notes
 
 - The phone needs the folder served over HTTPS; plain-HTTP Wi-Fi does not work.
-  Hosting is a separate step (see `docs/PLAN.md`).
+  `Use fm-publish-phone.` puts it on your Cloudflare Pages project after you
+  approve the upload; the first time, it asks you to sign in to Wrangler. On the
+  iPhone, open the address in Safari, unlock, then Share → Add to Home Screen.
 - Lock forgets the key on that device. A forgotten passphrase loses nothing:
   set a new one and rebuild.

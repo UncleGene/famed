@@ -231,3 +231,23 @@ def test_missing_keychain_passphrase_names_the_fix(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(subprocess, "run", no_entry)
     with pytest.raises(PhoneExportError, match="security add-generic-password"):
         read_keychain_passphrase()
+
+
+def test_export_ships_host_headers_that_keep_the_bundle_fresh_and_unindexed(
+    household: tuple[sqlite3.Connection, Path], tmp_path: Path
+) -> None:
+    conn, vault = household
+    out_dir = tmp_path / "phone"
+    _export(conn, vault, out_dir)
+
+    blocks: dict[str, list[str]] = {}
+    current = ""
+    for line in (out_dir / "_headers").read_text(encoding="utf-8").splitlines():
+        if line.startswith("/"):
+            current = line.strip()
+        elif line.strip() and not line.startswith("#"):
+            blocks.setdefault(current, []).append(line.strip())
+    assert "X-Robots-Tag: noindex" in blocks["/*"]
+    assert "Referrer-Policy: no-referrer" in blocks["/*"]
+    assert blocks[f"/{BUNDLE_FILENAME}"] == ["Cache-Control: no-cache"]
+    assert blocks["/sw.js"] == ["Cache-Control: no-cache"]

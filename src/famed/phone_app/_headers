@@ -1,0 +1,11 @@
+# Cloudflare Pages response headers (REQ-026); not served itself.
+/*
+  X-Robots-Tag: noindex
+  Referrer-Policy: no-referrer
+  X-Content-Type-Options: nosniff
+
+/bundle.json
+  Cache-Control: no-cache
+
+/sw.js
+  Cache-Control: no-cache

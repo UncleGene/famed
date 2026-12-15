@@ -16,7 +16,7 @@ metadata:
 
 # When to use
 - Use when the user wants to read reports on a phone, or to refresh the phone copy after reports changed.
-- Do not use to upload or host the bundle; hosting is a separate, explicit user action.
+- Do not use to upload or host the bundle; that is `fm-publish-phone`, an explicit user action.
 - Do not use to share one person's records with someone else; that is a per-person export (ADR-010).
 
 # Inputs
@@ -62,7 +62,7 @@ metadata:
 # Skeptic pass
 - Stop if the helper exits non-zero; report its message as written.
 - Do not claim the bundle is uploaded or reachable from the phone; this skill only builds it.
-- Confirm the output folder holds only the app files and `bundle.json`.
+- Confirm the output folder holds only the app files (including `_headers`) and `bundle.json`.
 - Old doctor-visit packets may link to retired notes; those show as plain text, not as errors.
 
 # Output
@@ -76,5 +76,5 @@ metadata:
 ```
 
 # Hand-off
-- User wants the bundle online for the phone -> hosting step in the plan (not yet a skill).
+- User wants the bundle online for the phone -> `fm-publish-phone`.
 - Reports look stale -> refresh them through their owning skills first, then rebuild.
