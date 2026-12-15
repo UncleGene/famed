@@ -46,6 +46,7 @@ BODY_SYSTEMS: dict[str, str] = {
 }
 RELEVANCE_VALUES = ("clinical", "administrative")
 _MAX_BODY_SITE_LENGTH = 40
+_MAX_FINDING_LENGTH = 80
 
 
 class HistoryTagError(ValueError):
@@ -57,6 +58,8 @@ class HistoryFactTag:
     body_system: str
     body_site: str | None
     relevance: str
+    # The one finding the description states, shared by same-day restatements.
+    finding: str | None = None
 
     @property
     def area(self) -> str:
@@ -89,14 +92,20 @@ def _validated_tag(row: Mapping[str, Any]) -> tuple[str, HistoryFactTag]:
                 f"{description!r}: body_site is longer than {_MAX_BODY_SITE_LENGTH} characters"
             )
         body_site = body_site[0].upper() + body_site[1:]
-    return history_tag_key(description), HistoryFactTag(body_system, body_site, relevance)
+    finding = " ".join(str(row.get("finding") or "").split()) or None
+    if finding is not None and len(finding) > _MAX_FINDING_LENGTH:
+        raise HistoryTagError(
+            f"{description!r}: finding is longer than {_MAX_FINDING_LENGTH} characters"
+        )
+    return history_tag_key(description), HistoryFactTag(body_system, body_site, relevance, finding)
 
 
 def record_history_fact_tags(conn: sqlite3.Connection, rows: Iterable[Mapping[str, Any]]) -> int:
     """Validate every proposed tag, then store them all; a tag replaces an older one.
 
-    Rows hold ``description``, ``body_system``, ``body_site`` (optional) and
-    ``relevance``. Nothing is stored when any row is invalid.
+    Rows hold ``description``, ``body_system``, ``body_site`` (optional),
+    ``relevance`` and ``finding`` (optional). Nothing is stored when any row is
+    invalid.
     """
     validated = dict(_validated_tag(row) for row in rows)
     if not validated:
@@ -104,9 +113,9 @@ def record_history_fact_tags(conn: sqlite3.Connection, rows: Iterable[Mapping[st
     ensure_record_tables(conn)
     conn.executemany(
         "INSERT OR REPLACE INTO history_fact_tags "
-        "(description_key, body_system, body_site, relevance) VALUES (?, ?, ?, ?)",
+        "(description_key, body_system, body_site, relevance, finding) VALUES (?, ?, ?, ?, ?)",
         [
-            (key, tag.body_system, tag.body_site, tag.relevance)
+            (key, tag.body_system, tag.body_site, tag.relevance, tag.finding)
             for key, tag in sorted(validated.items())
         ],
     )
@@ -122,9 +131,10 @@ def record_history_fact_tags(conn: sqlite3.Connection, rows: Iterable[Mapping[st
 def load_history_fact_tags(conn: sqlite3.Connection) -> dict[str, HistoryFactTag]:
     ensure_record_tables(conn)
     return {
-        str(key): HistoryFactTag(str(system), site, str(relevance))
-        for key, system, site, relevance in conn.execute(
-            "SELECT description_key, body_system, body_site, relevance FROM history_fact_tags"
+        str(key): HistoryFactTag(str(system), site, str(relevance), finding)
+        for key, system, site, relevance, finding in conn.execute(
+            "SELECT description_key, body_system, body_site, relevance, finding "
+            "FROM history_fact_tags"
         )
         if system in BODY_SYSTEMS
     }
@@ -158,14 +168,18 @@ def copy_history_fact_tags(source_db: Path, target: sqlite3.Connection) -> None:
     """Carry every tag from a read-only source database into ``target``."""
     ensure_record_tables(target)
     with sqlite3.connect(f"file:{source_db}?mode=ro", uri=True) as source:
-        has_table = source.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'history_fact_tags'"
-        ).fetchone()
+        columns = {row[1] for row in source.execute("PRAGMA table_info(history_fact_tags)")}
+        finding = "finding" if "finding" in columns else "NULL"
         rows = (
             source.execute(
-                "SELECT description_key, body_system, body_site, relevance FROM history_fact_tags"
+                "SELECT description_key, body_system, body_site, relevance, "
+                f"{finding} FROM history_fact_tags"
             ).fetchall()
-            if has_table
+            if columns
             else []
         )
-    target.executemany("INSERT OR REPLACE INTO history_fact_tags VALUES (?, ?, ?, ?)", rows)
+    target.executemany(
+        "INSERT OR REPLACE INTO history_fact_tags "
+        "(description_key, body_system, body_site, relevance, finding) VALUES (?, ?, ?, ?, ?)",
+        rows,
+    )

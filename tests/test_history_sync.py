@@ -6223,3 +6223,53 @@ def test_vital_snapshot_merges_name_variants_and_converts_units() -> None:
         assert "Body mass index" not in content
         assert "| Weight | 80.5 kg | 2021-02-10 | 79.8 kg | 2 |" in content
         assert "| Temperature | 36.4 °C | 2021-02-10 | 37 °C | 2 |" in content
+
+
+def test_history_summary_shows_same_day_restatements_of_one_finding_once() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        vault_root, history_dir = _scaffold(Path(td), "dummy_alice")
+        restatements = [
+            {"description": "Dummy organ lesion: type A", "category": "diagnosis"},
+            {"description": "Type A lesion of dummy organ, 4 mm", "category": "diagnosis"},
+        ]
+        _write_accepted_history_note(
+            history_dir,
+            "2021-04-01",
+            [*restatements, {"description": "Dummy organ lesion: type B", "category": "diagnosis"}],
+        )
+        _write_accepted_history_note(history_dir, "2021-09-01", restatements[:1])
+
+        conn = _schema_conn()
+        record_history_fact_tags(
+            conn,
+            [
+                {
+                    "description": fact["description"],
+                    "body_system": "gastrointestinal",
+                    "body_site": "Dummy organ",
+                    "relevance": "clinical",
+                    "finding": "Type A lesion — dummy organ",
+                }
+                for fact in restatements
+            ]
+            + [
+                {
+                    "description": "Dummy organ lesion: type B",
+                    "body_system": "gastrointestinal",
+                    "body_site": "Dummy organ",
+                    "relevance": "clinical",
+                }
+            ],
+        )
+        _write_summary_from_note_fixtures(conn, vault_root, "dummy_alice")
+        content = (vault_root / "dummy_alice" / "medical-history-summary.md").read_text(
+            encoding="utf-8"
+        )
+
+        first_day = content[content.index("- 2021-04-01") : content.index("- 2021-09-01")]
+        # The most detailed wording stands for the finding; the other finding stays.
+        assert "Type A lesion of dummy organ, 4 mm" in first_day
+        assert "Dummy organ lesion: type A" not in first_day
+        assert "Dummy organ lesion: type B" in first_day
+        # Another date is another event.
+        assert "Dummy organ lesion: type A" in content[content.index("- 2021-09-01") :]

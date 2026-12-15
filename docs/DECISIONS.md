@@ -465,11 +465,14 @@ history fact renders in `medical-history-summary.md` is a judgment about its
 meaning, so the Clinical Interpreter (`fm-history-extract`) proposes it:
 - one tag per distinct fact description (normalized text), stored in
   `history_fact_tags`: a `body_system` from a fixed vocabulary
-  (`famed.history_tags.BODY_SYSTEMS`), an optional short `body_site`, and a
-  `relevance` of `clinical` or `administrative`;
+  (`famed.history_tags.BODY_SYSTEMS`), an optional short `body_site`, a
+  `relevance` of `clinical` or `administrative`, and an optional `finding`
+  name shared by descriptions that state the same finding;
 - deterministic code validates the vocabulary and stores the tag, and the
   report uses it for the area and issue headings; administrative facts
-  (visits, billing codes, coverage) are counted, not listed;
+  (visits, billing codes, coverage) are counted, not listed; facts with one
+  `finding` on the same day under one heading render once, in the most
+  detailed source wording;
 - a tag is keyed by text, so it survives re-imports, replays and isolated
   rebuilds (which carry the table over); an untagged fact falls back to a
   heading by its category, and the report says how many are untagged;

@@ -98,3 +98,31 @@ def test_copy_history_fact_tags_carries_tags_into_target(tmp_path: Path) -> None
     copy_history_fact_tags(source_db, target)
 
     assert set(load_history_fact_tags(target)) == {"dummy elbow pain"}
+
+
+def test_finding_round_trips_and_old_tables_gain_the_column(tmp_path: Path) -> None:
+    db = tmp_path / "old.db"
+    with sqlite3.connect(db) as old:
+        old.executescript(SCHEMA_SQL)
+        old.execute("DROP TABLE history_fact_tags")
+        old.execute(
+            "CREATE TABLE history_fact_tags (description_key TEXT PRIMARY KEY, "
+            "body_system TEXT NOT NULL, body_site TEXT, relevance TEXT NOT NULL) WITHOUT ROWID"
+        )
+        old.execute(
+            "INSERT INTO history_fact_tags VALUES ('dummy old', 'general', NULL, 'clinical')"
+        )
+    target = _conn()
+    copy_history_fact_tags(db, target)
+    with sqlite3.connect(db) as upgraded:
+        record_history_fact_tags(upgraded, [_tag("Dummy elbow pain", finding="  Elbow  pain ")])
+        tags = load_history_fact_tags(upgraded)
+
+    assert tags["dummy elbow pain"].finding == "Elbow pain"
+    assert tags["dummy old"].finding is None
+    assert load_history_fact_tags(target)["dummy old"].finding is None
+
+
+def test_overlong_finding_is_rejected() -> None:
+    with pytest.raises(HistoryTagError):
+        record_history_fact_tags(_conn(), [_tag("Dummy fact", finding="x" * 81)])

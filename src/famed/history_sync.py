@@ -2160,7 +2160,12 @@ def _history_render_dedup_key(
         _history_fact_review_marker(fact),
     ]
     if include_label:
-        key.append(_history_fact_render_dedup_description(fact))
+        # Same-day restatements of one tagged finding share a key (ADR-018).
+        tag: HistoryFactTag | None = item.get("tag")
+        if tag is not None and tag.finding:
+            key.append("finding:" + tag.finding.casefold())
+        else:
+            key.append(_history_fact_render_dedup_description(fact))
     return tuple(key)
 
 

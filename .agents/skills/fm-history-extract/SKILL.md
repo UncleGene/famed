@@ -197,8 +197,15 @@ metadata:
      codes duplicated by a result), coverage or scheduling outcomes, and
      provider or care-team details; otherwise `clinical`. A finding, a result,
      a decision a clinician made or a risk factor is always `clinical`.
+   - `finding` (optional): a short name for the single finding the
+     description states, given only when another description states the same
+     finding in other words (`Tubular adenoma — rectum` for both "Rectal
+     polyp: tubular adenoma" and "Tubular adenoma of rectum"). Same-day facts
+     with one finding under one heading render once. Never give a summary of
+     several findings, or a finding with a different size, grade or side, the
+     same name as one of them. Reuse an existing finding name exactly.
    Write the proposals as a JSON list of `{description, body_system,
-   body_site, relevance}` to a temp file, then store them; one invalid row
+   body_site, relevance, finding}` to a temp file, then store them; one invalid row
    stores none:
    ```
    python -c "
@@ -227,6 +234,8 @@ metadata:
 - Stop if a C-CDA source with encounter details, explicit negative clinical statements, or care-team data would be treated as having no useful facts.
 - Stop if the proposed improvement would add deterministic clinical phrase lists or broad keyword inference to split/interpret heterogeneous prose. Per ADR-018, semantic interpretation belongs in this AI-assisted skill output; deterministic code validates and persists the resulting schema-shaped facts.
 - Stop if `--dry-run` is not honored when specified.
+- Stop if a `finding` name would merge two facts that differ in site, size,
+  grade, laterality or result, or merge a summary with one of its parts.
 - Stop if a tag would hide a clinical fact as `administrative`, or if a fact
   about one organ is tagged by the specialty of the visit rather than by the
   organ it concerns.
