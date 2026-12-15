@@ -51,10 +51,13 @@ metadata:
 5. First use only: create the project, then save the name. If Wrangler reports
    the name as taken, generate another and ask again (step 2). Read the
    project's `*.pages.dev` address from Wrangler's output; it may differ from
-   the name.
+   the name. `--force` is needed here only: when Wrangler detects an agent it
+   otherwise turns a new Pages project into a Workers deploy and fails in the
+   empty folder. Once the project exists, Wrangler targets Pages directly, so
+   step 6 takes no `--force`.
 
    ```bash
-   (cd "$WRANGLER_DIR" && npx --yes wrangler@4.173.1 pages project create <project> --production-branch main)
+   (cd "$WRANGLER_DIR" && npx --yes wrangler@4.173.1 pages project create <project> --production-branch main --force)
    printf '%s\n' <project> > data/exports/phone-host.txt
    ```
 
