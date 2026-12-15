@@ -39,14 +39,25 @@ metadata:
    python scripts/export_phone.py
    ```
 
-3. To preview on this Mac, serve the folder on localhost only, then open `http://127.0.0.1:8765/`:
+3. Verify without the passphrase that the bundle is not stale:
+   `data/exports/phone/bundle.json` must be newer than every vault file
+   `<page>.md` for the pages `famed.phone_export.collect_markdown(conn,
+   vault_root)` lists; rebuild otherwise. The pages themselves are readable
+   only after unlocking, so ask the user for a browser preview only when a
+   check needs that (unlocking, content or layout on screen).
+4. For a preview, stop any preview server you started earlier, then serve on a
+   random free port, a new browser origin with no earlier service worker,
+   cache or remembered key; never ask the user to clear site data:
 
    ```bash
-   python -m http.server 8765 --bind 127.0.0.1 --directory data/exports/phone
+   PORT=$(python -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+   python -m http.server "$PORT" --bind 127.0.0.1 --directory data/exports/phone
    ```
 
+   Give the user `http://127.0.0.1:<port>/`.
+
    A phone cannot use the app over plain-HTTP Wi-Fi: browser decryption and offline support need HTTPS or localhost.
-4. Report the result.
+5. Report the result.
 
 # Skeptic pass
 - Stop if the helper exits non-zero; report its message as written.

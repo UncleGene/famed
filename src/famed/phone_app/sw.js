@@ -24,13 +24,14 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-// Network first for every file, so app and bundle updates arrive as soon as the
-// phone is online; the cache answers only when offline.
+// Network first for every file, revalidated past the HTTP cache, so app and
+// bundle updates arrive as soon as the phone is online; the cache answers only
+// when offline.
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== "GET" || url.origin !== location.origin) return;
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, { cache: "no-cache" })
       .then((response) => {
         if (response.ok && response.status !== 206) {
           const copy = response.clone();

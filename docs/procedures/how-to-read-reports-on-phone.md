@@ -31,7 +31,9 @@ Output: `data/exports/phone/`, holding the app files and `bundle.json`
 python -m http.server 8765 --bind 127.0.0.1 --directory data/exports/phone
 ```
 
-Open `http://127.0.0.1:8765/` and unlock with the passphrase.
+Open `http://127.0.0.1:8765/` and unlock with the passphrase. If that address
+still shows an older copy, serve on another port (for example 8766): each port
+is a fresh browser origin, with nothing cached or remembered.
 
 ## Notes
 
