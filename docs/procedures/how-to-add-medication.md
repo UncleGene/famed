@@ -39,7 +39,7 @@ Use this procedure when you have a prescription list, supplement list, medicatio
 - Medication CSV is accepted when it is already an export/support format; do not create CSV by hand just to satisfy the tool.
 - Accepted rows are stored in `famed.db`, each owned by its retained source
   under `data/processed/<person_id>/Medications/`; there is no medication note.
-- Accepted rows refresh `<person_id>/current-medications.md` and `<person_id>/medication-conflicts.md`.
+- Accepted rows refresh `<person_id>/current-medications.md` and, while a conflict is open, `<person_id>/medication-conflicts.md` (removed when none remain).
 - `current-medications.md` is the deduplicated, authority-aware current view.
 
 ## Safety outcomes

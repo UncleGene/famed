@@ -351,26 +351,16 @@ def test_person_scoped_quarantine_immediately_refreshes_report(
     retained_source.replace(processed_source)
     refresh_pending_review_reports(conn, root=tmp_path, vault_root=vault_root)
 
-    refreshed = report_path.read_text(encoding="utf-8")
-    assert "pending_review_count: 0" in refreshed
-    assert "Synthetic validation failure." not in refreshed
+    assert not report_path.exists()
+    assert "pending-review" not in (report_path.parent / "person_one.md").read_text(
+        encoding="utf-8"
+    )
 
 
-def test_empty_report_is_explicitly_bounded_to_supported_adapters() -> None:
-    report = render_pending_review_report("person_one", (), generated_on="2099-01-01")
-
-    assert "verification_status: accepted" in report
-    assert "pending_review_count: 0" in report
-    assert "No supported current review items" in report
-
-
-def test_empty_report_states_when_absence_was_established() -> None:
-    """An empty queue is a dated observation, not a standing all-clear (ADR-043)."""
-    report = render_pending_review_report("person_one", (), generated_on="2099-01-01")
-
-    assert "No supported current review items as of 2099-01-01" in report
-    assert "added since then are not counted" in report
-    assert "`fm-review-pending`" in report
+def test_pending_review_report_needs_an_item() -> None:
+    """Nothing pending means no report, never an empty one."""
+    with pytest.raises(ValueError, match="at least one item"):
+        render_pending_review_report("person_one", (), generated_on="2099-01-01")
 
 
 @pytest.mark.parametrize(

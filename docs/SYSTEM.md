@@ -98,9 +98,11 @@ famed-vault/
     doctor-visit-packets/
 ```
 
-- The person page groups report links (for the doctor, needs attention,
-  records, genetics, data review, awaiting review, other, exports) and names
-  each absent report with its reason (ADR-010, ADR-031). DNA imports have no
+- The person page groups links to the reports present (for the doctor, needs
+  attention, records, genetics, data review, awaiting review, other, exports);
+  a group with none is left out. Report writers remove a report with nothing
+  to show and leave out sections that hold only a "No …"/"None" note
+  (`report_rendering.write_report`; ADR-010, ADR-031). DNA imports have no
   note: `genetics.md` shows the DNA source from `dna_imports`.
 
 - Person data is partitioned; cross-person reads only through declared

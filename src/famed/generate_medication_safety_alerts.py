@@ -59,7 +59,10 @@ def main() -> int:
     finally:
         conn.close()
 
-    print(f"Wrote {report_path}")
+    if report_path is None:
+        print("No medication-safety alerts or findings; no report written")
+    else:
+        print(f"Wrote {report_path}")
     print(f"Medication/PGx findings included: {finding_count}")
     if not ledger_path.is_file():
         print(f"Findings ledger missing: {ledger_path}", file=sys.stderr)

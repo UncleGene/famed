@@ -45,8 +45,8 @@ metadata:
 7. If persistence produced any History records with `verification_status: needs_review`, immediately invoke `fm-history-extract` on those exact records (retained `source_path` and `event_date`) before presenting the run as complete. This is the default post-ingestion semantic-processing step for history Layer 2. Do not leave a record awaiting extraction as the final successful state when high- or medium-confidence structured facts can be extracted. If `fm-history-extract` accepts facts, report the accepted count and verify its History record in `famed.db` now has `verification_status: accepted`. If it finds no accepted facts, report that as an outstanding review gap rather than a successful semantic import.
    For mixed C-CDA/IHE documents, this post-step must extract all supported fact classes from the retained source: diagnoses/history/procedures, labs/results, medications, vitals, immunizations, and follow-up. Categories that cannot yet be persisted to their canonical category store must be called out as `needs_logic_refinement`; do not summarize the run as complete just because the source was retained.
 8. Inspect the refreshed `medication-conflicts.md` for every person whose
-   medication facts changed. For each report with
-   `verification_status: needs_review`, drive one source-bound medication at a
+   medication facts changed; an absent report means no conflicts. For each
+   report with `verification_status: needs_review`, drive one source-bound medication at a
    time through the Human Resolver:
    - Show every disagreeing axis for that medication, its candidate values, and
      retained source paths exactly as the report records them.

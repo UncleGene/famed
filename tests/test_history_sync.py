@@ -586,8 +586,7 @@ def test_accept_history_candidates_stores_accepted_facts(tmp_path: Path) -> None
         }
     ]
     assert not (vault_root / "Records" / "dummy_alice" / "History" / "_index.md").exists()
-    pending_report = (vault_root / "dummy_alice" / "pending-review.md").read_text(encoding="utf-8")
-    assert "pending_review_count: 0" in pending_report
+    assert not (vault_root / "dummy_alice" / "pending-review.md").exists()
 
 
 def test_accept_history_candidates_rejects_an_unknown_record(tmp_path: Path) -> None:
@@ -628,8 +627,7 @@ def test_remove_history_review_without_facts_deletes_the_record(tmp_path: Path) 
         "SELECT event_type, source_path FROM audit_events ORDER BY rowid DESC LIMIT 1"
     ).fetchone()
     assert event == ("history_source_reviewed_no_facts", source)
-    pending_report = (vault_root / "dummy_alice" / "pending-review.md").read_text(encoding="utf-8")
-    assert "pending_review_count: 0" in pending_report
+    assert not (vault_root / "dummy_alice" / "pending-review.md").exists()
 
 
 def test_accept_history_candidates_is_idempotent(tmp_path: Path) -> None:

@@ -34,10 +34,9 @@ from famed.import_labs import (
     source_stem_without_redundant_date_prefix,
 )
 from famed.lab_sync import log_ingestion_event, source_file_checksum
-from famed.person_sync import (
-    refresh_person_page,
-)
+from famed.person_sync import refresh_person_page, remove_person_report
 from famed.reference_cache import load_rxnorm_index, lookup_rxnorm_cui
+from famed.report_rendering import write_report
 from famed.reprocess_sources import ReprocessError, ReprocessResult, retained_source_reference
 from famed.source_paths import split_archive_source_path
 from famed.storage_contract import (
@@ -2181,7 +2180,7 @@ def write_current_medications_report(
     ]
 
     report_path = person_reports_dir / "current-medications.md"
-    report_path.write_text("\n".join(sections), encoding="utf-8")
+    write_report(report_path, "\n".join(sections))
     refresh_person_page(conn, vault_root, person_id)
     return report_path
 
@@ -2643,18 +2642,19 @@ def write_medication_conflicts_report(
     conn: sqlite3.Connection,
     vault_root: Path,
     person_id: str,
-) -> tuple[Path, int]:
+) -> tuple[Path | None, int]:
     raw_conflict_rows = unresolved_medication_conflict_rows(conn, person_id)
     # Clean up display names and normalize frequencies
     conflict_rows = _clean_medication_rows_for_display(raw_conflict_rows)
     # Remove only exact same-source/axis display duplicates; preserve provenance.
     conflict_rows = _deduplicate_conflict_rows(conflict_rows)
+    if not conflict_rows:
+        remove_person_report(conn, vault_root, person_id, "medication-conflicts.md")
+        return None, 0
     person_reports_dir = person_dir(vault_root, person_id)
     person_reports_dir.mkdir(parents=True, exist_ok=True)
     report_path = person_reports_dir / "medication-conflicts.md"
-    report_path.write_text(
-        render_medication_conflicts_report(person_id, conflict_rows), encoding="utf-8"
-    )
+    write_report(report_path, render_medication_conflicts_report(person_id, conflict_rows))
     refresh_person_page(conn, vault_root, person_id)
     return report_path, len(conflict_rows)
 

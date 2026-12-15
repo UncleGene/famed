@@ -96,6 +96,33 @@ def has_conflict_rows(report: ReportInput) -> bool:
     return "| --- |" in report.body or "conflict" in body
 
 
+# Reports written only when they have something to show (ADR-031 item 4): an
+# absent one means none, never a missing source.
+ABSENT_MEANS_NONE = frozenset(
+    {
+        "flagged_for_discussion",
+        "lab_conflicts",
+        "medication_conflicts",
+        "medication_safety_alerts",
+        "pending_review",
+    }
+)
+
+
+def is_missing(report: ReportInput) -> bool:
+    """Whether a source report is absent although it should exist."""
+    return not report.exists and report.key not in ABSENT_MEANS_NONE
+
+
+def report_reference_lines(reports: list[ReportInput]) -> list[str]:
+    """Reference lines for the given reports, leaving out the absent-means-none ones."""
+    return [
+        report_reference_line(report)
+        for report in reports
+        if report.exists or report.key not in ABSENT_MEANS_NONE
+    ]
+
+
 def report_reference_line(report: ReportInput) -> str:
     """Return a compact wikilink reference line with optional status indicators."""
     if not report.exists:

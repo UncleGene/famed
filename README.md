@@ -166,7 +166,8 @@ Use fm-ingest-inbox to process my inbox.
 ```
 
 Each person is stored in `famed.db` and gets a folder `famed-vault/<person_id>/`
-holding a generated person page that links every report, and a drop folder
+holding a generated person page that links every report present (a report
+with nothing to show is not written), and a drop folder
 `data/inbox/<person_id>/`.
 Relationships are mirrored automatically. Details:
 [how-to-add-a-family-member.md](docs/procedures/how-to-add-a-family-member.md).

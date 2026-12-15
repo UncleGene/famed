@@ -32,10 +32,10 @@ they were a current queue.
 3. Read the JSON output. Treat `people` and `unresolved` as the current queue.
    Treat `unsupported_event_counts` only as a coverage warning; never convert
    those historical event counts into current items.
-4. For each person requested, verify
-   `<person_id>/pending-review.md` exists and that its
-   `pending_review_count` matches the corresponding `people` entry's `items`
-   count. Use that entry's `display_name` in human-facing output; keep
+4. For each person requested, verify that
+   `<person_id>/pending-review.md` exists with a `pending_review_count`
+   matching the corresponding `people` entry's `items` count, or, when that
+   count is 0, that no such file exists (ADR-031 item 4). Use that entry's `display_name` in human-facing output; keep
    `person_id` only for paths and internal lookup.
 5. Summarize each item with its person or `unresolved`, source, subject,
    reason, and named resolving skill/action. Link a dedicated report when the

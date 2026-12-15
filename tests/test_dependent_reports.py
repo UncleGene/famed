@@ -37,7 +37,6 @@ _CASCADE_FILENAMES: dict[str, str] = {
     "flagged_labs": "flagged-for-discussion.md",
     "fhir": "fhir-export.json",
 }
-_PENDING_REVIEW_FILENAME = "pending-review.md"
 
 
 def _add_person(conn: sqlite3.Connection, vault_root: Path, person_id: str = "dummy_alice") -> None:
@@ -169,7 +168,6 @@ def test_refresh_medication_dependent_reports_writes_pgx_and_composite_cascade(
     assert calls == expected_order
     assert [path.name for path in paths] == [
         *[_CASCADE_FILENAMES[name] for name in expected_order[:1]],
-        _PENDING_REVIEW_FILENAME,
         *[_CASCADE_FILENAMES[name] for name in expected_order[1:]],
     ]
 
@@ -222,7 +220,6 @@ def test_refresh_lab_dependent_reports_writes_full_cascade_in_order(
     assert calls == _LAB_CASCADE_ORDER
     assert [path.name for path in paths] == [
         *[_CASCADE_FILENAMES[name] for name in _LAB_CASCADE_ORDER[:3]],
-        _PENDING_REVIEW_FILENAME,
         *[_CASCADE_FILENAMES[name] for name in _LAB_CASCADE_ORDER[3:]],
     ]
 
@@ -344,9 +341,9 @@ def test_refresh_derived_reports_for_household_runs_full_cascade_per_person(
 
     assert set(result) == {"dummy_alice", "dummy_bob"}
     for person_id in ("dummy_alice", "dummy_bob"):
+        # Nothing is pending, so no pending-review report exists to list.
         assert [path.name for path in result[person_id]] == [
-            *[_CASCADE_FILENAMES[name] for name in _FULL_CASCADE_ORDER],
-            _PENDING_REVIEW_FILENAME,
+            _CASCADE_FILENAMES[name] for name in _FULL_CASCADE_ORDER
         ]
     # Each person's whole cascade completes before the next person's begins.
     assert calls == [

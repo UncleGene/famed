@@ -43,7 +43,7 @@ Guardrails every importer and report must honor.
 | Lab import | One retained source key shared by several imports, so the last import replaces the others' rows | Each archive member is its own `source_path`; record unmatched rows during note retirement, including different analytes with the same numeric value |
 | Test isolation | A test writes fixtures into the live processed tree | Writers resolve storage from an injected root; tests run from an unrelated CWD |
 | Cross-source matching | The same draw dated differently across sources (local date vs UTC timestamp) | Match on analyte plus value with a one-day tolerance anchored on the value |
-| Review surfaces | "Nothing found" read as "checked, nothing found" | Report only absence that was established; verify suppression rules against real data (ADR-042) |
+| Review surfaces | "Nothing found" read as "checked, nothing found" | Report only absence that was established; an empty report or section is left out, while a "not available yet" note stays; a composite counts an absent conflicts report as none, never as checked when its source is missing; verify suppression rules against real data (ADR-031, ADR-042) |
 | Fact comparison | A missing value compared as a value | Compare per axis; exclude silent rows from that axis (ADR-042) |
 | C-CDA dates | UTC timestamp truncated to the next calendar day | Re-express in the document's declared offsets; fail closed on disagreement (ADR-041) |
 

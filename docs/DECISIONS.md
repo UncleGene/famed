@@ -306,8 +306,8 @@ famed-vault/
 - Each person's files live in one top-level `<person_id>/` folder. There is no
   shared household folder and no per-category subfolder or index.
 - The person page is the only per-person index: every file in the person folder
-  is linked from it. Absent reports are named with the reason they do not
-  apply (ADR-031).
+  is linked from it. A report with nothing to show is not written and not
+  listed (ADR-031).
 - Setup moves a vault in the earlier `Persons/` + `Records/<person_id>/` layout
   once, after copying it to `data/backups/vault-layout-<stamp>/`; any file it
   cannot place stops the move with nothing changed.
@@ -831,10 +831,14 @@ Status: accepted | Related REQs: REQ-011, REQ-012, REQ-013, REQ-014, REQ-016, RE
    gene the chip can call, not only current medications), carrier screening only
    when a carrier is found, and genetic-flag disposition. Imputation readiness
    and PRS validation are on-demand skill output.
-4. **Inputs-only generation.** A report exists only when its inputs exist; the
-   person page groups reports by audience and names absent ones with the
-   reason. Review surfaces that establish absence (pending review, conflict
-   reports) always exist.
+4. **Content-only generation.** A report exists only when it has something to
+   show: a writer whose inputs are absent, or whose result is empty (no
+   conflicts, nothing pending, no alert), removes the file. Within a report, a
+   section that holds only a "No …" or "None" note is left out; a note that a
+   source is not available yet stays, because it says "not checked". The person
+   page groups the present reports by audience and lists nothing else, so an
+   absent conflicts, pending-review or alerts report means none. Composites
+   treat an absent conflicts report as no conflicts, not as a missing source.
 5. **One shared ranking.** The advisory, flagged report, and packet order lab
    results by one distance-from-range measure.
 
@@ -1183,8 +1187,8 @@ invisible. Persist-and-flag keeps both values visible with their sources.
 Status: accepted | Related REQs: REQ-005, REQ-006, REQ-010, REQ-016, REQ-018
 
 ### Decision
-1. Each person gets `<person_id>/pending-review.md`
-   (`famed.pending-review-item.v1`), linked from Reports navigation, with the
+1. A person with current review items gets `<person_id>/pending-review.md`
+   (`famed.pending-review-item.v1`), linked from the person page, with the
    current count and actionable summaries.
 2. `fm-review-pending` is the single user workflow. It refreshes every person's
    report and lists unassigned inbox/quarantine files in its output only; no
@@ -1202,7 +1206,7 @@ Status: accepted | Related REQs: REQ-005, REQ-006, REQ-010, REQ-016, REQ-018
 4. Each item names the person (or "unresolved"), source, subject, reason, and
    resolving skill. Dedicated reports are linked, not copied.
 5. Paths that create or resolve review items refresh the affected report.
-   An empty report states when absence was established.
+   With no items the report is removed (ADR-031 item 4).
 6. Unsupported source families are disclosed as coverage gaps, not guessed.
 
 ---

@@ -477,6 +477,7 @@ class TestRecordUserUpdateMedications:
                 ),
             )
         report_path, _ = write_medication_conflicts_report(conn, vault_root, "dummy_alice")
+        assert report_path is not None
         assert "verification_status: needs_review" in report_path.read_text(encoding="utf-8")
 
         record_user_update_medications(
@@ -487,10 +488,7 @@ class TestRecordUserUpdateMedications:
             conn,
         )
 
-        report = report_path.read_text(encoding="utf-8")
-        assert "verification_status: accepted" in report
-        assert "pending_review_count: 0" in report
-        assert "_No conflicting medication entries found._" in report
+        assert not report_path.exists()
         events = conn.execute(
             """
             SELECT event_type, subject_id, status, resolution, message

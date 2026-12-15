@@ -26,11 +26,12 @@ from famed.record_tables import load_history_facts
 from famed.report_rendering import (
     markdown_table_cell,
     render_yaml_front_matter,
+    write_report,
 )
 from famed.report_sources import (
     ReportInput,
     load_report,
-    report_reference_line,
+    report_reference_lines,
     source_report_paths,
 )
 from famed.report_synthesis import (
@@ -1169,7 +1170,7 @@ def render_health_advisory(
             "",
             "## Source Reports\n",
         ]
-        + [report_reference_line(report) for report in source_reports]
+        + report_reference_lines(source_reports)
         + [""]
     )
 
@@ -1223,7 +1224,8 @@ def write_health_advisory(
 
     report_path = report_dir / "health-advisory.md"
     carryover = extract_synthesis_carryover(report_path)
-    report_path.write_text(
+    write_report(
+        report_path,
         render_health_advisory(
             person_id=person_id,
             display_name=display_name,
@@ -1238,7 +1240,6 @@ def write_health_advisory(
             lab_prompts=lab_prompts,
             family_history=family_ctx,
         ),
-        encoding="utf-8",
     )
     carry_over_synthesis_as_stale(report_path, carryover, now=generated)
     refresh_person_page(conn, vault_root, person_id)

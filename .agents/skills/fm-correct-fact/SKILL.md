@@ -132,7 +132,7 @@ Do not use this skill for reprocessing a retained source file (use `fm-reprocess
    pending. Then confirm
    the correction appended `medication_conflict_resolution_recorded` for the
    pending conflict identity, and that regenerated `medication-conflicts.md` no
-   longer lists that contradiction. Do not treat an unrelated correction as a
+   longer lists that contradiction (the file is removed when none remain). Do not treat an unrelated correction as a
    resolution.
 
 6. **Report the outcome.** Show the user:

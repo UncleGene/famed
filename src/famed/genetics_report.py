@@ -23,7 +23,7 @@ from famed.pgx_coverage import (
     build_pgx_coverage_rows,
     record_pgx_coverage_findings,
 )
-from famed.report_rendering import markdown_table_cell, render_yaml_front_matter
+from famed.report_rendering import markdown_table_cell, render_yaml_front_matter, write_report
 from famed.vault_layout import person_dir
 
 GENETICS_FILENAME = "genetics.md"
@@ -192,7 +192,8 @@ def write_genetics_report(
     coverage_rows = build_pgx_coverage_rows(conn, ref_db_path, person_id)
     display_name = person_display_name(conn, person_id)
     reports_dir.mkdir(parents=True, exist_ok=True)
-    report_path.write_text(
+    write_report(
+        report_path,
         render_genetics_report(
             person_id=person_id,
             display_name=display_name,
@@ -201,7 +202,6 @@ def write_genetics_report(
             medications_by_gene=_medications_by_gene(coverage_rows),
             carriers=build_carrier_screening_results(conn, ref_db_path, person_id),
         ),
-        encoding="utf-8",
     )
     refresh_person_page(conn, vault_root, person_id)
     if findings_ledger_path is not None:

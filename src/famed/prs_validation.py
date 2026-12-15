@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 from famed.imputation_readiness import ImputationReadinessError, validate_imputation_person_id
 from famed.person_sync import person_display_name, refresh_person_page
-from famed.report_rendering import markdown_table_cell, render_yaml_front_matter
+from famed.report_rendering import markdown_table_cell, render_yaml_front_matter, write_report
 from famed.vault_layout import person_dir
 
 PRS_VALIDATION_FILENAME = "prs-validation.md"
@@ -386,13 +386,13 @@ def write_prs_validation_report(
     person_reports_dir = _reports_dir(vault_root, person_id)
     person_reports_dir.mkdir(parents=True, exist_ok=True)
     report_path = person_reports_dir / PRS_VALIDATION_FILENAME
-    report_path.write_text(
+    write_report(
+        report_path,
         render_prs_validation_report(
             person_id,
             validation,
             display_name=display_name,
         ),
-        encoding="utf-8",
     )
     refresh_person_page(conn, vault_root, person_id)
     return report_path, validation

@@ -71,6 +71,7 @@ from famed.record_tables import (
     replace_history_record,
     replace_source_vitals,
 )
+from famed.report_rendering import write_report
 from famed.reprocess_sources import (
     ReprocessResult,
     restore_person_vault_tree,
@@ -4226,7 +4227,7 @@ def write_medical_history_summary_report(
     person_reports_dir = person_dir(vault_root, person_id)
     person_reports_dir.mkdir(parents=True, exist_ok=True)
     report_path = person_reports_dir / "medical-history-summary.md"
-    report_path.write_text(content, encoding="utf-8")
+    write_report(report_path, content)
     refresh_person_page(conn, vault_root, person_id)
     return len(sorted_entries)
 

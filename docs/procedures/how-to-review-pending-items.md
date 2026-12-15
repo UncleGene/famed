@@ -27,13 +27,14 @@ The skill's `SKILL.md` is the authoritative workflow.
 
 ## Vault path
 
-Each configured person's persistent report is:
+A person with pending review work has the report:
 
 ```text
 famed-vault/<person_id>/pending-review.md
 ```
 
-Open that report from the person's page (`<person_id>/<person_id>.md`). Unassigned files are shown
+It exists only while something is pending. Open it from the person's page
+(`<person_id>/<person_id>.md`). Unassigned files are shown
 only in the skill output and are not written to a cross-person vault note.
 
 ## Resolve an item
@@ -53,5 +54,5 @@ Follow the named skill's confirmation steps. Do not edit
 
 Run `fm-review-pending` again. An accepted or reviewed-no-facts History source,
 a resolved medication contradiction, or a source moved out of `data/inbox/` or
-`data/quarantine/` should leave the current report while its append-only audit
+`data/quarantine/` should leave the current report (removed once nothing is pending) while its append-only audit
 history remains.

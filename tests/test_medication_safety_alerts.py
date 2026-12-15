@@ -194,6 +194,7 @@ def test_write_medication_safety_alerts_surfaces_conflicts_findings_and_boundari
 
     assert finding_count == 1
     assert report_path == reports_dir / "medication-safety-alerts.md"
+    assert report_path is not None
     content = report_path.read_text(encoding="utf-8")
     assert "# Medication Safety Alerts - Dummy Alice Example" in content
     assert "Contact a healthcare professional" in content
@@ -243,13 +244,16 @@ def test_write_medication_safety_alerts_surfaces_missing_and_stale_reports(
     )
 
     assert finding_count == 0
+    assert report_path is not None
     content = report_path.read_text(encoding="utf-8")
     assert "Missing source reports:" in content
-    assert "medication_conflicts" in content
     assert "genetics" in content
     assert "Stale source reports: current_medications" in content
     front_matter = yaml.safe_load(content.split("---\n", 2)[1])
-    assert "medication_conflicts" in front_matter["missing_reports"]
+    # A conflicts report exists only when there are conflicts, so absence is not a gap.
+    assert "medication_conflicts" not in front_matter["missing_reports"]
+    assert "lab_conflicts" not in front_matter["missing_reports"]
+    assert "Medication conflicts" not in content
     assert "genetics" in front_matter["missing_reports"]
     assert front_matter["stale_reports"] == ["current_medications"]
 
@@ -319,6 +323,7 @@ def test_write_medication_safety_alerts_phenotype_alerts_avoid_dose_or_switch_la
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
+    assert report_path is not None
     content = report_path.read_text(encoding="utf-8").casefold()
     assert "genetics-medication flag" in content
     assert "cpic phenotype-drug alert" not in content
@@ -351,6 +356,7 @@ def test_write_medication_safety_alerts_surfaces_transporter_function_result(
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
+    assert report_path is not None
     content = report_path.read_text(encoding="utf-8").casefold()
     assert "genetics-medication flag" in content
     assert "poor function" in content
@@ -387,6 +393,7 @@ def test_write_medication_safety_alerts_skips_normal_metabolizer_finding_alert(
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
+    assert report_path is not None
     content = report_path.read_text(encoding="utf-8")
     review_section = content.split("## Review Alerts\n\n", 1)[1].split("## Source Reports", 1)[0]
     assert (
@@ -423,6 +430,7 @@ def test_write_medication_safety_alerts_skips_normal_function_finding_alert(
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
+    assert report_path is not None
     content = report_path.read_text(encoding="utf-8")
     review_section = content.split("## Review Alerts\n\n", 1)[1].split("## Source Reports", 1)[0]
     assert "predicted normal function" not in review_section
@@ -470,6 +478,7 @@ def test_write_medication_safety_alerts_anticholinergic_burden_for_known_drug(
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
+    assert report_path is not None
     content = report_path.read_text(encoding="utf-8")
     assert "| Anticholinergic burden |" in content
     assert "Diphenhydramine: ACB 3" in content
@@ -491,6 +500,7 @@ def test_write_medication_safety_alerts_sedation_burden_for_known_drug(
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
+    assert report_path is not None
     content = report_path.read_text(encoding="utf-8")
     assert "| Sedation burden |" in content
     assert "Lorazepam: tier 3" in content
@@ -512,6 +522,7 @@ def test_write_medication_safety_alerts_cumulative_burden_for_multiple_drugs(
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
+    assert report_path is not None
     content = report_path.read_text(encoding="utf-8")
     assert "Total anticholinergic burden score: 5" in content
     assert "Diphenhydramine: ACB 3" in content
@@ -531,6 +542,7 @@ def test_write_medication_safety_alerts_no_burden_alert_for_unknown_drug(
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
+    assert report_path is not None
     content = report_path.read_text(encoding="utf-8")
     assert "| Anticholinergic burden |" not in content
     assert "| Sedation burden |" not in content
@@ -549,6 +561,7 @@ def test_write_medication_safety_alerts_drug_interaction_section_present(
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
+    assert report_path is not None
     content = report_path.read_text(encoding="utf-8")
     assert "## Drug Interaction Alerts" in content
     assert "| Sedation burden |" in content
@@ -569,6 +582,7 @@ def test_write_medication_safety_alerts_interaction_alerts_not_duplicated_in_rev
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
+    assert report_path is not None
     content = report_path.read_text(encoding="utf-8")
     assert "## Drug Interaction Alerts" in content
     assert "| Sedation burden |" in content
@@ -576,7 +590,7 @@ def test_write_medication_safety_alerts_interaction_alerts_not_duplicated_in_rev
     assert "Sedation burden" not in review_section
 
 
-def test_write_medication_safety_alerts_interaction_section_empty_without_interaction_alerts(
+def test_write_medication_safety_alerts_omits_interaction_section_without_interaction_alerts(
     tmp_path: Path,
 ) -> None:
     vault_root = tmp_path / "vault"
@@ -589,9 +603,10 @@ def test_write_medication_safety_alerts_interaction_section_empty_without_intera
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
+    assert report_path is not None
     content = report_path.read_text(encoding="utf-8")
-    assert "## Drug Interaction Alerts" in content
-    assert "No drug interaction or burden alerts detected" in content
+    assert "## Drug Interaction Alerts" not in content
+    assert "No drug interaction or burden alerts detected" not in content
 
 
 def test_write_medication_safety_alerts_brand_name_triggers_burden_alert(
@@ -607,6 +622,7 @@ def test_write_medication_safety_alerts_brand_name_triggers_burden_alert(
         generated_at=datetime(2023, 5, 21, tzinfo=UTC),
     )
 
+    assert report_path is not None
     content = report_path.read_text(encoding="utf-8")
     assert "| Sedation burden |" in content
     assert "Ativan: tier 3" in content
@@ -624,4 +640,36 @@ def test_write_medication_safety_alerts_burden_alerts_idempotent(tmp_path: Path)
         vault_root, "dummy_alice", conn=_conn(vault_root), generated_at=ts
     )
 
+    assert path1 is not None and path2 is not None
     assert path1.read_text(encoding="utf-8") == path2.read_text(encoding="utf-8")
+
+
+def test_write_medication_safety_alerts_removes_report_with_nothing_to_show(
+    tmp_path: Path,
+) -> None:
+    vault_root = tmp_path / "vault"
+    _write_person_note(vault_root)
+    reports_dir = vault_root / "dummy_alice"
+    for filename, report_type, heading in (
+        ("current-medications.md", "current_medications", "Current Medications"),
+        ("genetics.md", "genetics", "Genetics"),
+        ("lab-results.md", "lab_results", "Lab Results"),
+        ("medical-history-summary.md", "medical_history_summary", "Medical History Summary"),
+    ):
+        _write_report(reports_dir, filename, report_type, heading, "## Summary\n\nDummy.\n")
+    stale = reports_dir / "medication-safety-alerts.md"
+    stale.write_text("old alerts", encoding="utf-8")
+
+    report_path, finding_count = write_medication_safety_alerts(
+        vault_root,
+        "dummy_alice",
+        conn=_conn(vault_root),
+        findings_ledger_path=tmp_path / "missing-ledger.jsonl",
+        generated_at=datetime(2023, 5, 21, tzinfo=UTC),
+    )
+
+    assert (report_path, finding_count) == (None, 0)
+    assert not stale.exists()
+    assert "medication-safety-alerts" not in (reports_dir / "dummy_alice.md").read_text(
+        encoding="utf-8"
+    )

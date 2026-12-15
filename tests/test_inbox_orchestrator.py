@@ -887,12 +887,9 @@ def test_execute_routes_processes_lab_route_through_orchestrator_lifecycle(
             (processed_path.relative_to(tmp_path).as_posix(),),
         ).fetchone() == (1,)
     reports_dir = tmp_path / "famed-vault" / "dummy_alice"
-    for filename in (
-        "lab-results.md",
-        "lab-conflicts.md",
-        "flagged-for-discussion.md",
-    ):
+    for filename in ("lab-results.md", "flagged-for-discussion.md"):
         assert (reports_dir / filename).exists()
+    assert not (reports_dir / "lab-conflicts.md").exists()
     flagged = (reports_dir / "flagged-for-discussion.md").read_text(encoding="utf-8")
     assert "Hemoglobin A1c" in flagged
     assert "2023-04-20" in flagged

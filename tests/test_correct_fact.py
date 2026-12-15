@@ -551,13 +551,8 @@ def test_apply_medication_correction_resolves_pending_import_conflict(tmp_path: 
         "frequency": "daily",
         "reason": "User selected the source-supported dose",
     }
-    report = (tmp_path / "dummy_alice" / "medication-conflicts.md").read_text(encoding="utf-8")
-    assert "verification_status: accepted" in report
-    assert "pending_review_count: 0" in report
-    assert "_No conflicting medication entries found._" in report
-    pending_report = pending_path.read_text(encoding="utf-8")
-    assert "pending_review_count: 0" in pending_report
-    assert "Examplemed" not in pending_report
+    assert not (tmp_path / "dummy_alice" / "medication-conflicts.md").exists()
+    assert not pending_path.exists()
 
     replace_medications_for_source_path(
         conn,

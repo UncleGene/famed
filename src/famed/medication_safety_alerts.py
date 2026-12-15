@@ -10,16 +10,22 @@ from typing import Any
 
 from famed.findings_ledger import FINDINGS_LEDGER_PATH, CurrentFinding, active_findings
 from famed.medication_sync import write_current_medications_report
-from famed.person_sync import load_person, person_display_name, refresh_person_page
-from famed.report_rendering import markdown_table_cell, render_yaml_front_matter
+from famed.person_sync import (
+    load_person,
+    person_display_name,
+    refresh_person_page,
+    remove_person_report,
+)
+from famed.report_rendering import markdown_table_cell, render_yaml_front_matter, write_report
 from famed.report_sources import (
     ReportInput,
     has_conflict_rows,
+    is_missing,
     is_stale,
     load_report,
     needs_review,
     render_findings,
-    report_reference_line,
+    report_reference_lines,
     source_report_paths,
 )
 from famed.vault_layout import person_dir
@@ -64,9 +70,13 @@ def _relevant_findings(findings: list[CurrentFinding], person_id: str) -> list[C
     ]
 
 
+def _missing_reports(reports: list[ReportInput]) -> list[ReportInput]:
+    return [report for report in reports if is_missing(report)]
+
+
 def _build_source_alerts(reports: list[ReportInput]) -> list[MedicationSafetyAlert]:
     alerts: list[MedicationSafetyAlert] = []
-    missing = [report for report in reports if not report.exists]
+    missing = _missing_reports(reports)
     stale = [report for report in reports if is_stale(report)]
     unreviewed = [report for report in reports if needs_review(report)]
 
@@ -615,22 +625,12 @@ def render_medication_safety_alerts(
     person_id: str,
     display_name: str,
     generated_iso: str,
-    core_reports: list[ReportInput],
-    context_reports: list[ReportInput],
-    findings: list[CurrentFinding],
-    conn: sqlite3.Connection,
+    reports: list[ReportInput],
+    alerts: list[MedicationSafetyAlert],
+    relevant_findings: list[CurrentFinding],
 ) -> str:
-    reports = core_reports + context_reports
     reports_by_key = {report.key: report for report in reports}
-    relevant_findings = _relevant_findings(findings, person_id)
-    alerts = build_medication_safety_alerts(
-        reports=reports,
-        reports_by_key=reports_by_key,
-        findings=relevant_findings,
-        person_id=person_id,
-        conn=conn,
-    )
-    missing_reports = [report.key for report in reports if not report.exists]
+    missing_reports = [report.key for report in _missing_reports(reports)]
     stale_reports = [report.key for report in reports if is_stale(report)]
     unreviewed_reports = [report.key for report in reports if needs_review(report)]
     source_reports = source_report_paths(reports)
@@ -687,8 +687,9 @@ def render_medication_safety_alerts(
         f"{_render_alert_table(non_interaction_alerts)}\n\n"
         "## Source Reports\n\n"
         + "\n".join(
-            report_reference_line(r)
-            for r in [current_medications, medication_conflicts, genetics, latest_labs]
+            report_reference_lines(
+                [current_medications, medication_conflicts, genetics, latest_labs]
+            )
         )
         + "\n\n"
         "## Active Medication/PGx Findings\n\n"
@@ -710,7 +711,8 @@ def write_medication_safety_alerts(
     findings_ledger_path: Path | None = FINDINGS_LEDGER_PATH,
     generated_at: datetime | None = None,
     conn: sqlite3.Connection,
-) -> tuple[Path, int]:
+) -> tuple[Path | None, int]:
+    """Write the alerts report; remove it when it has no alert and no finding."""
     report_dir = person_dir(vault_root, person_id)
     if not report_dir.is_dir():
         raise MedicationSafetyAlertsError(f"reports directory not found for {person_id}")
@@ -730,19 +732,30 @@ def write_medication_safety_alerts(
         for key, filename, title in _CONTEXT_REPORTS
     ]
     findings = active_findings(findings_ledger_path) if findings_ledger_path is not None else []
+    relevant_findings = _relevant_findings(findings, person_id)
+    reports = core_reports + context_reports
+    alerts = build_medication_safety_alerts(
+        reports=reports,
+        reports_by_key={report.key: report for report in reports},
+        findings=relevant_findings,
+        person_id=person_id,
+        conn=conn,
+    )
+    if not alerts and not relevant_findings:
+        remove_person_report(conn, vault_root, person_id, "medication-safety-alerts.md")
+        return None, 0
 
     report_path = report_dir / "medication-safety-alerts.md"
-    report_path.write_text(
+    write_report(
+        report_path,
         render_medication_safety_alerts(
             person_id=person_id,
             display_name=display_name,
             generated_iso=generated_iso,
-            core_reports=core_reports,
-            context_reports=context_reports,
-            findings=findings,
-            conn=conn,
+            reports=reports,
+            alerts=alerts,
+            relevant_findings=relevant_findings,
         ),
-        encoding="utf-8",
     )
     refresh_person_page(conn, vault_root, person_id)
-    return report_path, len(_relevant_findings(findings, person_id))
+    return report_path, len(relevant_findings)

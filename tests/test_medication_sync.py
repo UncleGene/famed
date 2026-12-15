@@ -2513,6 +2513,7 @@ class TestMedicationConflictsReport:
         vault_root = tmp_path / "famed-vault"
         report_path, count = write_medication_conflicts_report(conn, vault_root, "dummy_alice")
         assert report_path == vault_root / "dummy_alice" / "medication-conflicts.md"
+        assert report_path is not None
         assert report_path.exists()
         assert count == 2
         index_path = vault_root / "dummy_alice" / "dummy_alice.md"
@@ -2574,6 +2575,7 @@ class TestMedicationConflictsReport:
         )
 
         assert count == 3
+        assert report_path is not None
         report = report_path.read_text(encoding="utf-8")
         assert "source-a.txt" in report
         assert "source-b.txt" in report
@@ -2606,12 +2608,8 @@ class TestMedicationConflictsReport:
 
         report_path, count = write_medication_conflicts_report(conn, vault_root, "dummy_alice")
 
-        report = report_path.read_text(encoding="utf-8")
-        assert count == 0
-        assert "verification_status: accepted" in report
-        assert "pending_review_count: 0" in report
-        assert "_No conflicting medication entries found._" in report
-        assert "Lisinopril" not in report
+        assert (report_path, count) == (None, 0)
+        assert not (vault_root / "dummy_alice" / "medication-conflicts.md").exists()
 
     def test_render_marks_current_conflicts_as_pending_review(self, tmp_path: Path) -> None:
         conn = self._setup_conflict(tmp_path)

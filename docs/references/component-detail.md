@@ -24,7 +24,7 @@ evidence enter current review; repeated equivalent statements share an item
 with all member sources (ADR-039). Historical audit status is never treated as
 current state. Unsupported source families remain explicit coverage warnings.
 The skill refreshes every
-person's `<person_id>/pending-review.md`, returns unassigned
+person's `<person_id>/pending-review.md`, removing it when nothing is pending, returns unassigned
 files only in its invocation output, and does not persist a cross-person note.
 
 ## Inbox orchestrator
@@ -232,7 +232,7 @@ Supported: 23andMe, AncestryDNA, MyHeritage, Genotek, Nebula Genomics, generic V
 
 ### Insights/reports/exports
 
-Available: the doctor-visit packet; `lab-results.md` and flagged-for-discussion;
+Available: the doctor-visit packet; `lab-results.md` and flagged-for-discussion (when something is flagged);
 local query; medication-safety review alerts; the non-authoritative health
 advisory (counts-only genetic evidence disposition, exact-match ClinGen
 inheritance refinement, display-only gnomAD frequency, annotated screening

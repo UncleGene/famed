@@ -39,7 +39,8 @@ The skill should show the current persisted value, the proposed replacement, and
 - An audit event is recorded.
 - When the correction resolves a pending medication contradiction, a linked
   `medication_conflict_resolution_recorded` event is also appended and the
-  contradiction leaves `medication-conflicts.md`.
+  contradiction leaves `medication-conflicts.md` (the file is removed when
+  none remain).
 - If both dose and frequency are pending for the same medication, provide an
   explicit selection for both in one correction. Row-scoped authority rejects a
   partial choice so one axis cannot silently resolve the other.

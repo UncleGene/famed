@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from famed.findings_ledger import EvidenceTier
-from famed.report_rendering import render_yaml_front_matter, split_front_matter
+from famed.report_rendering import render_yaml_front_matter, split_front_matter, write_report
 from famed.report_sources import vault_link_for_source_path
 from famed.synthesis_contract import (
     SynthesisSection,
@@ -143,10 +143,7 @@ def write_synthesis_section(
     new_body = splice_synthesis_section(
         body, rendered_section, insert_before_headings=insert_before_headings
     )
-    report_path.write_text(
-        f"---\n{render_yaml_front_matter(front_matter)}\n---\n{new_body}",
-        encoding="utf-8",
-    )
+    write_report(report_path, f"---\n{render_yaml_front_matter(front_matter)}\n---\n{new_body}")
 
 
 def persist_report_synthesized_insights(

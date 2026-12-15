@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 import yaml
@@ -53,3 +55,57 @@ def strip_leading_report_chrome(body: str) -> str:
         lines = lines[1:]
 
     return "\n".join(lines).rstrip()
+
+
+_SECTION_HEADING = re.compile(r"^(#{2,6}) \S")
+# The renderers' own empty-state note: one italic line starting "No " or "None".
+# A note that a source is not available yet is kept: it says "not checked".
+_EMPTY_NOTE = re.compile(r"^_(?:No |None\b).*_$")
+_EXTRA_BLANK_LINES = re.compile(r"\n{3,}")
+
+
+def drop_empty_sections(markdown_content: str) -> str:
+    """Remove every section (``##`` and deeper) that holds only an empty-state note.
+
+    A section is empty when neither its own lines nor any subsection hold content
+    other than blank lines and empty-state notes. Front matter and text before the
+    first section are kept as they are. Fenced code blocks are not recognised;
+    no report renders one.
+    """
+    lines = markdown_content.split("\n")
+    body_start = 0
+    if lines and lines[0] == "---":
+        closing = next((i for i in range(1, len(lines)) if lines[i] == "---"), None)
+        if closing is not None:
+            body_start = closing + 1
+    starts = [i for i in range(body_start, len(lines)) if _SECTION_HEADING.match(lines[i])]
+    if not starts:
+        return markdown_content
+    levels = [len(lines[start]) - len(lines[start].lstrip("#")) for start in starts]
+    ends = [*starts[1:], len(lines)]
+    keep = [False] * len(starts)
+    for index in range(len(starts) - 1, -1, -1):
+        start, end = starts[index], ends[index]
+        keep[index] = any(
+            line.strip() and not _EMPTY_NOTE.match(line.strip()) for line in lines[start + 1 : end]
+        )
+        descendant = index + 1
+        while descendant < len(starts) and levels[descendant] > levels[index]:
+            keep[index] = keep[index] or keep[descendant]
+            descendant += 1
+    kept = lines[: starts[0]]
+    for index, (start, end) in enumerate(zip(starts, ends, strict=True)):
+        if keep[index]:
+            kept.extend(lines[start:end])
+    return _EXTRA_BLANK_LINES.sub("\n\n", "\n".join(kept).rstrip("\n")) + "\n"
+
+
+def has_sections(markdown_content: str) -> bool:
+    """Whether the Markdown has at least one ``##`` (or deeper) section."""
+    return any(_SECTION_HEADING.match(line) for line in markdown_content.split("\n"))
+
+
+def write_report(path: Path, markdown_content: str) -> Path:
+    """Write a generated vault report without its empty sections."""
+    path.write_text(drop_empty_sections(markdown_content), encoding="utf-8")
+    return path

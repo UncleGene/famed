@@ -804,7 +804,7 @@ def test_write_health_advisory_explains_filtered_conflicting_candidate(tmp_path:
     assert "Candidate allele matches: 1" in content
     assert "Excluded — conflicting ClinVar classification: 1" in content
     assert "rs-conflict" not in content
-    assert "No out-of-range results or genetic risk flags to generate prompts from" in content
+    assert "## Doctor Discussion Prompts" not in content
 
 
 def test_write_health_advisory_accounts_for_eligible_matches_beyond_limit(
@@ -2337,7 +2337,7 @@ def test_persist_synthesized_insights_raises_when_report_not_yet_written(
         persist_synthesized_insights(vault_root, "dummy_alice", [_valid_candidate()])
 
 
-def test_persist_synthesized_insights_empty_candidates_renders_placeholder(
+def test_persist_synthesized_insights_empty_candidates_leaves_no_section(
     tmp_path: Path,
 ) -> None:
     vault_root = tmp_path / "vault"
@@ -2356,7 +2356,7 @@ def test_persist_synthesized_insights_empty_candidates_renders_placeholder(
     assert section.insights == ()
     assert rejections == ()
     content = report_path.read_text(encoding="utf-8")
-    assert "_No live-agent-synthesized cross-domain insights yet._" in content
+    assert "## Synthesized Insights" not in content
 
 
 def test_write_health_advisory_carries_over_synthesis_as_stale(
@@ -2458,7 +2458,7 @@ def test_write_health_advisory_idempotent_when_already_stale(
     assert content == content_after_first_unattended
 
 
-def test_write_health_advisory_carries_over_empty_insights_placeholder(
+def test_write_health_advisory_carries_over_no_empty_insights_section(
     tmp_path: Path,
 ) -> None:
     vault_root = tmp_path / "vault"
@@ -2482,10 +2482,8 @@ def test_write_health_advisory_carries_over_empty_insights_placeholder(
     )
 
     content = report_path.read_text(encoding="utf-8")
-    front_matter = yaml.safe_load(content.split("---\n", 2)[1])
-    assert front_matter["synthesis_status"] == "stale"
-    assert "_No live-agent-synthesized cross-domain insights yet._" in content
-    assert "Stale synthesis" in content
+    assert "## Synthesized Insights" not in content
+    assert "Stale synthesis" not in content
 
 
 def test_persist_synthesized_insights_helper_reports_acceptance(
@@ -2676,3 +2674,25 @@ def test_osteoporosis_screening_skipped_when_osteoporosis_in_digest(tmp_path: Pa
     screening = screening.split("\n## ", 1)[0]
     assert "**Osteoporosis screening (if risk factors)**" not in screening
     assert "already diagnosed: Osteoporosis" in screening
+
+
+def test_write_health_advisory_does_not_call_an_absent_flagged_report_missing(
+    tmp_path: Path,
+) -> None:
+    """A flagged report is written only when something is flagged (ADR-031 item 4)."""
+    vault_root = tmp_path / "vault"
+    conn = _user_conn()
+    reports_dir = _scaffold_reports(vault_root, conn=conn)
+    (reports_dir / "flagged-for-discussion.md").unlink()
+
+    report_path, _ = write_health_advisory(
+        vault_root,
+        "dummy_alice",
+        conn=conn,
+        ref_db_path=tmp_path / "missing.db",
+        generated_at=datetime(2023, 5, 21, tzinfo=UTC),
+    )
+
+    content = report_path.read_text(encoding="utf-8")
+    assert "Flagged for discussion" not in content
+    assert "Genetics — _missing_" in content  # a report that should exist still shows

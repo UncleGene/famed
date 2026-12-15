@@ -205,8 +205,8 @@ One Human Resolver resolves ambiguity without having to maintain internal state.
   matching-logic refinement. Show extracted text alongside the file path. Works
   with zero configured persons.
 - Record every resolution with actor, timestamp, reason, and rejected values.
-- `pending-review.md` per person and `fm-review-pending` expose the current
-  review set (ADR-043).
+- `pending-review.md` (for a person with current items) and `fm-review-pending`
+  expose the current review set (ADR-043).
 - Rejected source-coded C-CDA Lab observations are resolved by exact,
   checksum-bound decisions that are reused on replay (ADR-039).
 - Non-interactive runs quarantine ambiguity that requires choosing a value.
@@ -535,7 +535,10 @@ Caregiver and clinician outputs generated from validated data.
 - Reports refresh automatically on every ingestion event, correction, or
   reference-cache change that affects their inputs, including a relative's
   records (ADR-025). Live-agent synthesis is the one exception (ADR-026).
-- Per-person report set (ADR-031), each generated only when its inputs exist:
+- Per-person report set (ADR-031), each generated only when it has something to
+  show. An empty report (no conflicts, nothing pending, no alert) is removed,
+  and a section holding only a "No …"/"None" note is left out; the person page
+  lists only present reports:
 
   | Report | Skill |
   |---|---|
@@ -570,7 +573,8 @@ Caregiver and clinician outputs generated from validated data.
 **Key scenarios:** New lab panel → lab, flagged, advisory, and FHIR outputs
 refresh before the command returns. | Reference cache refreshed → Genetics and
 composite reports regenerate. | Visit prep → a timestamped packet; canonical
-facts untouched.
+facts untouched. | Last medication conflict resolved → `medication-conflicts.md`
+is removed and the person page no longer lists it.
 
 **Acceptance:** FHIR validates. Reports keep provenance in metadata or links.
 Packets label missing or unreviewed inputs. No report contains dosing advice,

@@ -2553,6 +2553,7 @@ def test_write_lab_conflicts_report_writes_report_and_links_it_from_person_page(
     replace_lab_results_for_source_path(conn, pdf_source, [_make_lab(value="6.1")])
 
     report_path, conflict_count = write_lab_conflicts_report(conn, vault_root, "dummy_alice")
+    assert report_path is not None
     report_content = report_path.read_text(encoding="utf-8")
     reports_index_content = (reports_dir / "dummy_alice.md").read_text(encoding="utf-8")
 
@@ -2564,15 +2565,17 @@ def test_write_lab_conflicts_report_writes_report_and_links_it_from_person_page(
     assert "[[lab-conflicts|Lab conflicts]]" in reports_index_content
 
 
-def test_write_lab_conflicts_report_writes_empty_state(tmp_path: Path) -> None:
+def test_write_lab_conflicts_report_removes_report_without_conflicts(tmp_path: Path) -> None:
     conn = sqlite3.connect(":memory:")
     conn.executescript(SCHEMA_SQL)
+    stale = tmp_path / "dummy_alice" / "lab-conflicts.md"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("old conflicts", encoding="utf-8")
 
     report_path, conflict_count = write_lab_conflicts_report(conn, tmp_path, "dummy_alice")
-    report_content = report_path.read_text(encoding="utf-8")
 
-    assert conflict_count == 0
-    assert "_No conflicting lab values found._" in report_content
+    assert (report_path, conflict_count) == (None, 0)
+    assert not stale.exists()
 
 
 # ---------------------------------------------------------------------------
@@ -5511,8 +5514,8 @@ def test_write_flagged_uses_loinc_cache_beside_vault_for_rechecks(tmp_path: Path
 
     report_path, _ = write_flagged_for_discussion_report(conn, vault, "dummy_alice")
 
-    assert report_path is not None
-    assert "### Not Re-checked" not in report_path.read_text(encoding="utf-8")
+    # The later normal fasting reading re-checks the high one, so nothing is flagged.
+    assert report_path is None
 
 
 # ---------------------------------------------------------------------------
@@ -5699,7 +5702,9 @@ def test_render_flagged_report_build_lab_observations_for_advisory() -> None:
 
 
 def test_write_flagged_idempotent(tmp_path: Path) -> None:
-    conn = _trends_conn({"test_name": "Glucose", "value": 90.0, "observed_at": "2021-01-01"})
+    conn = _trends_conn(
+        {"test_name": "Glucose", "value": 140.0, "ref_high": 99.0, "observed_at": "2021-01-01"}
+    )
     vault = tmp_path / "vault"
     (vault / "dummy_alice").mkdir(parents=True)
     path1, _ = write_flagged_for_discussion_report(conn, vault, "dummy_alice")
@@ -6432,7 +6437,7 @@ def _latest_row(name: str, code: str, value: float, low: float, high: float) -> 
     }
 
 
-def test_person_page_groups_reports_by_audience_and_names_absent_reports(
+def test_person_page_groups_reports_by_audience_and_lists_only_present_reports(
     tmp_path: Path,
 ) -> None:
     reports = tmp_path / "dummy_alice"
@@ -6450,15 +6455,15 @@ def test_person_page_groups_reports_by_audience_and_names_absent_reports(
         "## For the doctor",
         "## Needs attention",
         "## Records",
-        "## Genetics",
         "## Data review",
         "## Awaiting review",
     ]
     assert index.index(
         f"[[doctor-visit-packets/{packet}|Visit packet 2099-01-02 03:04 UTC]]"
     ) < index.index("## Needs attention")
-    assert "- Lab results — _not applicable: no lab results_" in index
-    assert "- Genetics — _not applicable: no DNA imported_" in index
+    assert "Lab results" not in index
+    assert "Medication conflicts" not in index
+    assert "not applicable" not in index
     assert "[[pending-review|Pending review]]" in index
     assert "[[2099-01-01-scan-history-placeholder]]" in index
 

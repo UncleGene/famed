@@ -494,34 +494,34 @@ def render_person_note(vault_root: Path, person: dict[str, Any]) -> str:
     )
 
 
-# Report links grouped by audience (ADR-031): (group, [(stem, title, reason it
-# may be absent)]). Absent reports are named with the reason instead of silently
-# missing, so a caregiver can tell "not applicable" from "lost".
-_REPORT_GROUPS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
+# Report links grouped by audience (ADR-031): (group, [(stem, title)]). A report
+# with nothing to show is not written, so only present reports are listed and a
+# group with none is left out.
+_REPORT_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     (
         "Needs attention",
         (
-            ("pending-review", "Pending review", "not generated yet"),
-            ("flagged-for-discussion", "Flagged for discussion", "no lab results"),
-            ("medication-safety-alerts", "Medication safety alerts", "no medication data"),
-            ("health-advisory", "Health advisory", "not generated yet"),
+            ("pending-review", "Pending review"),
+            ("flagged-for-discussion", "Flagged for discussion"),
+            ("medication-safety-alerts", "Medication safety alerts"),
+            ("health-advisory", "Health advisory"),
         ),
     ),
     (
         "Records",
         (
-            ("medical-history-summary", "Medical history summary", "no history recorded"),
-            ("current-medications", "Current medications", "no current medications"),
-            ("lab-results", "Lab results", "no lab results"),
-            ("immunizations", "Immunizations", "no immunizations recorded"),
+            ("medical-history-summary", "Medical history summary"),
+            ("current-medications", "Current medications"),
+            ("lab-results", "Lab results"),
+            ("immunizations", "Immunizations"),
         ),
     ),
-    ("Genetics", (("genetics", "Genetics", "no DNA imported"),)),
+    ("Genetics", (("genetics", "Genetics"),)),
     (
         "Data review",
         (
-            ("lab-conflicts", "Lab conflicts", "not generated yet"),
-            ("medication-conflicts", "Medication conflicts", "not generated yet"),
+            ("lab-conflicts", "Lab conflicts"),
+            ("medication-conflicts", "Medication conflicts"),
         ),
     ),
 )
@@ -547,27 +547,21 @@ def render_person_report_links(folder: Path) -> str:
         if path.stem != person_id and not path.name.endswith(PLACEHOLDER_SUFFIX)
     }
     packets = sorted((folder / DOCTOR_VISIT_PACKETS_DIRNAME).glob("*.md"), reverse=True)
-    sections = [
-        "## For the doctor\n\n"
-        + (
-            "\n".join(
+    sections: list[str] = []
+    if packets:
+        sections.append(
+            "## For the doctor\n\n"
+            + "\n".join(
                 f"- [[{DOCTOR_VISIT_PACKETS_DIRNAME}/{p.stem}|{_packet_label(p.stem)}]]"
                 for p in packets
             )
-            if packets
-            else "- _Run `fm-prepare-doctor-visit` to create a printable visit packet._"
         )
-    ]
     listed: set[str] = set()
     for group, entries in _REPORT_GROUPS:
-        lines = []
-        for stem, title, reason in entries:
-            listed.add(stem)
-            if stem in present:
-                lines.append(f"- [[{stem}|{title}]]")
-            else:
-                lines.append(f"- {title} — _not applicable: {reason}_")
-        sections.append(f"## {group}\n\n" + "\n".join(lines))
+        listed.update(stem for stem, _title in entries)
+        lines = [f"- [[{stem}|{title}]]" for stem, title in entries if stem in present]
+        if lines:
+            sections.append(f"## {group}\n\n" + "\n".join(lines))
     placeholders = sorted(folder.glob(f"*{PLACEHOLDER_SUFFIX}"))
     if placeholders:
         sections.append(
@@ -588,6 +582,14 @@ def write_person_page(vault_root: Path, person: dict[str, Any]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(render_person_note(vault_root, person), encoding="utf-8")
     return path
+
+
+def remove_person_report(
+    conn: sqlite3.Connection, vault_root: Path, person_id: str, filename: str
+) -> None:
+    """Delete a report that has nothing to show and refresh the person page."""
+    (person_dir(vault_root, person_id) / filename).unlink(missing_ok=True)
+    refresh_person_page(conn, vault_root, person_id)
 
 
 def refresh_person_page(conn: sqlite3.Connection, vault_root: Path, person_id: str) -> None:

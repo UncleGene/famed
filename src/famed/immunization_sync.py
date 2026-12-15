@@ -18,6 +18,7 @@ from famed.lab_sync import log_ingestion_event
 from famed.person_sync import (
     refresh_person_page,
 )
+from famed.report_rendering import write_report
 from famed.source_paths import prune_superseded_healthsummary_source_paths
 from famed.storage_contract import (
     AUDIT_IMMUNIZATION_IMPORT_ACCEPTED,
@@ -425,10 +426,7 @@ def write_immunizations_report(
             + " |"
         )
     table = "\n".join(table_rows) + "\n"
-    report_path.write_text(
-        f"---\n{yaml_block}\n---\n\n# Immunizations\n\n{table}",
-        encoding="utf-8",
-    )
+    write_report(report_path, f"---\n{yaml_block}\n---\n\n# Immunizations\n\n{table}")
     refresh_person_page(conn, vault_root, person_id)
     return report_path
 

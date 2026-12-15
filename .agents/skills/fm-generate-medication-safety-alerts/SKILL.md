@@ -20,7 +20,7 @@ metadata:
 
 # When to use
 - Use when the user wants conservative medication-safety review prompts for one person from reports already present in the vault.
-- Use after ingestion and report refresh have produced current medication, medication-conflict, PGx, lab, history, DNA, and findings outputs where available.
+- Use after ingestion and report refresh have produced current medication, medication-conflict (present only while a conflict is open), PGx, lab, history, DNA, and findings outputs where available.
 - Do not use to ingest source files, create canonical facts, recommend dosing,
   score interaction severity, or replace clinician/pharmacist review. PGx
   metabolizer or transporter-Function prompts may be surfaced only when they
@@ -55,7 +55,8 @@ metadata:
 - Do not infer diagnoses, interaction severity, dosing recommendations, or risk
   scores from source reports. Do not invent PGx results; only repeat
   conservative source-backed prompts already present in PGx coverage.
-- Missing, stale, unreviewed, or conflicting source reports must remain visible in the output instead of being silently ignored.
+- Missing, stale, unreviewed, or conflicting source reports must remain visible in the output instead of being silently ignored. An absent `medication-conflicts.md` or `lab-conflicts.md` means no conflicts, not a missing source (ADR-031).
+- With no alert and no medication/PGx finding, the report is removed instead of written empty.
 - Active findings must remain source-cited and evidence tier/check/confidence must remain visible.
 
 # Output

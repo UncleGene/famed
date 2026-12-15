@@ -17,7 +17,12 @@ from famed.medication_sync import (
     build_medication_conflicts_from_db,
     medication_conflict_groups,
 )
-from famed.person_sync import person_display_name, person_is_stored, refresh_person_page
+from famed.person_sync import (
+    person_display_name,
+    person_is_stored,
+    refresh_person_page,
+    remove_person_report,
+)
 from famed.query import list_person_ids
 from famed.record_tables import load_history_records
 from famed.vault_layout import person_dir
@@ -406,6 +411,8 @@ def render_pending_review_report(
     display_name: str | None = None,
 ) -> str:
     """Render a compact Obsidian report that links detail-owning reports."""
+    if not items:
+        raise ValueError("a pending review report needs at least one item")
     for item in items:
         validate_pending_review_item(item)
         if item.person_id != person_id:
@@ -416,7 +423,7 @@ def render_pending_review_report(
         "record_type": "report",
         "report_type": "pending_review",
         "generated_at": generated_on,
-        "verification_status": "needs_review" if items else "accepted",
+        "verification_status": "needs_review",
         "pending_review_count": len(items),
     }
     yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
@@ -428,20 +435,6 @@ def render_pending_review_report(
         f"# Pending Review{f' — {display_name}' if display_name else ''}",
         "",
     ]
-    if not items:
-        lines.extend(
-            [
-                f"> [!success] No supported current review items as of {generated_on}",
-                "> The current-state adapters found no person-scoped items requiring review.",
-                "> Inbox or quarantine files added since then are not counted;",
-                "> run `fm-review-pending` to refresh this report.",
-                "",
-                "_No pending review items._",
-                "",
-            ]
-        )
-        return "\n".join(lines)
-
     lines.extend(
         [
             "> [!warning] Human Resolver review required",
@@ -480,8 +473,8 @@ def write_pending_review_report(
     vault_root: Path,
     person_id: str,
     snapshot: PendingReviewSnapshot | None = None,
-) -> tuple[Path, int]:
-    """Regenerate one person's current-review report and Reports navigation."""
+) -> tuple[Path | None, int]:
+    """Regenerate one person's current-review report; remove it when nothing is pending."""
     if person_id not in list_person_ids(conn):
         raise ValueError(f"pending review person is not configured in the vault: {person_id}")
     snapshot = snapshot or derive_pending_review_snapshot(
@@ -490,6 +483,9 @@ def write_pending_review_report(
         vault_root=vault_root,
     )
     items = snapshot.items_for_person(person_id)
+    if not items:
+        remove_person_report(conn, vault_root, person_id, "pending-review.md")
+        return None, 0
     reports_dir = person_dir(vault_root, person_id)
     reports_dir.mkdir(parents=True, exist_ok=True)
     report_path = reports_dir / "pending-review.md"

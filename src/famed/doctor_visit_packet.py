@@ -22,6 +22,7 @@ from famed.report_rendering import (
     render_yaml_front_matter,
     split_front_matter,
     strip_leading_report_chrome,
+    write_report,
 )
 from famed.vault_layout import DOCTOR_VISIT_PACKETS_DIRNAME, doctor_visit_packets_dir, person_dir
 
@@ -495,7 +496,7 @@ def write_doctor_visit_packet(
         "linked reports.\n\n"
         f"{body}\n"
     )
-    packet_path.write_text(content, encoding="utf-8")
+    write_report(packet_path, content)
 
     refresh_person_page(conn, vault_root, person_id)
     return packet_path

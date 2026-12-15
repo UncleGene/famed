@@ -28,7 +28,7 @@ from famed.report_consistency import (
 from famed.user_facts import load_user_history_updates
 from famed.vault_layout import person_dir
 
-_CompositeRefreshStep = Callable[..., Path]
+_CompositeRefreshStep = Callable[..., Path | None]
 
 
 def default_annotation_reference_db_path() -> Path:
@@ -56,7 +56,7 @@ def _refresh_medication_safety_alerts(
     *,
     ref_db_path: Path,
     findings_ledger_path: Path | None,
-) -> Path:
+) -> Path | None:
     # Deferred import: medication_safety_alerts -> medication_sync ->
     # dependent_reports would otherwise be a circular import at module load.
     from famed.medication_safety_alerts import write_medication_safety_alerts
@@ -194,7 +194,7 @@ def _refresh_composite_reports(
             )
         ]
 
-    return [
+    paths = [
         step(
             conn,
             vault_root,
@@ -204,6 +204,7 @@ def _refresh_composite_reports(
         )
         for step in _COMPOSITE_REFRESH_STEPS
     ]
+    return [path for path in paths if path is not None]
 
 
 def refresh_dna_dependent_reports(
@@ -395,7 +396,9 @@ def refresh_derived_reports_for_household(
 
     refresh_pending_review_reports(conn, root=vault_root.parent, vault_root=vault_root)
     for person_id in person_ids:
-        result[person_id].append(person_dir(vault_root, person_id) / "pending-review.md")
+        pending = person_dir(vault_root, person_id) / "pending-review.md"
+        if pending.exists():
+            result[person_id].append(pending)
     all_contradictions = []
     for person_id in person_ids:
         if person_is_stored(conn, person_id):

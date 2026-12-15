@@ -20,9 +20,11 @@ from famed.person_sync import (
     normalize_person_id,
     person_display_name,
     refresh_person_page,
+    remove_person_report,
 )
 from famed.record_tables import load_history_facts
 from famed.reference_cache import load_loinc_analyte_keys, load_loinc_classes, lookup_loinc_code
+from famed.report_rendering import drop_empty_sections, has_sections, write_report
 from famed.storage_contract import (
     AUDIT_LAB_DEDUPLICATED_ROW_RESTORED,
     AUDIT_LAB_INFERRED_LOINC_REPAIRED,
@@ -3004,9 +3006,7 @@ def render_lab_results_report(
         f"---\n{yaml_block}\n---\n",
         f"# Lab Results — {name}\n",
         f"[[{person_id}|← {name}]]\n",
-        f"_Newest draw: {newest_draw}. Its results lead each section; older results are grey._"
-        f" See [[{person_id}/flagged-for-discussion|flagged for discussion]]"
-        " for what to raise with a clinician.\n",
+        f"_Newest draw: {newest_draw}. Its results lead each section; older results are grey._\n",
     ]
     if source_remarks:
         lines.append("## Source Remarks\n")
@@ -3105,13 +3105,14 @@ def write_lab_results_report(
     """Write lab-results.md, or remove it when the person has no labs (ADR-031)."""
     trend_rows = build_lab_trends_from_db(conn, person_id)
     if not trend_rows:
-        _remove_inapplicable_report(conn, vault_root, person_id, "lab-results.md")
+        remove_person_report(conn, vault_root, person_id, "lab-results.md")
         return None, 0
     display_name = person_display_name(conn, person_id)
     reports_dir = person_dir(vault_root, person_id)
     reports_dir.mkdir(parents=True, exist_ok=True)
     report_path = reports_dir / "lab-results.md"
-    report_path.write_text(
+    write_report(
+        report_path,
         render_lab_results_report(
             person_id,
             trend_rows,
@@ -3119,7 +3120,6 @@ def write_lab_results_report(
             loinc_classes=lab_report_loinc_classes(vault_root),
             source_remarks=_lab_source_remarks(conn, person_id),
         ),
-        encoding="utf-8",
     )
     refresh_person_page(conn, vault_root, person_id)
     return report_path, len(trend_rows)
@@ -3383,14 +3383,6 @@ def render_flagged_for_discussion_report(
     return "\n".join(lines)
 
 
-def _remove_inapplicable_report(
-    conn: sqlite3.Connection, vault_root: Path, person_id: str, filename: str
-) -> None:
-    """Drop a report whose inputs are absent (ADR-031 section 4) and refresh the person page."""
-    (person_dir(vault_root, person_id) / filename).unlink(missing_ok=True)
-    refresh_person_page(conn, vault_root, person_id)
-
-
 def write_flagged_for_discussion_report(
     conn: sqlite3.Connection,
     vault_root: Path,
@@ -3401,22 +3393,25 @@ def write_flagged_for_discussion_report(
     )
     coronary_calcium_findings = _extract_coronary_calcium_findings(conn, person_id)
     if not trend_rows and not coronary_calcium_findings:
-        _remove_inapplicable_report(conn, vault_root, person_id, "flagged-for-discussion.md")
+        remove_person_report(conn, vault_root, person_id, "flagged-for-discussion.md")
         return None, 0
     display_name = person_display_name(conn, person_id)
 
     person_reports_dir = person_dir(vault_root, person_id)
     person_reports_dir.mkdir(parents=True, exist_ok=True)
-    report_path = person_reports_dir / "flagged-for-discussion.md"
-    report_path.write_text(
+    content = drop_empty_sections(
         render_flagged_for_discussion_report(
             person_id,
             trend_rows,
             display_name,
             coronary_calcium_findings=coronary_calcium_findings,
-        ),
-        encoding="utf-8",
+        )
     )
+    if not has_sections(content):
+        remove_person_report(conn, vault_root, person_id, "flagged-for-discussion.md")
+        return None, 0
+    report_path = person_reports_dir / "flagged-for-discussion.md"
+    write_report(report_path, content)
     refresh_person_page(conn, vault_root, person_id)
     return report_path, len(trend_rows)
 
@@ -3425,13 +3420,16 @@ def write_lab_conflicts_report(
     conn: sqlite3.Connection,
     vault_root: Path,
     person_id: str,
-) -> tuple[Path, int]:
+) -> tuple[Path | None, int]:
     conflict_rows = build_lab_conflicts_from_db(conn, person_id)
+    if not conflict_rows:
+        remove_person_report(conn, vault_root, person_id, "lab-conflicts.md")
+        return None, 0
 
     person_reports_dir = person_dir(vault_root, person_id)
     person_reports_dir.mkdir(parents=True, exist_ok=True)
     report_path = person_reports_dir / "lab-conflicts.md"
-    report_path.write_text(render_lab_conflicts_report(person_id, conflict_rows), encoding="utf-8")
+    write_report(report_path, render_lab_conflicts_report(person_id, conflict_rows))
     refresh_person_page(conn, vault_root, person_id)
     return report_path, len(conflict_rows)
 

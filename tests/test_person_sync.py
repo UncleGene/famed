@@ -587,15 +587,18 @@ def test_render_person_note_links_reports_in_the_person_folder(tmp_path: Path) -
     assert "[[lab-results|Lab results]]" in content
     assert "## Other reports\n\n- [[family-tree]]" in content
     assert "## Exports\n\n- `fhir-export.json`" in content
-    assert "- Genetics — _not applicable: no DNA imported_" in content
+    assert "Genetics" not in content
+    assert "## For the doctor" not in content
     assert "Records/" not in content
 
 
 def test_render_person_note_puts_front_matter_before_report_links(tmp_path: Path) -> None:
+    (tmp_path / "dummy_alice").mkdir()
+    (tmp_path / "dummy_alice" / "lab-results.md").write_text("# Labs\n", encoding="utf-8")
     content = render_person_note(tmp_path, _make_person())
 
     fm_end = content.index("---\n\n")
-    assert fm_end < content.index("## For the doctor")
+    assert fm_end < content.index("## Records")
 
 
 def test_write_person_page_regenerates_the_whole_page(tmp_path: Path) -> None:
@@ -608,7 +611,6 @@ def test_write_person_page_regenerates_the_whole_page(tmp_path: Path) -> None:
     content = page.read_text(encoding="utf-8")
     assert page == tmp_path / "dummy_alice" / "dummy_alice.md"
     assert "# Dummy Alice Updated" in content
-    assert "## For the doctor" in content
     assert "Generated from famed.db" in content
     assert "Hand-written line." not in content
     assert "## Notes" not in content
