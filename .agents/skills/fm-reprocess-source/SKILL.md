@@ -95,6 +95,11 @@ metadata:
   keywords; only stable document-type prefixes belong in deterministic
   routing.
 - Stop if any post-condition fails.
+- Compare the person's lab, medication, immunization and non-vital History
+  rows against the pre-run backup (vital rows legitimately change when a
+  parser fix is what the replay applies). Stop and report any removed or
+  rewritten row the reprocessing was not meant to change, with its cause,
+  before reprocessing another source.
 - Stop if a decision bundle fails checksum/member/person/selector/count
   preflight. Do not retry against working storage or edit the selector to force
   a match.
