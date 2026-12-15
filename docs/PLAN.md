@@ -39,7 +39,6 @@ Guardrails every importer and report must honor.
 | Legacy migration | A user-fact note deleted before its facts are proven in the DB | Check every note and copy against `famed.db` in one transaction; delete files only after commit |
 | History summary | Same-day screening aliases shown twice | Collapse narrow same-event aliases at render time; keep accepted facts |
 | Medication correction | Choosing `accept_import` in an interactive correction conflict clears the correction flag on every corrected prescription of that person, not only the conflicting drug | Limit the update to the conflicting medication's rows |
-| Lab import | Replaying HealthSummary archives adds a second identical row where the source repeats an observation at one timestamp (panel-level "Lab Interpretation", one absolute neutrophil count) | Decide whether identical same-source, same-timestamp observations are one reading |
 | History summary | A source vital entered in the wrong unit (weight recorded as 203 kg, BMI 61.6) widens the weight range | Correct or refute through `fm-correct-fact` once the user confirms |
 | Lab import | One retained source key shared by several imports, so the last import replaces the others' rows | Each archive member is its own `source_path`; record unmatched rows during note retirement, including different analytes with the same numeric value |
 | Test isolation | A test writes fixtures into the live processed tree | Writers resolve storage from an injected root; tests run from an unrelated CWD |
