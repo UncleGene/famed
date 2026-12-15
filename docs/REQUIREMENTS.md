@@ -826,11 +826,12 @@ The user reads every household member's generated reports on a phone, read-only,
 from a copy that is encrypted before it leaves the Mac.
 
 **Behavior:**
-- `fm-export-phone` renders all Markdown in every stored person's vault folder
-  (person page, reports, doctor-visit packets, review placeholders) to HTML,
-  dropping script-capable markup, packs it into one bundle, and encrypts
-  it with a household passphrase kept in the macOS Keychain. `fhir-export.json`
-  is not included.
+- `fm-export-phone` renders all Markdown in the vault folder of every stored
+  person who has at least one record (person page, reports, doctor-visit
+  packets, review placeholders) to HTML, dropping script-capable markup, packs
+  it into one bundle, and encrypts it with a household passphrase kept in the
+  macOS Keychain. `fhir-export.json` is not included. A person with no records
+  yet is left out.
 - The output folder holds only the static PWA, its host headers (`_headers`:
   no indexing, no referrer, bundle always revalidated) and the encrypted bundle;
   no readable health text, names or values. The export stops if the folder holds
@@ -849,7 +850,8 @@ from a copy that is encrypted before it leaves the Mac.
 **Key scenarios:** Rebuild after a new lab import → the phone shows the new
 values on next open, with no new passphrase. | Wrong passphrase → rejected, no
 content shown. | Passphrase missing from Keychain → the export stops and names
-the command that adds it. | Phone offline → last bundle opens.
+the command that adds it. | Phone offline → last bundle opens. | Member with no records → left
+out until the first record arrives; links to them show as plain text.
 
 **Acceptance:** Tests show no fixture health text or display name in any output
 file, an exact decrypt round trip in Python and in the browser decryption code,

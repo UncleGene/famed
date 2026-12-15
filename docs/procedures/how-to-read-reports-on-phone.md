@@ -3,7 +3,8 @@
 ## Goal
 
 Build an encrypted, read-only copy of every household member's reports that a
-phone browser can open (REQ-026, ADR-046).
+phone browser can open (REQ-026, ADR-046). Members with no records yet are left
+out until their first record arrives.
 
 ## One-time: set the passphrase
 

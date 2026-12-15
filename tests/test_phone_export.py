@@ -22,6 +22,7 @@ from famed.phone_export import (
     write_phone_export,
 )
 from famed.setup import SCHEMA_SQL
+from famed.user_facts import add_user_history_updates, ensure_user_fact_tables
 
 PASSPHRASE = "dummy-household-passphrase"
 SECRET_VALUE = "Dummy Analyte 4.25 mmol/L"
@@ -64,6 +65,11 @@ def household(tmp_path: Path) -> Iterator[tuple[sqlite3.Connection, Path]]:
             "# Packet\n\nSee [[lab-results]] and [[Records/dummy_alice/History/gone|old note]].\n",
             encoding="utf-8",
         )
+        ensure_user_fact_tables(conn)
+        add_user_history_updates(
+            conn, "dummy_alice", "2024-01-01", [{"description": "Dummy finding"}]
+        )
+        add_user_history_updates(conn, "dummy_bob", "2024-01-01", [{"description": "Dummy note"}])
         conn.commit()
         yield conn, vault
 
@@ -251,3 +257,35 @@ def test_export_ships_host_headers_that_keep_the_bundle_fresh_and_unindexed(
     assert "Referrer-Policy: no-referrer" in blocks["/*"]
     assert blocks[f"/{BUNDLE_FILENAME}"] == ["Cache-Control: no-cache"]
     assert blocks["/sw.js"] == ["Cache-Control: no-cache"]
+
+
+def test_person_without_records_gets_no_pages(
+    household: tuple[sqlite3.Connection, Path], tmp_path: Path
+) -> None:
+    conn, vault = household
+    store_person(
+        conn,
+        {
+            "person_id": "dummy_carol",
+            "display_name": "Dummy Carol",
+            "birth_year": 2000,
+            "sex": "female",
+            "relationships": [],
+        },
+    )
+    (vault / "dummy_carol").mkdir()
+    (vault / "dummy_carol" / "dummy_carol.md").write_text("# Dummy Carol\n", encoding="utf-8")
+    (vault / "dummy_alice" / "dummy_alice.md").write_text(
+        "# Dummy Alice\n\nSister: [[dummy_carol/dummy_carol|Carol]]\n", encoding="utf-8"
+    )
+    envelope = _export(conn, vault, tmp_path / "phone")
+
+    payload = decrypt_envelope(envelope, PASSPHRASE)
+    assert not [key for key in payload["pages"] if key.startswith("dummy_carol/")]
+    alice = payload["pages"]["dummy_alice/dummy_alice"]["html"]
+    assert 'class="missing-link"' in alice
+    assert "#/dummy_carol" not in alice
+    assert [person["path"] for person in payload["persons"]] == [
+        "dummy_alice/dummy_alice",
+        "dummy_bob/dummy_bob",
+    ]

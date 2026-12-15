@@ -20,7 +20,7 @@ metadata:
 - Do not use to share one person's records with someone else; that is a per-person export (ADR-010).
 
 # Inputs
-- Generated reports in the vault and persons in `famed.db` (paths per the project guide).
+- Generated reports in the vault and persons in `famed.db` (paths per the project guide). A person with no records of any kind is left out of the bundle.
 - The household passphrase in the macOS Keychain (service `famed`, account `FAMED_PHONE_PASSPHRASE`).
 
 # Procedure

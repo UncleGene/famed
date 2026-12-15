@@ -69,10 +69,38 @@ class PhoneExportResult:
     bundle_bytes: int
 
 
+# Tables whose rows are a person's records; a person with none has only empty
+# report shells, which the phone does not show.
+_RECORD_TABLES = (
+    "lab_results",
+    "medications",
+    "history_records",
+    "vitals",
+    "immunizations",
+    "dna_imports",
+    "user_history_updates",
+)
+
+
+def persons_with_records(conn: sqlite3.Connection) -> set[str]:
+    """The persons who have at least one record of any kind."""
+    existing = {
+        str(row[0]) for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    found: set[str] = set()
+    for table in _RECORD_TABLES:
+        if table in existing:
+            found.update(
+                str(row[0]) for row in conn.execute(f"SELECT DISTINCT person_id FROM {table}")
+            )
+    return found
+
+
 def collect_markdown(conn: sqlite3.Connection, vault_root: Path) -> dict[str, str]:
-    """Return every stored person's generated Markdown, keyed by vault path without `.md`."""
+    """Generated Markdown of every person with records, keyed by vault path without `.md`."""
     sources: dict[str, str] = {}
-    for person_id in sorted(load_persons(conn)):
+    with_records = persons_with_records(conn)
+    for person_id in sorted(set(load_persons(conn)) & with_records):
         folder = person_dir(vault_root, person_id)
         for path in sorted(folder.rglob("*.md")):
             key = path.relative_to(vault_root).with_suffix("").as_posix()
