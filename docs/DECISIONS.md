@@ -143,7 +143,10 @@ diagnosis across several documents with the same visit date.
   a correction on its own.
 - **Lab and medication facts:** the corrected row carries
   `source_type: user_correction` and follows ADR-003. All import paths check for
-  it before applying an incoming value. Audit events: `user_fact_corrected`,
+  it before applying an incoming value. A medication correction (or dated user
+  update) covers one treatment period: an incoming row matches it on person,
+  normalized name and type, unless both rows state a start date and the dates
+  differ — an earlier prescription of the same drug stays a separate fact. Audit events: `user_fact_corrected`,
   `skipped_user_correction`, `user_correction_revoked`.
 - **History facts:** the user *refutes* a fact. The identity is the
   whitespace/case-normalized label plus its recorded date (the record's event

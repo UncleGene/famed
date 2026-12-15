@@ -1030,30 +1030,40 @@ def _find_medications_from_other_sources(
     return matches
 
 
+def _text_or_none(value: object) -> str | None:
+    return None if value is None else str(value)
+
+
 def _find_user_corrected_medication(
     conn: sqlite3.Connection,
     person_id: str,
     name_key: str,
     medication_type: str,
+    start_date: str | None,
 ) -> tuple[str, str | None, str | None] | None:
     """Return (source_path, dose, frequency) for a matching user-authored medication row.
 
     Matches rows with ``source_type`` of ``'user_correction'`` or ``'user_update'`` so
     that dated user updates (REQ-024) receive the same re-import protection as explicit
-    corrections (REQ-023).
+    corrections (REQ-023). A correction covers the treatment period it was made on
+    (ADR-004): when both rows state a start date and the dates differ, the incoming
+    row is a different prescription of the same drug and is not matched.
     """
     rows = conn.execute(
         """
-        SELECT medication_name, source_path, dose, frequency FROM medications
+        SELECT medication_name, source_path, dose, frequency, start_date FROM medications
         WHERE person_id = ?
           AND medication_type = ?
           AND source_type IN ('user_correction', 'user_update')
         """,
         (person_id, medication_type),
     ).fetchall()
-    for medication_name, source_path, dose, frequency in rows:
-        if medication_name_key(medication_name) == name_key:
-            return (str(source_path or ""), dose, frequency)
+    for medication_name, source_path, dose, frequency, corrected_start in rows:
+        if medication_name_key(medication_name) != name_key:
+            continue
+        if start_date and corrected_start and str(start_date) != str(corrected_start):
+            continue
+        return (str(source_path or ""), dose, frequency)
     return None
 
 
@@ -1212,6 +1222,7 @@ def _rematerialize_orphaned_medication_facts(
                 person_id,
                 medication_name_key(str(medication.get("medication_name") or "")),
                 str(medication.get("medication_type") or "prescription"),
+                _text_or_none(medication.get("start_date")),
             )
             is not None
         ):
@@ -1301,7 +1312,9 @@ def replace_medications_for_source_path(
         med_type = str(medication.get("medication_type") or "prescription")
         name_key = medication_name_key(medication.get("medication_name"))
         med_name = str(medication.get("medication_name") or "")
-        corrected = _find_user_corrected_medication(conn, person_id, name_key, med_type)
+        corrected = _find_user_corrected_medication(
+            conn, person_id, name_key, med_type, _text_or_none(medication.get("start_date"))
+        )
         if corrected is not None:
             correction_source_path, corrected_dose, corrected_frequency = corrected
             if corrected_dose == medication.get("dose") and corrected_frequency == medication.get(

@@ -2228,6 +2228,53 @@ class TestUserCorrectionGuard:
             "processed",
         )
 
+    def test_correction_covers_only_its_own_treatment_period(self, tmp_path: Path) -> None:
+        """An earlier prescription of the same drug, with its own start date, is a
+        separate fact; a correction to the current prescription must not swallow it."""
+        conn = _db(tmp_path)
+        conn.execute("INSERT INTO persons (id) VALUES ('dummy_alice')")
+        conn.execute(
+            """
+            INSERT INTO medications (
+                id, person_id, medication_name, medication_type, dose, frequency,
+                status, start_date, source_type, source_path
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "med-corrected-id",
+                "dummy_alice",
+                "Dummydrug 10 mg tablet",
+                "prescription",
+                "10 mg",
+                "once daily",
+                "active",
+                "2020-05-01",
+                "user_correction",
+                "data/processed/dummy_alice/Medications/current.txt",
+            ),
+        )
+        earlier = _med_row(name="Dummydrug 10 mg tablet", dose="10 mg")
+        earlier.update(frequency="twice daily", status="aborted", start_date="2019-01-01")
+        restated = _med_row(name="Dummydrug 10 mg tablet", dose="10 mg")
+        restated.update(frequency="twice daily", start_date="2020-05-01")
+        undated = _med_row(name="Dummydrug 10 mg tablet", dose="10 mg")
+        undated.update(frequency="twice daily")
+
+        inserted, skipped = replace_medications_for_source_path(
+            conn,
+            "data/processed/dummy_alice/Medications/older.txt",
+            [earlier, restated, undated],
+        )
+
+        assert (inserted, skipped) == (1, 2)
+        rows = conn.execute(
+            "SELECT frequency, start_date, source_type FROM medications ORDER BY start_date"
+        ).fetchall()
+        assert rows == [
+            ("twice daily", "2019-01-01", "manual"),
+            ("once daily", "2020-05-01", "user_correction"),
+        ]
+
 
 # ---------------------------------------------------------------------------
 # medication-conflicts.md report
