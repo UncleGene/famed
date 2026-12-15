@@ -638,6 +638,14 @@ def _strip_history_section_footnotes(section: str) -> str:
         cleaned,
         flags=re.IGNORECASE,
     )
+    # A date-ranged export closes each section with its reporting period, which some
+    # documents glue straight onto the last date ("7/2/2021from 06/05/2021 to ...").
+    cleaned = re.sub(
+        r"(?<![A-Za-z])from\s+\d{1,2}/\d{1,2}/\d{4}\s+to\s+\d{1,2}/\d{1,2}/\d{4}\s*$",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
     return " ".join(cleaned.split()).strip()
 
 

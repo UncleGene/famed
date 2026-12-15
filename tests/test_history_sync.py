@@ -2326,6 +2326,24 @@ def test_extract_history_facts_parses_active_problems_and_undated_visit_diagnose
     assert "PCO (posterior capsular opacification), bilateral" in descriptions
 
 
+def test_extract_history_facts_drops_the_reporting_period_footer() -> None:
+    """A document's "from <date> to <date>" footer is not part of its last problem."""
+    document = _review_document(
+        (
+            "Active Problems",
+            "Problem Noted Date Diagnosed Date Dummy condition 08/20/2020 "
+            "Second dummy condition 04/21/2018 11/21/2019 from 06/05/2021 to 12/15/2021",
+        ),
+    )
+
+    facts = extract_structured_history_facts(document, event_date="2021-12-15")
+
+    assert [(fact["description"], fact["recorded_date"]) for fact in facts] == [
+        ("Dummy condition", "2020-08-20"),
+        ("Second dummy condition", "2018-04-21"),
+    ]
+
+
 def test_extract_history_facts_keeps_concatenated_visit_diagnoses_together() -> None:
     document = _review_document(
         (
