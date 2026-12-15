@@ -194,9 +194,13 @@ metadata:
    - `relevance`: `administrative` for visit and encounter entries, billing or
      encounter-reason codes with no clinical content (preprocedural lab
      encounter, "other specified postprocedural states", screening-encounter
-     codes duplicated by a result), coverage or scheduling outcomes, and
+     codes duplicated by a result, an abnormality code that names neither
+     what is abnormal nor where, such as "abnormal finding of diagnostic
+     imaging"), coverage or scheduling outcomes, and
      provider or care-team details; otherwise `clinical`. A finding, a result,
-     a decision a clinician made or a risk factor is always `clinical`.
+     a decision a clinician made or a risk factor is always `clinical`, and so
+     is an abnormal result that names its organ or site ("abnormal CT scan" of
+     the chest, "nonspecific abnormal finding of lung field").
    - `finding` (optional): a short name for the single finding the
      description states, given only when another description states the same
      finding in other words (`Tubular adenoma — rectum` for both "Rectal
