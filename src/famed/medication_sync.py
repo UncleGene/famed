@@ -1040,8 +1040,8 @@ def _find_user_corrected_medication(
     name_key: str,
     medication_type: str,
     start_date: str | None,
-) -> tuple[str, str | None, str | None] | None:
-    """Return (source_path, dose, frequency) for a matching user-authored medication row.
+) -> tuple[str, str | None, str | None, str] | None:
+    """Return (source_path, dose, frequency, id) for a matching user-authored medication row.
 
     Matches rows with ``source_type`` of ``'user_correction'`` or ``'user_update'`` so
     that dated user updates (REQ-024) receive the same re-import protection as explicit
@@ -1051,19 +1051,19 @@ def _find_user_corrected_medication(
     """
     rows = conn.execute(
         """
-        SELECT medication_name, source_path, dose, frequency, start_date FROM medications
+        SELECT medication_name, source_path, dose, frequency, start_date, id FROM medications
         WHERE person_id = ?
           AND medication_type = ?
           AND source_type IN ('user_correction', 'user_update')
         """,
         (person_id, medication_type),
     ).fetchall()
-    for medication_name, source_path, dose, frequency, corrected_start in rows:
+    for medication_name, source_path, dose, frequency, corrected_start, row_id in rows:
         if medication_name_key(medication_name) != name_key:
             continue
         if start_date and corrected_start and str(start_date) != str(corrected_start):
             continue
-        return (str(source_path or ""), dose, frequency)
+        return (str(source_path or ""), dose, frequency, str(row_id))
     return None
 
 
@@ -1316,7 +1316,7 @@ def replace_medications_for_source_path(
             conn, person_id, name_key, med_type, _text_or_none(medication.get("start_date"))
         )
         if corrected is not None:
-            correction_source_path, corrected_dose, corrected_frequency = corrected
+            correction_source_path, corrected_dose, corrected_frequency, corrected_id = corrected
             if corrected_dose == medication.get("dose") and corrected_frequency == medication.get(
                 "frequency"
             ):
@@ -1366,11 +1366,11 @@ def replace_medications_for_source_path(
                 )
                 skipped += 1
                 continue
-            # accept_import or revoke_and_import: clear the correction flag
+            # accept_import or revoke_and_import: clear this medication's correction flag
             conn.execute(
-                "UPDATE medications SET source_type = 'manual' WHERE person_id = ? "
-                "AND medication_type = ? AND source_type = 'user_correction'",
-                (person_id, med_type),
+                "UPDATE medications SET source_type = 'manual' WHERE id = ? "
+                "AND source_type = 'user_correction'",
+                (corrected_id,),
             )
             if choice == "revoke_and_import":
                 log_audit_event(

@@ -2275,6 +2275,36 @@ class TestUserCorrectionGuard:
             ("once daily", "2020-05-01", "user_correction"),
         ]
 
+    def test_accept_import_clears_only_the_conflicting_correction(self, tmp_path: Path) -> None:
+        conn = _db(tmp_path)
+        conn.execute("INSERT INTO persons (id) VALUES ('dummy_alice')")
+        for row_id, name in (("med-a", "Dummydrug A"), ("med-b", "Dummydrug B")):
+            conn.execute(
+                """
+                INSERT INTO medications (
+                    id, person_id, medication_name, medication_type, dose, frequency,
+                    status, source_type, source_path
+                ) VALUES (?, 'dummy_alice', ?, 'prescription', '20 mg', 'daily', 'active',
+                          'user_correction', 'data/processed/dummy_alice/Medications/a.txt')
+                """,
+                (row_id, name),
+            )
+
+        replace_medications_for_source_path(
+            conn,
+            "data/processed/dummy_alice/Medications/b.txt",
+            [_med_row(name="Dummydrug A", dose="10 mg")],
+            non_interactive=False,
+            conflict_resolver=lambda *_args: "accept_import",
+        )
+
+        flags = dict(
+            conn.execute(
+                "SELECT id, source_type FROM medications WHERE id IN ('med-a', 'med-b')"
+            ).fetchall()
+        )
+        assert flags == {"med-a": "manual", "med-b": "user_correction"}
+
 
 # ---------------------------------------------------------------------------
 # medication-conflicts.md report
