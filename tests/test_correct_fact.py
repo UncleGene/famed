@@ -11,6 +11,7 @@ from famed.correct_fact import (
     _USER_CORRECTION_SOURCE,
     CorrectFactError,
     apply_history_refutation,
+    apply_history_value_correction,
     apply_lab_correction,
     apply_medication_correction,
     revoke_history_refutation,
@@ -1342,3 +1343,81 @@ def test_reimported_history_respects_refutation(tmp_path: Path) -> None:
 
     assert _facts(conn, source) == ["Synthetic finding"]
     assert _facts(conn, source, "refuted") == ["Synthetic condition"]
+
+
+def _vital(value: str, unit: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "description": "Weight",
+            "category": "vital_sign",
+            "recorded_date": "2099-02-01",
+            "value": value,
+            "unit": unit,
+        }
+    ]
+
+
+def _accepted_values(conn: sqlite3.Connection, source_path: str) -> list[tuple[Any, ...]]:
+    record = load_history_record(conn, source_path, "2099-03-01")
+    assert record is not None
+    return [
+        (f["value"], f["unit"], bool(f.get("user_corrected"))) for f in record["accepted_facts"]
+    ]
+
+
+def test_history_vital_correction_replaces_value_survives_reimport_and_revokes(
+    tmp_path: Path,
+) -> None:
+    from famed.history_sync import accept_history_candidates
+
+    conn = _make_db()
+    _write_person_note(tmp_path)
+    source = _write_history_review(conn, "data/processed/a.xml", _vital("150", "kg"))
+    apply_history_refutation(
+        conn, tmp_path, "dummy_alice", "Weight", "2099-02-01", reason="unit entry error"
+    )
+    assert _accepted_values(conn, source) == []
+
+    apply_history_value_correction(
+        conn, tmp_path, "dummy_alice", "Weight", "2099-02-01", "150", "lb", reason="was lb"
+    )
+
+    assert _accepted_values(conn, source) == [("150", "lb", True)]
+    assert _facts(conn, source, "refuted") == ["Weight"]
+    assert conn.execute(
+        "SELECT corrected_value, corrected_unit FROM history_refutations"
+    ).fetchall() == [("150", "lb")]
+    report = (tmp_path / "dummy_alice" / "medical-history-summary.md").read_text("utf-8")
+    assert "68 kg" in report
+
+    accept_history_candidates(
+        conn=conn,
+        vault_root=tmp_path,
+        person_id="dummy_alice",
+        source_path=source,
+        event_date="2099-03-01",
+        accepted_rows=_vital("150", "kg"),
+    )
+    assert _accepted_values(conn, source) == [("150", "lb", True)]
+
+    revoke_history_refutation(conn, tmp_path, "dummy_alice", "Weight", "2099-02-01", reason="x")
+    assert _accepted_values(conn, source) == [("150", "kg", False)]
+    assert _facts(conn, source, "refuted") == []
+
+
+def test_history_value_correction_only_for_vital_signs(tmp_path: Path) -> None:
+    conn = _make_db()
+    _write_history_review(conn, "data/processed/a.xml", _fact("Synthetic condition", "2099-02-01"))
+
+    with pytest.raises(CorrectFactError, match="not a vital sign"):
+        apply_history_value_correction(
+            conn,
+            tmp_path,
+            "dummy_alice",
+            "Synthetic condition",
+            "2099-02-01",
+            "1",
+            None,
+            reason="x",
+        )
+    assert conn.execute("SELECT COUNT(*) FROM history_refutations").fetchone() == (0,)

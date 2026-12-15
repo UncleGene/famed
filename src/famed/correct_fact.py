@@ -35,7 +35,7 @@ from famed.dependent_reports import (
 from famed.history_sync import (
     _refresh_history_pending_review,
     apply_history_refutations,
-    history_fact_exists,
+    history_facts_matching,
     write_medical_history_summary_report,
 )
 from famed.medication_sync import (
@@ -635,21 +635,80 @@ def apply_history_refutation(
     date moves out of ``accepted_facts`` and so out of every report, now and on
     later reprocess or rebuild, until revoked. Retained sources are untouched.
     """
+    return _store_history_refutation(
+        conn,
+        vault_root,
+        person_id,
+        description,
+        recorded_date,
+        reason=reason,
+        actor=actor,
+    )
+
+
+def apply_history_value_correction(
+    conn: sqlite3.Connection,
+    vault_root: Path,
+    person_id: str,
+    description: str,
+    recorded_date: str,
+    value: str,
+    unit: str | None,
+    *,
+    reason: str,
+    actor: str = "user",
+) -> dict[str, Any]:
+    """Replace the value and unit of a history vital sign by exact label and date.
+
+    Every matching source fact stays recorded as refuted and the reports show a
+    copy with the user's value instead, now and on later reprocess or rebuild,
+    until revoked. Only vital-sign facts carry a correctable measurement.
+    """
+    return _store_history_refutation(
+        conn,
+        vault_root,
+        person_id,
+        description,
+        recorded_date,
+        reason=reason,
+        actor=actor,
+        corrected=(value, unit),
+    )
+
+
+def _store_history_refutation(
+    conn: sqlite3.Connection,
+    vault_root: Path,
+    person_id: str,
+    description: str,
+    recorded_date: str,
+    *,
+    reason: str,
+    actor: str,
+    corrected: tuple[str, str | None] | None = None,
+) -> dict[str, Any]:
     key = history_refutation_key(description, recorded_date)
-    if not history_fact_exists(conn, person_id, key):
+    matches = history_facts_matching(conn, person_id, key)
+    if not matches:
         raise CorrectFactError(
             f"no history fact {description!r} dated {recorded_date} for person {person_id!r}"
         )
-    added = add_history_refutation(
-        conn,
-        person_id,
-        {
-            "description": description,
-            "recorded_date": recorded_date,
-            "reason": reason,
-            "refuted_at": date.today().isoformat(),
-        },
-    )
+    if corrected is not None and any(f.get("category") != "vital_sign" for f in matches):
+        raise CorrectFactError(
+            f"history fact {description!r} dated {recorded_date} is not a vital sign; "
+            "only a vital sign's value can be corrected, other facts can be refuted"
+        )
+    refutation = {
+        "description": description,
+        "recorded_date": recorded_date,
+        "reason": reason,
+        "refuted_at": date.today().isoformat(),
+    }
+    if corrected is not None:
+        refutation["corrected_value"] = corrected[0]
+        if corrected[1]:
+            refutation["corrected_unit"] = corrected[1]
+    added = add_history_refutation(conn, person_id, refutation)
     if not added:
         return {
             "person_id": person_id,
@@ -665,8 +724,13 @@ def apply_history_refutation(
         source_path=_USER_CORRECTION_SOURCE,
         status=STATE_PROCESSED,
         message=(
-            f"user refuted history fact {description!r} dated {recorded_date}; "
-            f"reason: {reason}; actor: {actor}"
+            (
+                f"user corrected history fact {description!r} dated {recorded_date} "
+                f"to {' '.join(v for v in corrected if v)}"
+                if corrected is not None
+                else f"user refuted history fact {description!r} dated {recorded_date}"
+            )
+            + f"; reason: {reason}; actor: {actor}"
         ),
     )
     changed_records = _regenerate_history_reports(conn, vault_root, person_id)

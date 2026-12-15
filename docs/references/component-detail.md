@@ -137,7 +137,7 @@ isolated target from scratch. When authority replay is requested, an ordered sta
 ordinary sources copies every user-authored fact from the read-only source DB
 (ADR-045): dated `user_update` rows, then active `user_correction` rows
 (ADR-004), plus `user_history_updates` and `history_refutations`. It applies the
-refutations to the rebuilt History records and
+refutations and vital-sign corrections to the rebuilt History records and
 refreshes affected reports after the overlay transaction. A non-DNA issue
 audit stops at this boundary and uses targeted read-only comparisons for its
 named tables and vault paths; it explicitly excludes DNA tables, Genes

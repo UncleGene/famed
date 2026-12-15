@@ -146,7 +146,15 @@ SEMANTIC_COLUMNS = {
         "recorded_date",
         "details",
     ),
-    "history_refutations": ("person_id", "description", "recorded_date", "reason", "refuted_at"),
+    "history_refutations": (
+        "person_id",
+        "description",
+        "recorded_date",
+        "reason",
+        "refuted_at",
+        "corrected_value",
+        "corrected_unit",
+    ),
     "lab_source_remarks": ("person_id", "source_path", "test_name", "remark", "recorded_at"),
 }
 AUTHORITY_COLUMNS = {

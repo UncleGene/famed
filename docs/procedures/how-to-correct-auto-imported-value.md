@@ -2,7 +2,7 @@
 
 ## Goal
 
-Safely override a wrong persisted lab or medication fact, or refute an unsupported history diagnosis, while preserving provenance and re-import protection.
+Safely override a wrong persisted lab or medication fact or a history vital sign, or refute an unsupported history diagnosis, while preserving provenance and re-import protection.
 
 ## Use this when
 
@@ -10,6 +10,8 @@ Safely override a wrong persisted lab or medication fact, or refute an unsupport
 - A medication dose or frequency is wrong in the current record.
 - You want the corrected value to remain authoritative across future re-imports of the same source.
 - A source asserts a diagnosis with no basis (refute it by label and date; see ADR-004).
+- A history vital sign was recorded in the wrong unit or with a wrong value
+  (correct its value and unit by label and date; see ADR-004).
 
 ## User-facing path
 
@@ -21,6 +23,10 @@ Use fm-correct-fact to correct dummy_alice's Glucose value on 2024-01-15 to 88 m
 
 ```text
 Use fm-correct-fact to refute dummy_alice's "Synthetic condition" dated 2024-01-15 because no evidence supports it.
+```
+
+```text
+Use fm-correct-fact to correct dummy_alice's Weight on 2024-01-15 to 150 lb because the clinic entered pounds as kilograms.
 ```
 
 The skill should show the current persisted value, the proposed replacement, and the reason before it applies anything.

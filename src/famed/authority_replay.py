@@ -97,10 +97,14 @@ _TABLES = {
 }
 
 
-def _read_source(source_db: Path) -> tuple[list[UserRow], dict[str, list[tuple[Any, ...]]]]:
-    """Read user rows (updates before corrections) and the user-fact tables."""
+def _read_source(source_db: Path) -> tuple[list[UserRow], dict[str, list[dict[str, Any]]]]:
+    """Read user rows (updates before corrections) and the user-fact tables.
+
+    Table rows are keyed by column name, so a source created before a column
+    was added still copies into the current schema.
+    """
     rows: list[UserRow] = []
-    tables: dict[str, list[tuple[Any, ...]]] = {}
+    tables: dict[str, list[dict[str, Any]]] = {}
     try:
         with sqlite3.connect(f"file:{source_db}?mode=ro", uri=True) as conn:
             conn.row_factory = sqlite3.Row
@@ -117,7 +121,7 @@ def _read_source(source_db: Path) -> tuple[list[UserRow], dict[str, list[tuple[A
             }
             for table in USER_FACT_TABLES:
                 tables[table] = (
-                    [tuple(row) for row in conn.execute(f"SELECT * FROM {table}")]
+                    [dict(row) for row in conn.execute(f"SELECT * FROM {table}")]
                     if table in existing
                     else []
                 )
@@ -194,10 +198,10 @@ def replay_authority_overlays(
     medication_person_ids = {
         str(r.values["person_id"]) for r in rows if r.category == "medications"
     }
-    history_person_ids = {str(values[0]) for values in tables["user_history_updates"]}
-    refutation_person_ids = {str(values[0]) for values in tables["history_refutations"]}
+    history_person_ids = {str(values["person_id"]) for values in tables["user_history_updates"]}
+    refutation_person_ids = {str(values["person_id"]) for values in tables["history_refutations"]}
     # Lab source remarks render in lab-results.md, so their people refresh lab reports.
-    lab_person_ids |= {str(values[0]) for values in tables["lab_source_remarks"]}
+    lab_person_ids |= {str(values["person_id"]) for values in tables["lab_source_remarks"]}
     affected_person_ids = (
         lab_person_ids | medication_person_ids | history_person_ids | refutation_person_ids
     )
@@ -231,9 +235,11 @@ def replay_authority_overlays(
                 )
         for table, table_rows in tables.items():
             if table_rows:
-                placeholders = ", ".join("?" for _ in table_rows[0])
+                columns = list(table_rows[0])
                 conn.executemany(
-                    f"INSERT OR REPLACE INTO {table} VALUES ({placeholders})", table_rows
+                    f"INSERT OR REPLACE INTO {table} ({', '.join(columns)}) "
+                    f"VALUES ({', '.join('?' for _ in columns)})",
+                    [tuple(row[column] for column in columns) for row in table_rows],
                 )
 
         for person_id in sorted(refutation_person_ids):

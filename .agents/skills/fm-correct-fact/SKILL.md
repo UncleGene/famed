@@ -1,6 +1,6 @@
 ---
 name: fm-correct-fact
-description: Apply or revoke a user-directed correction on a persisted lab result or medication row, or refute an unsupported history fact (diagnosis/finding) by label and date. The correction becomes the highest-authority value (ADR-004) and is preserved across all subsequent re-imports of the originating source. Revocation restores source authority.
+description: Apply or revoke a user-directed correction on a persisted lab result or medication row, refute an unsupported history fact (diagnosis/finding) by label and date, or correct a history vital sign's value and unit. The correction becomes the highest-authority value (ADR-004) and is preserved across all subsequent re-imports of the originating source. Revocation restores source authority.
 metadata:
   reasoning_class: medium
   category: business-logic
@@ -18,6 +18,8 @@ Use this skill when the user wants to:
 - Correct an imported lab value, unit, medication dose, or frequency that is wrong in the vault or DB
 - Refute a history fact (e.g. a diagnosis a source asserts without basis) so it
   leaves the history summary, doctor-visit packet, advisory, and FHIR export
+- Correct a history vital sign (weight, BMI, blood pressure) recorded in the
+  wrong unit or with a wrong value
 - Revoke a previously applied correction or refutation to restore source authority
 - Confirm that a user-corrected value survives subsequent re-imports of the originating source
 - Resolve a source-cited medication dose/frequency contradiction surfaced during
@@ -39,7 +41,10 @@ Do not use this skill for reprocessing a retained source file (use `fm-reprocess
 - **Corrected values**:
   - Labs: `value` (numeric), optionally `unit`
   - Medications: `dose` and/or `frequency` (at least one required)
-  - History: none — a history fact can only be refuted, not edited
+  - History: none for a refutation. A vital sign (weight, BMI, blood pressure
+    and the like) may instead take a corrected `value` and `unit`, for example a
+    reading the clinic entered in the wrong unit; other history facts can only
+    be refuted
 - **Reason**: plain-language explanation, required for audit trail
 - **Pending contradiction evidence** when applicable: disagreeing axis, candidate
   values, and retained source paths from `medication-conflicts.md`
@@ -103,6 +108,15 @@ Do not use this skill for reprocessing a retained source file (use `fm-reprocess
      --recorded-date <YYYY-MM-DD> \
      --reason "<reason>"
 
+   # Correct a history vital sign's value and unit (revoke as for a refutation)
+   python scripts/correct_fact.py \
+     --category history --action apply \
+     --person-id <person_id> \
+     --description "<exact label, e.g. Weight>" \
+     --recorded-date <YYYY-MM-DD> \
+     --value <number> --unit "<unit>" \
+     --reason "<reason>"
+
    # Revoke a medication correction
    python scripts/correct_fact.py \
      --category medications --action revoke \
@@ -123,13 +137,13 @@ Do not use this skill for reprocessing a retained source file (use `fm-reprocess
 
 6. **Report the outcome.** Show the user:
    - Confirmation of old → new values (or revocation of old correction)
-   - Which reports were regenerated (`lab-results.md`, `lab-conflicts.md`, or `current-medications.md`, `medication-conflicts.md`, or for history `medical-history-summary.md`, history dependents, and `fhir-export.json`); history refutations also report how many History records moved the fact to `refuted_facts`
+   - Which reports were regenerated (`lab-results.md`, `lab-conflicts.md`, or `current-medications.md`, `medication-conflicts.md`, or for history `medical-history-summary.md`, history dependents, and `fhir-export.json`); history refutations and vital corrections also report how many History records changed
    - The audit event that was logged (`user_fact_corrected` or `user_correction_revoked`)
    - The backup taken before the write (`data/backups/famed-<stamp>.db`) and the
      refreshed export `data/exports/<person_id>-user-facts.md`; corrections and
      refutations live only in `famed.db` (ADR-045)
 
-7. **Inform user about re-import behaviour.** After apply: "The corrected value will be preserved if the originating source is re-imported; any conflicting import value will be skipped with a `skipped_user_correction` audit event." For a history refutation: "Any source asserting this label on this date, including future exports, is kept out of accepted facts and reports; it stays recorded as refuted on its History record in `famed.db` and is listed in the person's user-facts export. Existing doctor-visit packets are dated snapshots — generate a new one." After revoke: "Source authority is restored; the next re-import of the originating source will apply its value normally and may reopen a source contradiction."
+7. **Inform user about re-import behaviour.** After apply: "The corrected value will be preserved if the originating source is re-imported; any conflicting import value will be skipped with a `skipped_user_correction` audit event." For a history refutation: "Any source asserting this label on this date, including future exports, is kept out of accepted facts and reports; it stays recorded as refuted on its History record in `famed.db` and is listed in the person's user-facts export. Existing doctor-visit packets are dated snapshots — generate a new one." For a history vital correction: "Reports show your value and unit for this label and date from any source, now and after re-imports or rebuilds; the source reading stays recorded as refuted." After revoke: "Source authority is restored; the next re-import of the originating source will apply its value normally and may reopen a source contradiction."
 
 # Skeptic pass
 
@@ -137,6 +151,8 @@ Do not use this skill for reprocessing a retained source file (use `fm-reprocess
 - Is there an existing `user_correction` row? If so, confirm whether the user wants to update it or this is a mistake.
 - Does the reason string meet minimum quality (not empty, not a single word)? Prompt for elaboration if needed.
 - Is the person_id a known person in `famed.db`? If not, flag and stop.
+- For a history vital correction: the value and unit come from the user, never
+  from inference; show the source value and its unit next to the proposed one.
 - For a history refutation: the user's judgement that a fact is unsupported is
   the authority — but surface any local evidence that does support it (e.g. the
   diagnosis-support review in `medical-history-summary.md`) before confirming.

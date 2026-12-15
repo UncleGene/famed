@@ -1165,27 +1165,54 @@ def _partition_refuted_facts(
     *,
     note_date: str,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    keys = {history_refutation_key(r["description"], r["recorded_date"]) for r in refutations}
+    """Split facts into accepted and refuted by the user's refutations (ADR-004).
+
+    A refutation carrying ``corrected_value`` keeps the source fact refuted and
+    accepts a copy with the user's value and unit, marked ``user_corrected``.
+    Earlier corrected copies are dropped first, so re-partitioning is idempotent
+    and a revoked correction restores the source value.
+    """
+    by_key = {history_refutation_key(r["description"], r["recorded_date"]): r for r in refutations}
     accepted: list[dict[str, Any]] = []
     refuted: list[dict[str, Any]] = []
+    corrected: list[dict[str, Any]] = []
     for fact in facts:
+        if fact.get("user_corrected"):
+            continue
         key = history_refutation_key(
             str(fact.get("description") or ""), fact.get("recorded_date") or note_date
         )
-        (refuted if key in keys else accepted).append(fact)
-    return accepted, refuted
+        refutation = by_key.get(key)
+        if refutation is None:
+            accepted.append(fact)
+            continue
+        refuted.append(fact)
+        if refutation.get("corrected_value") is not None:
+            corrected.append(
+                {
+                    **fact,
+                    "value": refutation["corrected_value"],
+                    "unit": refutation.get("corrected_unit"),
+                    "user_corrected": True,
+                }
+            )
+    # Corrected copies follow the source facts, so a repeated pass keeps the order.
+    return [*accepted, *corrected], refuted
 
 
-def history_fact_exists(conn: sqlite3.Connection, person_id: str, key: tuple[str, str]) -> bool:
-    """Whether any accepted History record holds a fact with this refutation key."""
+def history_facts_matching(
+    conn: sqlite3.Connection, person_id: str, key: tuple[str, str]
+) -> list[dict[str, Any]]:
+    """Source facts of accepted History records that carry this refutation key."""
+    matches: list[dict[str, Any]] = []
     for status in ("accepted", "refuted"):
         for record, fact in load_history_facts(conn, person_id, status=status):
-            if record["verification_status"] != "accepted":
+            if record["verification_status"] != "accepted" or fact.get("user_corrected"):
                 continue
             fact_date = fact.get("recorded_date") or record["event_date"] or ""
             if history_refutation_key(str(fact.get("description") or ""), fact_date) == key:
-                return True
-    return False
+                matches.append(fact)
+    return matches
 
 
 def apply_history_refutations(conn: sqlite3.Connection, person_id: str) -> int:

@@ -279,3 +279,100 @@ def test_overlay_refuses_a_source_that_still_cites_legacy_notes(tmp_path: Path) 
     target_db = _database(tmp_path / "target.db")
     with sqlite3.connect(target_db) as conn, pytest.raises(ReprocessError, match="migrate"):
         replay_authority_overlays(source_db=source_db, target_vault=tmp_path / "t", conn=conn)
+
+
+def test_overlay_replays_a_vital_correction_from_a_source_without_correction_columns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _disable_reports(monkeypatch)
+    source_db = _database(tmp_path / "old-source.db")
+    with sqlite3.connect(source_db) as conn:
+        conn.execute("DROP TABLE history_refutations")
+        conn.execute(
+            "CREATE TABLE history_refutations (person_id TEXT NOT NULL, description TEXT NOT "
+            "NULL, recorded_date TEXT NOT NULL, reason TEXT, refuted_at TEXT, "
+            "PRIMARY KEY (person_id, description, recorded_date)) WITHOUT ROWID"
+        )
+        conn.execute(
+            "INSERT INTO history_refutations VALUES (?, 'Synthetic condition', '2099-02-01', "
+            "'unsupported', '2099-03-01')",
+            (PERSON,),
+        )
+    target_db = _database(tmp_path / "target.db")
+    target_vault = tmp_path / "target-vault"
+    _write_person(target_vault)
+    source_path = f"data/processed/{PERSON}/History/visit.xml"
+
+    with sqlite3.connect(target_db) as conn:
+        replace_history_record(
+            conn,
+            {
+                "source_path": source_path,
+                "event_date": "2099-02-01",
+                "person_id": PERSON,
+                "verification_status": "accepted",
+            },
+            accepted=[
+                {"description": "Synthetic condition", "category": "diagnosis"},
+                {"description": "Weight", "category": "vital_sign", "value": "70", "unit": "kg"},
+            ],
+        )
+        replay_authority_overlays(source_db=source_db, target_vault=target_vault, conn=conn)
+        add_history_refutation(
+            conn,
+            PERSON,
+            {
+                "description": "Weight",
+                "recorded_date": "2099-02-01",
+                "corrected_value": "70",
+                "corrected_unit": "lb",
+            },
+        )
+        conn.commit()
+
+    corrected_source = tmp_path / "corrected-source.db"
+    with sqlite3.connect(target_db) as src, sqlite3.connect(corrected_source) as dst:
+        src.backup(dst)
+    rebuilt_db = _database(tmp_path / "rebuilt.db")
+    with sqlite3.connect(rebuilt_db) as conn:
+        replace_history_record(
+            conn,
+            {
+                "source_path": source_path,
+                "event_date": "2099-02-01",
+                "person_id": PERSON,
+                "verification_status": "accepted",
+            },
+            accepted=[
+                {"description": "Weight", "category": "vital_sign", "value": "70", "unit": "kg"}
+            ],
+        )
+        replay_authority_overlays(source_db=corrected_source, target_vault=target_vault, conn=conn)
+        record = load_history_record(conn, source_path, "2099-02-01")
+
+    assert record is not None
+    assert [(f["value"], f["unit"]) for f in record["accepted_facts"]] == [("70", "lb")]
+    assert [(f["value"], f["unit"]) for f in record["refuted_facts"]] == [("70", "kg")]
+
+
+def test_read_only_connection_reads_refutations_of_an_unmigrated_database(tmp_path: Path) -> None:
+    from famed.user_facts import load_history_refutations
+
+    db = _database(tmp_path / "old.db")
+    with sqlite3.connect(db) as conn:
+        conn.execute("DROP TABLE history_refutations")
+        conn.execute(
+            "CREATE TABLE history_refutations (person_id TEXT NOT NULL, description TEXT NOT "
+            "NULL, recorded_date TEXT NOT NULL, reason TEXT, refuted_at TEXT, "
+            "PRIMARY KEY (person_id, description, recorded_date)) WITHOUT ROWID"
+        )
+        conn.execute(
+            "INSERT INTO history_refutations VALUES (?, 'Synthetic condition', '2099-02-01', "
+            "NULL, NULL)",
+            (PERSON,),
+        )
+
+    with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+        assert load_history_refutations(conn, PERSON) == [
+            {"description": "Synthetic condition", "recorded_date": "2099-02-01"}
+        ]

@@ -38,7 +38,7 @@ Guardrails every importer and report must honor.
 | Medication import | Export date taken as list currency | Judge a list by its drugs' start dates, never by archive or import date (ADR-041) |
 | Legacy migration | A user-fact note deleted before its facts are proven in the DB | Check every note and copy against `famed.db` in one transaction; delete files only after commit |
 | History summary | One finding restated several ways on one day renders as several lines | The interpreter names the shared finding in its tag; no render-time phrase matching (ADR-018) |
-| History summary | A source vital entered in the wrong unit widens the snapshot range | Refute it through `fm-correct-fact` once the user confirms; never drop it silently |
+| History summary | A source vital entered in the wrong unit widens the snapshot range | Correct its value and unit through `fm-correct-fact` once the user confirms (ADR-004); never drop it silently |
 | Retained-source replay | A replay silently removes or rewrites rows outside the category being fixed | Compare the person's rows in every category against the pre-run backup and explain each removal before continuing |
 | Lab import | One retained source key shared by several imports, so the last import replaces the others' rows | Each archive member is its own `source_path`; record unmatched rows during note retirement, including different analytes with the same numeric value |
 | Test isolation | A test writes fixtures into the live processed tree | Writers resolve storage from an injected root; tests run from an unrelated CWD |

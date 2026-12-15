@@ -698,7 +698,8 @@ A user's explicit correction outranks every later import of the same fact.
   `skipped_user_correction`; interactive with a differing value: keep / accept /
   revoke).
 - Revocation restores source authority.
-- History facts are corrected by refutation of a label + date (ADR-004).
+- History facts are corrected by refutation of a label + date; a vital sign's
+  label + date may instead take a corrected value and unit (ADR-004).
 - Conflict and dependent reports regenerate after every correction or
   revocation.
 - Corrections apply only to persisted facts, never to derived report cells.
@@ -719,6 +720,13 @@ A user's explicit correction outranks every later import of the same fact.
 - Then every matching fact leaves the summary, packet, advisory, and FHIR export;
   a later export of the same visit stays refuted; the same label on another date
   still appears; revocation restores it.
+
+#### Correct a vital entered in the wrong unit
+- Given a history vital sign whose source value is in the wrong unit
+- When the user corrects that label and date to a value and unit
+- Then reports show the user's value, the source fact stays recorded as
+  refuted, a re-import or rebuild keeps the correction, and revocation restores
+  the source value.
 
 #### Non-interactive re-import
 - Given a live correction

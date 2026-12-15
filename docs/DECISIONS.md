@@ -156,6 +156,12 @@ diagnosis across several documents with the same visit date.
   boundary for history facts: matching facts are stored as refuted, which no
   report reads. Apply, revoke, and rebuild replay re-partition the stored
   History records, so no reader needs its own filter.
+- **History vital signs:** a refutation row may carry a corrected value and
+  unit (for a reading entered in the wrong unit). The source fact is still
+  stored as refuted; an accepted copy with the user's value, marked
+  `user_corrected`, takes its place, under the same identity, replay and
+  revocation rules. Only `vital_sign` facts take a corrected value; other
+  history facts are refuted.
 - Revocation is always available and restores source authority. Retained
   sources are never modified.
 - Conflict reports and dependent reports regenerate after every correction or

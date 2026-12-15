@@ -34,6 +34,8 @@ USER_FACT_STATEMENTS: tuple[str, ...] = (
     recorded_date TEXT NOT NULL,
     reason TEXT,
     refuted_at TEXT,
+    corrected_value TEXT,
+    corrected_unit TEXT,
     PRIMARY KEY (person_id, description, recorded_date)
 ) WITHOUT ROWID""",
     # A remark on one retained lab source; test_name '' means the whole panel.
@@ -58,6 +60,20 @@ USER_CORRECTION_SOURCE = "__user_correction__"
 def ensure_user_fact_tables(conn: sqlite3.Connection) -> None:
     for statement in USER_FACT_STATEMENTS:
         conn.execute(statement)
+    for column in ("corrected_value", "corrected_unit"):
+        if column in _refutation_columns(conn):
+            continue
+        try:
+            conn.execute(f"ALTER TABLE history_refutations ADD COLUMN {column} TEXT")
+        except sqlite3.OperationalError as exc:
+            # A read-only connection reads an unmigrated table as it is.
+            if "readonly" not in str(exc):
+                raise
+            return
+
+
+def _refutation_columns(conn: sqlite3.Connection) -> set[str]:
+    return {str(row[1]) for row in conn.execute("PRAGMA table_info(history_refutations)")}
 
 
 def user_update_source_key(person_id: str, date_str: str, category: str) -> str:
@@ -78,22 +94,32 @@ def history_refutation_key(description: str, recorded_date: object) -> tuple[str
     return " ".join(description.split()).casefold(), str(recorded_date or "")
 
 
+_REFUTATION_FIELDS = (
+    "description",
+    "recorded_date",
+    "reason",
+    "refuted_at",
+    "corrected_value",
+    "corrected_unit",
+)
+
+
 def load_history_refutations(conn: sqlite3.Connection, person_id: str) -> list[dict[str, str]]:
-    """Return the person's user refutations of history facts (ADR-004)."""
+    """Return the person's refutations and value corrections of history facts (ADR-004).
+
+    A row with ``corrected_value`` replaces the source fact's value and unit
+    instead of only hiding it.
+    """
     ensure_user_fact_tables(conn)
+    present = _refutation_columns(conn)
+    fields = [field for field in _REFUTATION_FIELDS if field in present]
     rows = conn.execute(
-        "SELECT description, recorded_date, reason, refuted_at FROM history_refutations "
+        f"SELECT {', '.join(fields)} FROM history_refutations "
         "WHERE person_id = ? ORDER BY refuted_at, recorded_date, description",
         (person_id,),
     ).fetchall()
     return [
-        {
-            key: str(value)
-            for key, value in zip(
-                ("description", "recorded_date", "reason", "refuted_at"), row, strict=True
-            )
-            if value is not None
-        }
+        {key: str(value) for key, value in zip(fields, row, strict=True) if value is not None}
         for row in rows
     ]
 
@@ -101,21 +127,31 @@ def load_history_refutations(conn: sqlite3.Connection, person_id: str) -> list[d
 def add_history_refutation(
     conn: sqlite3.Connection, person_id: str, refutation: dict[str, str]
 ) -> bool:
-    """Store a refutation unless one with the same identity exists; return whether it did."""
+    """Store a refutation or value correction; return whether the stored row changed.
+
+    A row with the same identity is replaced, so a correction can supersede a
+    plain refutation of the same fact.
+    """
     key = history_refutation_key(refutation["description"], refutation["recorded_date"])
-    if any(
-        history_refutation_key(r["description"], r["recorded_date"]) == key
-        for r in load_history_refutations(conn, person_id)
-    ):
-        return False
+    wanted = (refutation.get("corrected_value"), refutation.get("corrected_unit"))
+    for existing in load_history_refutations(conn, person_id):
+        if history_refutation_key(existing["description"], existing["recorded_date"]) != key:
+            continue
+        if (existing.get("corrected_value"), existing.get("corrected_unit")) == wanted:
+            return False
+        remove_history_refutation(
+            conn, person_id, existing["description"], existing["recorded_date"]
+        )
     conn.execute(
-        "INSERT INTO history_refutations VALUES (?, ?, ?, ?, ?)",
+        f"INSERT INTO history_refutations (person_id, {', '.join(_REFUTATION_FIELDS)}) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
         (
             person_id,
             " ".join(refutation["description"].split()),
             refutation["recorded_date"],
             refutation.get("reason"),
             refutation.get("refuted_at"),
+            *wanted,
         ),
     )
     return True
@@ -343,14 +379,16 @@ def render_user_facts_export(conn: sqlite3.Connection, person_id: str) -> str | 
                 for r in history
             ],
         ),
-        "## Refuted history facts",
+        "## Refuted or corrected history facts",
         "",
         *_table(
-            ("Description", "Date", "Reason", "Refuted"),
+            ("Description", "Date", "Corrected to", "Reason", "Recorded"),
             [
                 (
                     r["description"],
                     r["recorded_date"],
+                    " ".join(v for v in (r.get("corrected_value"), r.get("corrected_unit")) if v)
+                    or "refuted",
                     r.get("reason"),
                     r.get("refuted_at"),
                 )

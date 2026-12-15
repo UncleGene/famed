@@ -4,12 +4,24 @@
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from pathlib import Path
 
 
 def repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
+
+
+def _numeric_text(raw: str) -> str:
+    """Accept a number and keep the user's own spelling of it."""
+    try:
+        finite = math.isfinite(float(raw))
+    except ValueError:
+        finite = False
+    if not finite:
+        raise argparse.ArgumentTypeError(f"not a finite number: {raw!r}")
+    return raw.strip()
 
 
 def main() -> None:
@@ -33,8 +45,12 @@ def main() -> None:
     # Labs identity
     parser.add_argument("--test-name", help="Lab test name (required for labs category)")
     parser.add_argument("--observed-at", help="Observation timestamp ISO 8601 (required for labs)")
-    parser.add_argument("--value", type=float, help="Corrected numeric value (apply, labs only)")
-    parser.add_argument("--unit", help="Corrected unit (apply, labs only)")
+    parser.add_argument(
+        "--value",
+        type=_numeric_text,
+        help="Corrected numeric value (apply; labs or a history vital sign), kept as typed",
+    )
+    parser.add_argument("--unit", help="Corrected unit (apply; labs or a history vital sign)")
 
     # Medications identity
     parser.add_argument(
@@ -50,7 +66,9 @@ def main() -> None:
     parser.add_argument("--frequency", help="Corrected frequency string (apply, medications only)")
 
     # History identity (refute/revoke only)
-    parser.add_argument("--description", help="History fact label to refute (history only)")
+    parser.add_argument(
+        "--description", help="History fact label to refute or correct (history only)"
+    )
     parser.add_argument("--recorded-date", help="History fact date YYYY-MM-DD (history only)")
 
     parser.add_argument(
@@ -78,6 +96,7 @@ def main() -> None:
     from famed.correct_fact import (
         CorrectFactError,
         apply_history_refutation,
+        apply_history_value_correction,
         apply_lab_correction,
         apply_medication_correction,
         revoke_history_refutation,
@@ -110,7 +129,7 @@ def main() -> None:
                         args.person_id,
                         args.test_name,
                         args.observed_at,
-                        args.value,
+                        float(args.value),
                         args.unit,
                         reason=args.reason,
                         actor=args.actor,
@@ -143,21 +162,39 @@ def main() -> None:
                         file=sys.stderr,
                     )
                     sys.exit(1)
-                history_action = (
-                    apply_history_refutation
-                    if args.action == "apply"
-                    else revoke_history_refutation
-                )
-                result = history_action(
-                    conn,
-                    vault_root,
-                    args.person_id,
-                    args.description,
-                    args.recorded_date,
-                    reason=args.reason,
-                    actor=args.actor,
-                )
-                verb = "Refuted" if args.action == "apply" else "Revoked refutation of"
+                if args.action == "apply" and args.value is not None:
+                    result = apply_history_value_correction(
+                        conn,
+                        vault_root,
+                        args.person_id,
+                        args.description,
+                        args.recorded_date,
+                        args.value,
+                        args.unit,
+                        reason=args.reason,
+                        actor=args.actor,
+                    )
+                    verb = f"Corrected to {args.value} {args.unit or ''}".rstrip() + ":"
+                else:
+                    history_action = (
+                        apply_history_refutation
+                        if args.action == "apply"
+                        else revoke_history_refutation
+                    )
+                    result = history_action(
+                        conn,
+                        vault_root,
+                        args.person_id,
+                        args.description,
+                        args.recorded_date,
+                        reason=args.reason,
+                        actor=args.actor,
+                    )
+                    verb = (
+                        "Refuted"
+                        if args.action == "apply"
+                        else "Revoked refutation or correction of"
+                    )
                 print(
                     f"{verb} history fact {result['description']!r} dated "
                     f"{result['recorded_date']}; "

@@ -6082,16 +6082,16 @@ def test_replay_preflight_protects_accepted_records_without_a_decision() -> None
         _preflight(conn, only_interpreted=True)
 
 
-def test_history_fact_exists_ignores_records_not_yet_accepted() -> None:
-    from famed.history_sync import history_fact_exists, history_refutation_key
+def test_history_facts_matching_ignores_records_not_yet_accepted() -> None:
+    from famed.history_sync import history_facts_matching, history_refutation_key
 
     conn = _make_db()
     _accepted_history_record(conn)
     key = history_refutation_key("Synthetic condition", "2099-01-02")
-    assert history_fact_exists(conn, "dummy_alice", key)
+    assert history_facts_matching(conn, "dummy_alice", key)
 
     conn.execute("UPDATE history_records SET verification_status = 'needs_review'")
-    assert not history_fact_exists(conn, "dummy_alice", key)
+    assert not history_facts_matching(conn, "dummy_alice", key)
 
 
 def test_history_summary_keeps_diagnosis_named_inside_a_same_day_medication() -> None:
