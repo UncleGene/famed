@@ -1613,7 +1613,10 @@ def _query_current_medications(
     rows = [dict(zip(cols, row, strict=True)) for row in cursor.fetchall()]
     _annotate_source_list_currency(rows)
     rows = filter_user_suppressed_medication_rows(conn, person_id, rows)
+    refill_dates = _newest_refill_dates(rows)
     rows = _deduplicate_medication_rows(rows)
+    for row in rows:
+        row["authorized_through"] = refill_dates.get(_medication_strength_key(row))
     _backfill_earliest_start_dates(conn, person_id, rows)
     return rows
 
@@ -1669,6 +1672,30 @@ def _annotate_source_list_currency(rows: list[dict[str, Any]]) -> None:
             latest_by_source[source] = start_text
     for row in rows:
         row["_source_list_currency"] = latest_by_source.get(str(row.get("source_path") or ""), "")
+
+
+def _medication_strength_key(row: dict[str, Any]) -> tuple[str, str, str]:
+    return (
+        _medication_base_name(row.get("medication_name")),
+        _canonical_medication_type(row.get("medication_type")),
+        _effective_dose_text(row),
+    )
+
+
+def _newest_refill_dates(
+    rows: list[dict[str, Any]],
+) -> dict[tuple[str, str, str], str | None]:
+    """The `authorized_through` of the newest active prescription for each strength.
+
+    Deduplication keeps the best-worded row, which may belong to a superseded
+    prescription. Its refill date would report a renewal as due after the renewal
+    was written. When the newest prescription states no refill date, none is known.
+    """
+    newest = sorted(
+        rows,
+        key=lambda row: (_medication_recency_key(row), str(row.get("authorized_through") or "")),
+    )
+    return {_medication_strength_key(row): row.get("authorized_through") or None for row in newest}
 
 
 def _backfill_earliest_start_dates(

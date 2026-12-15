@@ -1128,7 +1128,9 @@ Status: accepted | Related REQs: REQ-003, REQ-006, REQ-009
    always real therapy ends and outrank sources that still list the drug.
 4. Source `statusCode` decides currency. A lapsed authorization renders as a
    renewal action, not a discontinuation. FHIR exports it as an
-   `authorized-through` extension.
+   `authorized-through` extension. When several active prescriptions state one
+   strength, the current-medications view shows the newest one's authorization,
+   or none if it states none.
 5. When contradictory active rows must be ranked, a row without a start date uses
    the currency of its source document's list (judged by the start dates of the
    drugs on it), never the archive or import date.

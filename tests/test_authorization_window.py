@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 import xml.etree.ElementTree as ET
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from famed.medication_sync import (
     _annotate_source_list_currency,
     _collapse_dose_changes_over_time,
     _render_authorized_through_cell,
+    query_current_medications,
     write_current_medications_report,
 )
 from famed.setup import initialize_database
@@ -300,3 +302,62 @@ class TestReportRendering:
     def test_authorization_cell_flags_a_past_date(self) -> None:
         past = (datetime.now(UTC).date() - timedelta(days=1)).isoformat()
         assert _render_authorized_through_cell(past) == f"{past} — renewal due"
+
+
+class TestRefillDateFollowsTheNewestPrescription:
+    """Rows that state one regimen collapse to the cleanest name, which may belong to
+    an older prescription; the refill date must still come from the newest one."""
+
+    @pytest.mark.parametrize(
+        ("older_authorized", "newer_authorized"),
+        [
+            ("2020-06-27", "2999-07-02"),
+            (None, "2999-07-02"),
+            ("2020-06-27", None),
+        ],
+    )
+    def test_renewal_replaces_the_superseded_refill_date(
+        self, tmp_path: Path, older_authorized: str | None, newer_authorized: str | None
+    ) -> None:
+        rows = [
+            ("older", "dummy-drug 20 MG", "20 mg", "2019-06-27", older_authorized),
+            ("newer", "dummy-drug 20 MG tablet", "20 mg", "2021-07-02", newer_authorized),
+        ]
+
+        meds = _current_medications(tmp_path, rows)
+
+        assert [m["authorized_through"] for m in meds] == [newer_authorized]
+        assert meds[0]["start_date"] == "2019-06-27"
+
+    def test_each_dose_keeps_its_own_refill_date(self, tmp_path: Path) -> None:
+        combined = "twice daily along with the other strength"
+        rows = [
+            ("low", "dummy-drug 3 MG tablet", "3 mg", "2021-07-02", "2999-01-01", combined),
+            ("high", "dummy-drug 6 MG tablet", "6 mg", "2021-07-03", "2999-02-02", combined),
+        ]
+
+        meds = _current_medications(tmp_path, rows)
+
+        assert {m["dose"]: m["authorized_through"] for m in meds} == {
+            "3 mg": "2999-01-01",
+            "6 mg": "2999-02-02",
+        }
+
+
+def _current_medications(
+    tmp_path: Path, rows: Sequence[tuple[str | None, ...]]
+) -> list[dict[str, object]]:
+    db_path = tmp_path / "famed.db"
+    initialize_database(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("INSERT INTO persons (id, display_name) VALUES ('dummy_alice', 'Dummy Alice')")
+        conn.executemany(
+            """
+            INSERT INTO medications (
+                id, person_id, medication_name, medication_type, dose, start_date,
+                authorized_through, frequency, status, source_type, source_path
+            ) VALUES (?, 'dummy_alice', ?, 'prescription', ?, ?, ?, ?, 'active', 'zip_xml', ?)
+            """,
+            [(*row[:5], row[5] if len(row) > 5 else "once daily", f"{row[0]}.xml") for row in rows],
+        )
+        return query_current_medications(conn, "dummy_alice")
