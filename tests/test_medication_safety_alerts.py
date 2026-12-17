@@ -206,8 +206,7 @@ def test_write_medication_safety_alerts_surfaces_conflicts_findings_and_boundari
     assert "Carrier finding should not appear." not in content
     assert "| Alert | Review Priority | Reason | Clinician Action |" in content
     assert "| Alert | Review Priority | Reason | Clinician Action | Sources |" not in content
-    assert "| Domain | Evidence | Confidence | Finding |" in content
-    assert "| Domain | Evidence | Confidence | Finding | Sources |" not in content
+    assert "| Finding | Evidence |" in content
     assert "increase clopidogrel" not in content.casefold()
     assert "decrease clopidogrel" not in content.casefold()
 

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from cryptography.exceptions import InvalidTag
 
+from famed.health_advisory import FamilyHistoryContext, _build_family_history_notes
 from famed.person_sync import store_person
 from famed.phone_export import (
     APP_DIR,
@@ -205,6 +206,21 @@ def test_tables_carry_column_names_and_wide_ones_are_marked() -> None:
     assert wide.startswith(' class="wide"')
     assert '<td data-label="Range" class="none">—</td>' in wide
     assert '<td data-label="Flag" class="none"></td>' in wide
+
+
+def test_each_relative_in_the_family_history_keeps_their_own_conditions() -> None:
+    notes = _build_family_history_notes(
+        [
+            FamilyHistoryContext("p2", "parent", "Dummy Bob", ["Asthma"]),
+            FamilyHistoryContext("p3", "parent", "Dummy Carol", ["Gout"]),
+        ]
+    )
+
+    _, body = render_page(
+        "# Health Advisory\n\n" + "\n".join(notes), "p1/health-advisory", {"p1/p1"}, "Dummy Alice"
+    )
+
+    assert "<li>Asthma</li>\n</ul>\n</li>\n<li><strong>Dummy Carol</strong>" in body
 
 
 def test_long_report_sections_fold_and_count_flagged_results() -> None:

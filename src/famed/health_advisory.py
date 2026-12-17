@@ -1033,7 +1033,8 @@ def _build_family_history_notes(contexts: Sequence[FamilyHistoryContext]) -> lis
     lines: list[str] = []
     for ctx in contexts:
         lines.append(
-            f"**{ctx.display_name}** ({ctx.relationship_type}) — [[{ctx.relative_id}|view record]]"
+            f"- **{ctx.display_name}** ({ctx.relationship_type}) — "
+            f"[[{ctx.relative_id}|view record]]"
         )
         for condition in ctx.conditions:
             lines.append(f"  - {condition}")

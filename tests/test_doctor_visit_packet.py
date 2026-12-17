@@ -148,7 +148,7 @@ def _write_rich_reports(vault_root: Path, person_id: str = "dummy_alice") -> Non
         "health_advisory",
         "Health Advisory",
         "## Family History Context\n\n> [!note] Family history observations\n\n"
-        "**Dummy Bob Example** (parent) — [[dummy_bob|view record]]\n  - Asthma\n\n"
+        "- **Dummy Bob Example** (parent) — [[dummy_bob|view record]]\n  - Asthma\n\n"
         "## Source Reports\n\n- x\n",
     )
     _write_report(

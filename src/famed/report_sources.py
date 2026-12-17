@@ -213,20 +213,12 @@ def render_findings(findings: list[CurrentFinding], *, empty_message: str) -> st
         return empty_message
 
     lines = [
-        "| Domain | Evidence | Confidence | Finding |",
-        "| --- | --- | --- | --- |",
+        "| Finding | Evidence |",
+        "| --- | --- |",
     ]
-    for domain, evidence, confidence, statement in _display_finding_rows(findings):
+    for _, evidence, confidence, statement in _display_finding_rows(findings):
         lines.append(
-            "| "
-            + " | ".join(
-                [
-                    markdown_table_cell(domain),
-                    markdown_table_cell(evidence),
-                    confidence,
-                    markdown_table_cell(statement),
-                ]
-            )
-            + " |"
+            f"| {markdown_table_cell(statement)}"
+            f" | {markdown_table_cell(evidence.replace('/', ', '))}, confidence {confidence} |"
         )
     return "\n".join(lines)
