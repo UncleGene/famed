@@ -5,14 +5,14 @@
 | Report | Description |
 | :--- | :--- |
 | Pending Review | Current person-scoped review items (medication contradictions, History records awaiting review, Lab rejection coverage, on-disk inbox/quarantine files) with source, reason, and resolving action; unassigned files appear only in `fm-review-pending` output |
-| Lab Results / Flagged for Discussion | One lab report grouped by LOINC-derived sections with trend charts, plus a focused report of out-of-range (including older results not re-checked since), trending, recently normalized, and coronary-calcium findings (ADR-030) |
+| Lab Results / Flagged for Discussion | One lab report grouped by LOINC-derived sections with trend charts, plus a focused report of out-of-range (including older results not re-checked since), trending, recently normalized, and coronary-calcium findings, each result with a range gauge and the lab's own remark (ADR-030) |
 | Current Medications / Conflicts | Deduplicated current list grouped by type and schedule; per-axis source contradictions (ADR-042) |
 | Medical History Summary | Fact-oriented history with a Digest of chronic conditions and major events (ADR-029) |
 | Immunizations | Canonical immunization list with CVX codes and lot numbers when known |
 | Genetics | DNA source, gene-centric PGx table that doubles as a wallet card, carrier screening when a carrier is found, genetic-flag disposition (ADR-031); no dosing recommendations |
 | Doctor Visit Packet | Printable two-page summary: allergies, problem list, medications, ranked labs, coronary calcium, vitals, PGx results, immunizations, record status, blood-relative family history (ADR-031); no generated questions |
 | Medication Safety Alerts | Conservative review prompts composed from current reports and active findings; no dosing advice, severity scores, or new facts |
-| Health Advisory | Non-authoritative advisory: ClinVar genetic risk flags with zygosity, inheritance refinement, disposition counts, and optional gnomAD frequency; annotated screening reminders; lab observations; blood-relative family history; discussion prompts; optional live-agent synthesis |
+| Health Advisory | Non-authoritative advisory: discussion prompts from out-of-range labs; annotated screening reminders; blood-relative family history; optional live-agent synthesis; ClinVar genetic risk flags with zygosity, inheritance refinement, disposition counts, and optional gnomAD frequency |
 | PRS Validation | On-demand model/input compatibility for a pinned PRS model package; aggregate counts only; no score |
 
 All reports use probabilistic language. High-risk findings display: `Contact a healthcare professional`.

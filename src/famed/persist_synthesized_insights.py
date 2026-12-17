@@ -8,10 +8,13 @@ import json
 import sys
 from pathlib import Path
 
-from famed.report_synthesis import persist_report_synthesized_insights
+from famed.report_synthesis import (
+    DEFAULT_SYNTHESIS_INSERT_BEFORE,
+    persist_report_synthesized_insights,
+)
 
 _REPORT_TARGETS: dict[str, tuple[str, tuple[str, ...]]] = {
-    "health_advisory": ("health-advisory.md", ("## Source Reports",)),
+    "health_advisory": ("health-advisory.md", DEFAULT_SYNTHESIS_INSERT_BEFORE),
 }
 
 

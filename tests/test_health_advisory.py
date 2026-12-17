@@ -724,7 +724,7 @@ def test_write_health_advisory_creates_report_with_valid_front_matter(tmp_path: 
     assert front_matter["report_type"] == "health_advisory"
     assert front_matter["person_id"] == "dummy_alice"
     assert "dummy_alice/dna-profile-summary.md" not in front_matter["source_reports"]
-    assert "[!note] Genetic evidence disposition" in content
+    assert "[!note]- Genetic evidence disposition" in content
     assert "Candidate allele matches: 1" in content
     assert "Accepted flags: 1" in content
 
@@ -1374,7 +1374,7 @@ def test_hepatitis_c_screening_annotated_already_done(tmp_path: Path) -> None:
     assert "already done 2018-07-21; one-time screening" in content
 
 
-def test_write_health_advisory_renders_out_of_range_lab_observations(tmp_path: Path) -> None:
+def test_write_health_advisory_opens_with_out_of_range_lab_prompts(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
     _write_person_note(vault_root)
     reports_dir = vault_root / "dummy_alice"
@@ -1419,14 +1419,18 @@ def test_write_health_advisory_renders_out_of_range_lab_observations(tmp_path: P
     )
 
     content = report_path.read_text(encoding="utf-8")
-    assert "## Lab Observations" in content
-    assert "LDL" in content
-    assert "155.0 mg/dL" in content
-    assert "Previous:** 140.0" in content
-    assert "Date:** 2023-04-20" in content
+    prompts = content.split("## Doctor Discussion Prompts", 1)[1].split("## ", 1)[0]
+    assert (
+        "Ask about LDL: 155 mg/dL is outside the reference range (≤100, previously 140)" in prompts
+    )
+    assert "[[dummy_alice/flagged-for-discussion|Flagged for discussion]]" in prompts
+    assert "## Lab Observations" not in content
+    headings = [line for line in content.splitlines() if line.startswith("## ")]
+    assert headings[0] == "## Doctor Discussion Prompts"
+    assert headings[-1] == "## Source Reports"
 
 
-def test_write_health_advisory_omits_lab_section_when_no_flagged_labs(tmp_path: Path) -> None:
+def test_write_health_advisory_omits_lab_prompts_when_no_flagged_labs(tmp_path: Path) -> None:
     vault_root = tmp_path / "vault"
     _write_person_note(vault_root)
     reports_dir = vault_root / "dummy_alice"
@@ -1451,7 +1455,8 @@ def test_write_health_advisory_omits_lab_section_when_no_flagged_labs(tmp_path: 
     )
 
     content = report_path.read_text(encoding="utf-8")
-    assert "## Lab Observations" not in content
+    assert "Ask about" not in content
+    assert "All flagged results" not in content
 
 
 # ---------------------------------------------------------------------------
@@ -2547,7 +2552,7 @@ def test_doctor_prompts_include_out_of_range_labs_without_genetic_flags(tmp_path
     )
 
     prompts = report_path.read_text(encoding="utf-8").split("## Doctor Discussion Prompts", 1)[1]
-    assert "Ask about Analyte X: 9.0 is outside the reference range" in prompts
+    assert "Ask about Analyte X: 9 is outside the reference range" in prompts
     assert "No out-of-range results or genetic risk flags" not in prompts
 
 

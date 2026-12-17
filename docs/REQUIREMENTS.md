@@ -556,10 +556,11 @@ Caregiver and clinician outputs generated from validated data.
   | Encrypted phone bundle (all persons, REQ-026) | `fm-export-phone`; online copy `fm-publish-phone` |
 
 - The doctor-visit packet is the one doctor-facing artifact (ADR-031).
-- The health advisory holds genetic risk flags (ADR-022, ADR-023), preventive
-  screening reminders annotated for currency (ADR-019), lab observations from the
-  shared flagged filter (ADR-030), blood-relative family history (ADR-028), and
-  discussion prompts ranked by distance from range.
+- The health advisory opens with discussion prompts ranked by distance from range
+  (shared flagged filter, ADR-030) and a link to the flagged report, then holds
+  preventive screening reminders annotated for currency (ADR-019), blood-relative
+  family history (ADR-028), synthesized insights (ADR-026), and genetic risk
+  flags (ADR-022, ADR-023).
 - Composite reports link sub-reports rather than inlining them.
 - Language is probabilistic and conservative, with the warning "Contact a
   healthcare professional."
@@ -801,7 +802,9 @@ with a clinician, with recency filters that suppress stale items.
   Calcium.
 - Built from the same `build_lab_trends_from_db` data as `lab-results.md`;
   `lab-results.md` links this report rather than repeating its rows.
-- The health advisory's lab observations use the same flagged-row filter.
+- The health advisory's lab prompts use the same flagged-row filter and link this
+  report rather than repeating its rows.
+- A lab's remark on a flagged result's latest sample is shown with that result.
 
 **Key scenarios:** Glucose 115 mg/dL (ref 70–100) in the latest panel → Out of
 Range, not Trending. | LDL from five months before the latest panel → still Out
@@ -816,9 +819,8 @@ three years ago → excluded. | High "Glucose" one year ago, "Glucose, Fasting"
 (same LOINC component, property, and system) measured since → not listed.
 
 **Acceptance:** Exists for every person with labs. Single-sided ranges are
-classified by their one bound. Trending never duplicates Out of Range. SVG date
-intervals identify the two plotted readings. The advisory's lab observations
-match this report's set. Tests cover every rule above.
+classified by their one bound. Trending never duplicates Out of Range. Every
+advisory lab prompt names a result in this report. Tests cover every rule above.
 
 **Links:** ADR-030, ADR-031, ADR-035, ADR-037 | See also: REQ-008, REQ-016
 

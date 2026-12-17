@@ -51,7 +51,6 @@ from famed.lab_sync import (
     backfill_reviewed_inferred_loinc_codes,
     build_lab_conflicts_from_db,
     build_lab_discussion_prompts,
-    build_lab_observations_for_advisory,
     build_lab_trends_from_db,
     classify_loinc_code_origin,
     collapse_archive_restated_lab_rows,
@@ -80,6 +79,7 @@ from famed.lab_sync import (
 )
 from famed.person_sync import render_person_report_links
 from famed.record_tables import replace_history_record
+from famed.report_sections import read_flagged_labs
 from famed.setup import SCHEMA_SQL, initialize_database
 from famed.storage_contract import AUDIT_EVENTS_SCHEMA_SQL
 
@@ -3182,7 +3182,7 @@ def test_import_labs_keeps_overlapping_panels_as_separate_sources(
         encoding="utf-8"
     )
     assert latest_report.count("| Hemoglobin A1c | 5.8 % |") == 1
-    assert "| Glucose | 96.0 mg/dL |" in latest_report
+    assert "| Glucose | 96 mg/dL |" in latest_report
     assert "Labs/_index" not in latest_report
 
 
@@ -3931,9 +3931,9 @@ def test_build_trends_groups_by_test_name() -> None:
 
 
 def test_format_reference_range_renders_single_sided_bounds() -> None:
-    assert _format_reference_range(100.0, 200.0) == "100.0–200.0"
-    assert _format_reference_range(None, 200.0) == "≤200.0"
-    assert _format_reference_range(40.0, None) == "≥40.0"
+    assert _format_reference_range(100.0, 200.0) == "100–200"
+    assert _format_reference_range(None, 200.0) == "≤200"
+    assert _format_reference_range(40.0, None) == "≥40"
     assert _format_reference_range(None, None) == "—"
 
 
@@ -5559,13 +5559,11 @@ def test_render_lab_sparkline_returns_svg_string() -> None:
     assert svg.startswith("<svg ")
     assert svg.endswith("</svg>")
     assert "\n" not in svg  # must be single line for Obsidian block rendering
-    assert "Glucose" in svg
-    assert "mg/dL" in svg
-    assert "2021-01-01" in svg
-    assert "2021-07-01" in svg
+    assert ">95<" in svg and ">115<" in svg  # previous and latest values
+    assert ">70<" in svg and ">100<" in svg  # range bounds
 
 
-def test_render_lab_sparkline_dates_match_previous_and_latest_numeric_readings() -> None:
+def test_render_lab_sparkline_plots_previous_and_latest_numeric_readings() -> None:
     row = _sparkline_row(
         "Synthetic marker",
         [
@@ -5579,8 +5577,8 @@ def test_render_lab_sparkline_dates_match_previous_and_latest_numeric_readings()
     svg = _render_lab_sparkline(row, in_range=True)
 
     assert svg is not None
-    assert "2021-01-01 → 2021-07-01" in svg
-    assert "2020-01-01" not in svg
+    assert ">2<" in svg and ">3<" in svg
+    assert ">1<" not in svg
 
 
 def test_render_lab_sparkline_out_of_range_uses_red_dot() -> None:
@@ -5604,7 +5602,6 @@ def test_render_lab_sparkline_in_range_uses_green_dot() -> None:
     assert svg is not None
     assert "#3b9a57" in svg  # green dot for in-range
     assert "#c0392b" not in svg
-    assert "2021-07-01 → 2021-07-01" in svg
 
 
 def test_render_lab_sparkline_qualitative_only_returns_none() -> None:
@@ -5660,7 +5657,7 @@ def test_sparkline_axis_single_sided_high_only() -> None:
     assert axis_max > 255.0
 
 
-def test_render_flagged_report_contains_svgs_not_tables() -> None:
+def test_render_flagged_report_is_a_table_with_a_gauge_and_the_lab_remark() -> None:
     rows = [
         _flagged_row(
             "Glucose",
@@ -5672,33 +5669,23 @@ def test_render_flagged_report_contains_svgs_not_tables() -> None:
             in_range_latest=False,
         )
     ]
-    report = render_flagged_for_discussion_report("dummy_alice", rows)
-    # SVG present in Out of Range section; no pipe table or HTML comment
-    out_section = report.split("## Out of Range", 1)[1].split("## Trending", 1)[0]
-    assert "<svg " in out_section
-    assert "Glucose" in out_section
-    assert "<!--" not in report
-    assert "| Glucose |" not in report
+    report = render_flagged_for_discussion_report(
+        "dummy_alice",
+        rows,
+        source_remarks=[
+            {"test_name": "Glucose", "date": "2021-07-01", "remark": "Sample arrived warm."},
+            {"test_name": "Glucose", "date": "2021-01-01", "remark": "Older draw."},
+            {"test_name": "", "date": "2021-07-01", "remark": "Panel was hemolyzed."},
+        ],
+    )
 
-
-def test_render_flagged_report_build_lab_observations_for_advisory() -> None:
-    """Verify build_lab_observations_for_advisory surfaces the right data from rows."""
-    from famed.lab_sync import build_lab_observations_for_advisory
-
-    rows = [
-        _flagged_row(
-            "LDL",
-            [
-                _reading("2021-01-01", 120.0, "mg/dL", None, 100.0),
-                _reading("2021-07-01", 145.0, "mg/dL", None, 100.0),
-            ],
-            trend="up",
-            in_range_latest=False,
-        )
-    ]
-    obs = build_lab_observations_for_advisory(rows)
-    assert any("LDL" in line for line in obs)
-    assert any("145" in line for line in obs)
+    assert "| Glucose | 115 mg/dL | 70–100 | 95 | — | 2021-07-01 | <svg " in report
+    assert "- **Glucose**, note on this sample: Sample arrived warm." in report
+    assert "- **Whole panel, 2021-07-01:** Panel was hemolyzed." in report
+    assert "Older draw." not in report
+    labs = read_flagged_labs(report)
+    assert labs is not None
+    assert [lab.group for lab in labs] == ["new"]
 
 
 def test_write_flagged_idempotent(tmp_path: Path) -> None:
@@ -6350,16 +6337,6 @@ def _ranked_rows() -> list[dict]:
     ]
 
 
-def test_advisory_lab_observations_rank_out_of_range_by_distance() -> None:
-    """The furthest-from-range result leads, not the alphabetically first."""
-    from famed.lab_sync import build_lab_observations_for_advisory
-
-    obs = build_lab_observations_for_advisory(_ranked_rows())
-
-    assert obs[0].startswith("- **Analyte Severe**")
-    assert obs[1].startswith("- **Analyte Mild**")
-
-
 def test_lab_discussion_prompts_follow_severity() -> None:
     from famed.lab_sync import build_lab_discussion_prompts
 
@@ -6554,7 +6531,7 @@ def test_lab_results_report_combines_latest_and_history_by_section() -> None:
     lipids = report.split("## Lipids", 1)[1].split("## Thyroid", 1)[0]
     assert "| Test | Latest | Date | Range | Flag | Previous | Trend |" in lipids
     # Newest-draw row first and plain; older-than-newest row grey.
-    assert lipids.index("| HDL Cholesterol | 42.0 mg/dL | 2023-06-24 |") < lipids.index(
+    assert lipids.index("| HDL Cholesterol | 42 mg/dL | 2023-06-24 |") < lipids.index(
         "VLDL Cholesterol"
     )
     assert '<span style="color:#888">VLDL Cholesterol</span>' in lipids
@@ -6562,9 +6539,9 @@ def test_lab_results_report_combines_latest_and_history_by_section() -> None:
     assert lipids.count("<svg") == 1
     assert ">Mar 2019<" in lipids and ">Jun 2023<" in lipids  # date anchors per reading
     assert "> [!info]- All readings" in lipids
-    assert "> | 2019-03-01 | 39.0 mg/dL | 40.0–59.0 | L |" in lipids
+    assert "> | 2019-03-01 | 39 mg/dL | 40–59 | L |" in lipids
     thyroid = report.split("## Thyroid", 1)[1]
-    assert "| TSH | 5.86 uIU/mL | 2023-06-24 | 0.4–5.0 | **H** | 6.58 | ↓ |" in thyroid
+    assert "| TSH | 5.86 uIU/mL | 2023-06-24 | 0.4–5 | **H** | 6.58 | ↓ |" in thyroid
 
 
 def test_write_lab_results_report_skips_people_without_labs(tmp_path: Path) -> None:
@@ -6690,15 +6667,10 @@ def test_out_of_range_result_past_window_is_shown_as_not_rechecked() -> None:
     # Older than two years before the latest draw: still excluded.
     assert "Triglycerides" not in report
 
-    observations = build_lab_observations_for_advisory(rows)
-    assert len(observations) == 1
-    assert "**LDL Calculated**" in observations[0]
-    assert "**Date:** 2023-03-01 (not re-checked since)" in observations[0]
-
     prompts = build_lab_discussion_prompts(rows)
     assert prompts == [
-        "- Ask whether LDL Calculated should be re-checked: 209.0 mg/dL was outside the "
-        "reference range (0.0–99.0) on 2023-03-01 and has not been measured since."
+        "- Ask whether LDL Calculated should be re-checked: 209 mg/dL was outside the "
+        "reference range (0–99) on 2023-03-01 and has not been measured since."
     ]
 
 
@@ -6709,7 +6681,6 @@ def test_not_rechecked_group_absent_when_old_result_is_in_range() -> None:
     ]
     report = render_flagged_for_discussion_report("dummy_alice", rows)
     assert "### Not Re-checked" not in report
-    assert build_lab_observations_for_advisory(rows) == []
 
 
 def test_rechecked_prompts_share_the_limit_after_current_results() -> None:
@@ -6759,7 +6730,6 @@ def test_variant_name_measured_later_counts_as_rechecked() -> None:
     glucose = next(r for r in rows if r["test_name"] == "Glucose")
     assert glucose["rechecked_as"] == "Glucose, Fasting"
     assert "### Not Re-checked" not in render_flagged_for_discussion_report("dummy_alice", rows)
-    assert build_lab_observations_for_advisory(rows) == []
     assert build_lab_discussion_prompts(rows) == []
 
 

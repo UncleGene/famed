@@ -190,6 +190,7 @@ details.section th:first-child, details.section td:first-child { padding-left: 0
   table.wide td { padding: 0; border: 0; color: var(--muted); font-size: 0.86rem; }
   table.wide td.none { display: none; }
   table.wide td::before { content: attr(data-label) " "; }
+  table.wide td[data-label="Chart"]::before { content: none; }
   table.wide td:nth-child(-n + 2) { color: var(--text); font-size: 1rem; font-weight: 600; white-space: normal; }
   table.wide td:nth-child(-n + 2)::before { content: none; }
   table.wide td:first-child { flex: 1 1 calc(58% - 0.9rem); }

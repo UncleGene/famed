@@ -19,7 +19,10 @@ from famed.synthesis_contract import (
 from famed.vault_layout import person_dir
 
 SYNTHESIS_HEADING = "## Synthesized Insights"
-DEFAULT_SYNTHESIS_INSERT_BEFORE: tuple[str, ...] = ("## Source Reports",)
+DEFAULT_SYNTHESIS_INSERT_BEFORE: tuple[str, ...] = (
+    "## Genetic Risk Flags",
+    "## Source Reports",
+)
 NO_SYNTHESIS_PLACEHOLDER = "_No live-agent-synthesized cross-domain insights yet._"
 
 

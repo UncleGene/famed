@@ -800,12 +800,16 @@ Status: accepted | Related REQs: REQ-008, REQ-016, REQ-025
 - **Coronary Calcium:** accepted history facts with objective coronary calcium /
   Agatston findings, as source-cited bullets.
 
-Each flagged row shows the previous value and a compact SVG of the previous and
-latest readings, dated by exactly those two readings, with each reading's own
-reference range.
+Each section is one table: test, latest value, reference range, previous value,
+trend, date, and a compact SVG gauge of the previous and latest values against
+the latest range. A source remark on a flagged result's latest sample or its
+whole panel (for example hemolysis) is listed under its table.
 
-The health advisory and this report share `build_lab_trends_from_db` and one
-flagged-row filter; neither parses the other's Markdown.
+The health advisory's lab prompts use `build_lab_trends_from_db` and the same
+flagged-row filter. The advisory links this report instead of repeating its
+rows. The doctor-visit packet reads this report's tables; a report that charts
+results but has no readable row counts as not available, never as "nothing
+flagged".
 
 Thresholds (180 days, 2 years, 10%, two panel dates) are implementation
 constants, not user settings. The advisory marks Not Re-checked results as

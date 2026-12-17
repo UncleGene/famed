@@ -17,7 +17,6 @@ from famed.annotation_cache import (
 )
 from famed.lab_sync import (
     build_lab_discussion_prompts,
-    build_lab_observations_for_advisory,
     build_lab_trends_from_db,
     lab_analyte_keys,
 )
@@ -624,7 +623,7 @@ def _build_doctor_questions(
 
     questions = [
         *lab_prompts,
-        "- Review the genetic risk flags above with a clinician "
+        "- Review the genetic risk flags below with a clinician "
         "before making any screening or treatment decisions.",
         "- Ask whether any flagged conditions have been observed in "
         f"[[{person_id}|the patient]]'s family.",
@@ -698,7 +697,7 @@ def _render_genetic_evidence_disposition(assessment: GeneticRiskAssessment) -> s
         )
 
     lines = [
-        "> [!note] Genetic evidence disposition",
+        "> [!note]- Genetic evidence disposition",
         "> Candidate allele matches are ClinVar pathogenic-text rows whose "
         "alternate allele is present in the imported genotype. Excluded candidates "
         "are not findings or diagnoses and are not used for doctor prompts.",
@@ -1052,7 +1051,6 @@ def render_health_advisory(
     vault_root: Path,
     conn: sqlite3.Connection,
     today: date,
-    lab_observations: list[str] | None = None,
     lab_prompts: Sequence[str] = (),
     family_history: Sequence[FamilyHistoryContext] = (),
 ) -> str:
@@ -1075,9 +1073,39 @@ def render_health_advisory(
         "not individual diagnoses or treatment plans. Every item is a conversation "
         "starter for your next doctor visit, not a clinical conclusion. Confirm "
         "clinically significant findings with a healthcare professional.\n",
-        "## Genetic Risk Flags\n",
+        "## Doctor Discussion Prompts\n",
+        *_build_doctor_questions(genetic_flags, person_id, lab_prompts),
     ]
+    if lab_prompts:
+        sections.append(
+            f"\nAll flagged results: [[{person_id}/flagged-for-discussion|Flagged for discussion]]"
+        )
 
+    sections.extend(
+        [
+            "",
+            "## Preventive Screening\n",
+            "Age-based USPSTF preventive screening recommendations:\n",
+            *_build_screening_recommendations(vault_root, person_id, conn, today),
+            "",
+        ]
+    )
+
+    if family_history:
+        family_notes = _build_family_history_notes(family_history)
+        sections.extend(
+            [
+                "## Family History Context\n",
+                "> [!note] Family history observations\n"
+                "> Conditions recorded for family members — not individual inherited risk "
+                "assessments. Discuss with your doctor.\n",
+                "",
+                *family_notes,
+                "",
+            ]
+        )
+
+    sections.append("## Genetic Risk Flags\n")
     if genetic_flags:
         sections.append(
             "> [!note] Reading these flags\n"
@@ -1128,51 +1156,7 @@ def render_health_advisory(
     else:
         sections.extend([_render_genetic_evidence_disposition(genetic_assessment), ""])
 
-    sections.extend(
-        [
-            "",
-            "## Preventive Screening\n",
-            "Age-based USPSTF preventive screening recommendations:\n",
-            *_build_screening_recommendations(vault_root, person_id, conn, today),
-            "",
-        ]
-    )
-
-    if lab_observations:
-        sections.extend(
-            [
-                "## Lab Observations\n",
-                "Out-of-range, notably trending, or recently normalized lab results"
-                " that may be relevant for discussion:\n",
-                *lab_observations,
-                "",
-            ]
-        )
-
-    if family_history:
-        family_notes = _build_family_history_notes(family_history)
-        sections.extend(
-            [
-                "## Family History Context\n",
-                "> [!note] Family history observations\n"
-                "> Conditions recorded for family members — not individual inherited risk "
-                "assessments. Discuss with your doctor.\n",
-                "",
-                *family_notes,
-                "",
-            ]
-        )
-
-    sections.extend(
-        [
-            "## Doctor Discussion Prompts\n",
-            *_build_doctor_questions(genetic_flags, person_id, lab_prompts),
-            "",
-            "## Source Reports\n",
-        ]
-        + report_reference_lines(source_reports)
-        + [""]
-    )
+    sections.extend(["## Source Reports\n"] + report_reference_lines(source_reports) + [""])
 
     return "\n".join(sections)
 
@@ -1219,7 +1203,6 @@ def write_health_advisory(
     trend_rows = build_lab_trends_from_db(
         conn, person_id, analyte_keys=lab_analyte_keys(vault_root)
     )
-    lab_obs = build_lab_observations_for_advisory(trend_rows) or None
     lab_prompts = build_lab_discussion_prompts(trend_rows)
 
     report_path = report_dir / "health-advisory.md"
@@ -1236,7 +1219,6 @@ def write_health_advisory(
             vault_root=vault_root,
             conn=conn,
             today=generated.date(),
-            lab_observations=lab_obs,
             lab_prompts=lab_prompts,
             family_history=family_ctx,
         ),

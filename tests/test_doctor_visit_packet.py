@@ -147,13 +147,6 @@ def _write_rich_reports(vault_root: Path, person_id: str = "dummy_alice") -> Non
         "health-advisory.md",
         "health_advisory",
         "Health Advisory",
-        "## Lab Observations\n\n"
-        "- **Analyte In** — **Latest:** 5.0 mg/dL · **Reference Range:** 4.0–6.0 · "
-        "**Trend:** ↑ · **In range:** Yes · **Previous:** 4.5 · **Date:** 2023-06-24\n"
-        "- **Analyte Mild** — **Latest:** 6.5 mg/dL · **Reference Range:** 4.0–6.0 · "
-        "**Trend:** ↑ · **In range:** No · **Previous:** 6.1 · **Date:** 2023-06-24\n"
-        "- **Analyte Severe** — **Latest:** 134.0 ng/mL · **Reference Range:** 0.0–5.6 · "
-        "**Trend:** ↑ · **In range:** No · **Previous:** 82.7 · **Date:** 2023-06-24\n\n"
         "## Family History Context\n\n> [!note] Family history observations\n\n"
         "**Dummy Bob Example** (parent) — [[dummy_bob|view record]]\n  - Asthma\n\n"
         "## Source Reports\n\n- x\n",
@@ -172,7 +165,23 @@ def _write_rich_reports(vault_root: Path, person_id: str = "dummy_alice") -> Non
         "flagged-for-discussion.md",
         "flagged_for_discussion",
         "Flagged For Discussion",
-        "## Out of Range\n\n_none_\n\n## Coronary Calcium\n\n"
+        "## Out of Range\n\n### Newly Out of Range\n\n"
+        "| Test | Latest | Range | Previous | Trend | Date | Chart |\n"
+        "| --- | --- | --- | --- | --- | --- | --- |\n"
+        "| Analyte Mild | 6.5 mg/dL | 4–6 | 5.1 | ↑ | 2023-06-24 | <svg></svg> |\n\n"
+        "### Other Out of Range\n\n"
+        "| Test | Latest | Range | Previous | Trend | Date | Chart |\n"
+        "| --- | --- | --- | --- | --- | --- | --- |\n"
+        "| Analyte Severe | 134 ng/mL | 0–5.6 | 82.7 | ↑ | 2023-06-24 | <svg></svg> |\n\n"
+        "### Not Re-checked\n\n"
+        "| Test | Latest | Range | Previous | Trend | Date | Chart |\n"
+        "| --- | --- | --- | --- | --- | --- | --- |\n"
+        "| Analyte Old | 6.1 mg/dL | 4–6 | — | — | 2022-06-24 | <svg></svg> |\n\n"
+        "## Trending\n\n"
+        "| Test | Latest | Range | Previous | Trend | Date | Chart |\n"
+        "| --- | --- | --- | --- | --- | --- | --- |\n"
+        "| Analyte In | 5 mg/dL | 4–6 | 4.5 | ↑ | 2023-06-24 | <svg></svg> |\n\n"
+        "## Coronary Calcium\n\n"
         "- 2099-03-10 — Observed Agatston coronary calcium score: 12.3 Agatston score. "
         "Source: [[calcium-note|calcium-note]]\n",
     )
@@ -226,6 +235,10 @@ def test_packet_is_a_curated_standalone_summary(tmp_path: Path) -> None:
     assert "111" not in content  # RxNorm column dropped
     assert content.index("Analyte Severe") < content.index("Analyte Mild")
     assert content.index("Analyte Mild") < content.index("Analyte In")
+    assert "| 6.1 mg/dL **(out of range)** | 4–6 | — | — | 2022-06-24 (not re-checked since) |" in (
+        content
+    )
+    assert "<svg" not in content
     assert "| Pulse | 88 /min | 2023-06-01 |" in content
     assert "- CYP2C19: normal metabolizer (affects examplezole)" in content
     assert "**Dummy Bob Example** (parent)" in content
@@ -274,6 +287,7 @@ def test_packet_states_missing_inputs_instead_of_failing(tmp_path: Path) -> None
     assert "_Medical history summary not available yet._" in content
     assert "_Current medications report not available yet._" in content
     assert "_Allergy status not available yet" in content
+    assert "_Flagged lab results not available yet; see the lab reports._" in content
     front_matter = yaml.safe_load(content.split("---\n", 2)[1])
     assert front_matter["missing_reports"] == [
         "medical_history_summary",
@@ -360,3 +374,24 @@ def test_packet_output_dir_allowlist_rejects_noncanonical_path(tmp_path: Path) -
             "dummy_alice",
             vault_root / "dummy_bob",
         )
+
+
+def test_packet_never_reads_an_unreadable_flagged_report_as_no_findings(tmp_path: Path) -> None:
+    """Charted results without table rows, or no lab report at all, are "not available"."""
+    vault_root = tmp_path / "vault"
+    reports_dir = _scaffold_reports(vault_root)
+    _write_rich_reports(vault_root)
+    _write_report(
+        reports_dir,
+        "flagged-for-discussion.md",
+        "flagged_for_discussion",
+        "Flagged For Discussion",
+        '## Out of Range\n\n<svg width="420"><text>Analyte Severe</text></svg>\n',
+    )
+
+    content = write_doctor_visit_packet(
+        _conn(vault_root), vault_root, "dummy_alice", generated_at=datetime(2023, 5, 7, tzinfo=UTC)
+    ).read_text(encoding="utf-8")
+
+    assert "_Flagged lab results not available yet; see the lab reports._" in content
+    assert "No out-of-range or changing lab results flagged" not in content

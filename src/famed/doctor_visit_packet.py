@@ -24,6 +24,7 @@ from famed.report_rendering import (
     strip_leading_report_chrome,
     write_report,
 )
+from famed.report_sections import FlaggedLab, read_flagged_labs, section_text, table_rows
 from famed.vault_layout import DOCTOR_VISIT_PACKETS_DIRNAME, doctor_visit_packets_dir, person_dir
 
 
@@ -67,19 +68,6 @@ class ReportInput:
         return f"[[{self.vault_link}|{self.title}]]"
 
 
-@dataclass(frozen=True)
-class LabObservation:
-    name: str
-    latest: str
-    unit: str
-    reference_range: str
-    trend: str
-    in_range: bool | None
-    previous: str
-    date: str
-    severity: float
-
-
 def _packet_dir(vault_root: Path, person_id: str) -> Path:
     return doctor_visit_packets_dir(vault_root, person_id)
 
@@ -109,43 +97,6 @@ def _load_report(
     return ReportInput(
         key, filename, title, path, link_path, True, front_matter, strip_leading_report_chrome(body)
     )
-
-
-def _section(body: str, heading: str) -> str:
-    """Return the text under ``heading`` up to the next heading of the same or higher level."""
-    level = len(heading) - len(heading.lstrip("#"))
-    lines = body.splitlines()
-    for start, line in enumerate(lines):
-        if line.strip() == heading:
-            collected: list[str] = []
-            for following in lines[start + 1 :]:
-                stripped = following.lstrip()
-                if stripped.startswith("#"):
-                    following_level = len(stripped) - len(stripped.lstrip("#"))
-                    if following_level <= level:
-                        break
-                collected.append(following)
-            return "\n".join(collected).strip()
-    return ""
-
-
-def _table_rows(text: str) -> list[dict[str, str]]:
-    """Parse every pipe table in ``text`` into header-keyed rows."""
-    rows: list[dict[str, str]] = []
-    header: list[str] | None = None
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped.startswith("|"):
-            header = None
-            continue
-        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
-        if header is None:
-            header = [cell.casefold() for cell in cells]
-            continue
-        if all(set(cell) <= {"-", ":"} for cell in cells):
-            continue
-        rows.append(dict(zip(header, cells, strict=False)))
-    return rows
 
 
 def _load_person(conn: sqlite3.Connection, person_id: str) -> dict[str, Any]:
@@ -180,7 +131,7 @@ def _identity_lines(
 def _problem_lines(history: ReportInput) -> list[str]:
     if not history.exists:
         return ["_Medical history summary not available yet._"]
-    digest = [line for line in _section(history.body, "## Digest").splitlines() if line.strip()]
+    digest = [line for line in section_text(history.body, "## Digest").splitlines() if line.strip()]
     if not digest:
         return ["_No problem list in the medical history summary._"]
     cleaned = [re.sub(r" \[\[#[^\]]*\]\]", "", line) for line in digest]
@@ -191,7 +142,7 @@ def _allergy_lines(medications: ReportInput) -> list[str]:
     """Allergy status as current-medications.md renders it from History facts."""
     if not medications.exists:
         return ["_Allergy status not available yet (current medications report missing)._", ""]
-    section = _section(medications.body, "## Allergies")
+    section = section_text(medications.body, "## Allergies")
     if not section:
         return [f"_No allergy status in the current medications report._ ({medications.link})", ""]
     return [*section.splitlines(), ""]
@@ -200,7 +151,7 @@ def _allergy_lines(medications: ReportInput) -> list[str]:
 def _medication_lines(medications: ReportInput) -> list[str]:
     if not medications.exists:
         return ["_Current medications report not available yet._"]
-    rows = _table_rows(medications.body)
+    rows = table_rows(medications.body)
     if not rows:
         return ["_No current medications recorded._", "", f"Detail: {medications.link}"]
     lines = ["| Medication | Dose | How often | Refills through |", "| --- | --- | --- | --- |"]
@@ -218,8 +169,6 @@ def _medication_lines(medications: ReportInput) -> list[str]:
     return [*lines, "", f"Detail: {medications.link}"]
 
 
-_LAB_LINE_RE = re.compile(r"^- \*\*(?P<name>.+?)\*\* — (?P<fields>.+)$")
-_LAB_FIELD_RE = re.compile(r"\*\*(?P<key>[^*]+):\*\* (?P<value>[^·]+)")
 _NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
 
 
@@ -228,94 +177,62 @@ def _parse_number(text: str) -> float | None:
     return float(match.group()) if match else None
 
 
-def _range_severity(latest: float | None, reference_range: str, in_range: bool | None) -> float:
-    """Shared distance-from-range measure (``lab_range_distance``) on a rendered range."""
-    if in_range is not False:
+def _range_severity(lab: FlaggedLab) -> float:
+    """Shared distance-from-range measure (``lab_range_distance``) on a rendered row."""
+    if not lab.out_of_range:
         return 0.0
-    bounds = [float(n) for n in _NUMBER_RE.findall(reference_range.replace(",", ""))]
+    latest = _parse_number(lab.latest)
+    bounds = [float(n) for n in _NUMBER_RE.findall(lab.reference_range.replace(",", ""))]
     if len(bounds) >= 2:
         return lab_range_distance(latest, bounds[0], bounds[1])
     if len(bounds) == 1:
-        if reference_range.lstrip().startswith(("≥", ">")):
+        if lab.reference_range.startswith("≥"):
             return lab_range_distance(latest, bounds[0], None)
         return lab_range_distance(latest, None, bounds[0])
     return 0.0
 
 
-def _lab_observations(advisory: ReportInput) -> list[LabObservation]:
-    observations: list[LabObservation] = []
-    for line in _section(advisory.body, "## Lab Observations").splitlines():
-        match = _LAB_LINE_RE.match(line.strip())
-        if match is None:
-            continue
-        fields = {
-            field.group("key").strip().casefold(): field.group("value").strip()
-            for field in _LAB_FIELD_RE.finditer(match.group("fields"))
-        }
-        latest_text = fields.get("latest", "")
-        latest_number = _parse_number(latest_text)
-        unit = latest_text[latest_text.find(" ") + 1 :] if " " in latest_text else ""
-        in_range_text = fields.get("in range", "").casefold()
-        in_range = True if in_range_text == "yes" else False if in_range_text == "no" else None
-        reference_range = fields.get("reference range", "")
-        observations.append(
-            LabObservation(
-                name=match.group("name"),
-                latest=latest_text.split(" ")[0] if latest_text else "",
-                unit=unit,
-                reference_range=reference_range,
-                trend=fields.get("trend", ""),
-                in_range=in_range,
-                previous=fields.get("previous", ""),
-                date=fields.get("date", ""),
-                severity=_range_severity(latest_number, reference_range, in_range),
-            )
-        )
-    # Out-of-range first, furthest from range first; then changing in-range values.
+def _ranked_labs(flagged: ReportInput) -> list[FlaggedLab] | None:
+    """Out-of-range first, furthest from range first; then changing in-range values."""
+    labs = read_flagged_labs(flagged.body)
+    if labs is None:
+        return None
     return sorted(
-        observations,
-        key=lambda obs: (obs.in_range is not False, -obs.severity, obs.name.casefold()),
+        labs,
+        key=lambda lab: (not lab.out_of_range, -_range_severity(lab), lab.name.casefold()),
     )
 
 
-def _lab_lines(
-    advisory: ReportInput, labs: list[LabObservation], results: ReportInput
-) -> list[str]:
-    if not advisory.exists:
-        return ["_Health advisory not available yet; see lab reports._"]
+def _lab_lines(labs: list[FlaggedLab] | None, results: ReportInput) -> list[str]:
+    # With labs on file, an absent flagged report means nothing is flagged (ADR-031).
+    if labs is None or not (labs or results.exists):
+        return ["_Flagged lab results not available yet; see the lab reports._"]
     if not labs:
         return ["_No out-of-range or changing lab results flagged._"]
     lines = [
         "| Test | Latest | Range | Prior | Trend | Date |",
         "| --- | --- | --- | --- | --- | --- |",
     ]
-    for obs in labs[:_MAX_LABS]:
-        flag = " **(out of range)**" if obs.in_range is False else ""
-        latest = f"{obs.latest} {obs.unit}".strip() + flag
-        lines.append(
-            "| "
-            + " | ".join(
-                markdown_table_cell(value)
-                for value in (
-                    obs.name,
-                    latest,
-                    obs.reference_range,
-                    obs.previous,
-                    obs.trend,
-                    obs.date,
-                )
-            )
-            + " |"
+    for lab in labs[:_MAX_LABS]:
+        flag = " **(out of range)**" if lab.out_of_range else ""
+        note = " (not re-checked since)" if lab.group == "not re-checked" else ""
+        cells = (
+            lab.name,
+            f"{lab.latest}{flag}",
+            lab.reference_range,
+            lab.previous,
+            lab.trend,
+            f"{lab.date}{note}",
         )
+        lines.append("| " + " | ".join(cells) + " |")
     if len(labs) > _MAX_LABS:
         lines.append(f"\n_{len(labs) - _MAX_LABS} more flagged result(s) in the detail reports._")
-    detail = results.link if results.exists else advisory.link
-    return [*lines, "", f"Detail: {detail}"]
+    return [*lines, "", f"Detail: {results.link}"] if results.exists else lines
 
 
 def _vital_lines(history: ReportInput) -> list[str]:
-    snapshot = _section(history.body, "## Vital Signs Snapshot") if history.exists else ""
-    rows = _table_rows(snapshot)
+    snapshot = section_text(history.body, "## Vital Signs Snapshot") if history.exists else ""
+    rows = table_rows(snapshot)
     if not rows:
         return ["_No vital signs recorded._"]
     lines = ["| Measurement | Latest | Date |", "| --- | --- | --- |"]
@@ -331,7 +248,7 @@ def _pgx_lines(genetics: ReportInput) -> list[str]:
         return ["_No DNA-based medication results._"]
     rows = [
         row
-        for row in _table_rows(_section(genetics.body, "## Medication Genes (wallet card)"))
+        for row in table_rows(section_text(genetics.body, "## Medication Genes (wallet card)"))
         if row.get("gene")
     ]
     if not rows:
@@ -355,7 +272,7 @@ def _pgx_lines(genetics: ReportInput) -> list[str]:
 
 
 def _immunization_lines(immunizations: ReportInput) -> list[str]:
-    rows = _table_rows(immunizations.body) if immunizations.exists else []
+    rows = table_rows(immunizations.body) if immunizations.exists else []
     if not rows:
         return ["_No immunizations recorded._"]
     latest = sorted(rows, key=lambda row: row.get("administered_date", ""), reverse=True)
@@ -367,7 +284,7 @@ def _immunization_lines(immunizations: ReportInput) -> list[str]:
 
 
 def _family_lines(advisory: ReportInput) -> list[str]:
-    section = _section(advisory.body, "## Family History Context") if advisory.exists else ""
+    section = section_text(advisory.body, "## Family History Context") if advisory.exists else ""
     lines = [
         line.rstrip()
         for line in section.splitlines()
@@ -386,7 +303,7 @@ def _has_conflicts(report: ReportInput) -> bool:
 
 
 def _calcium_lines(flagged: ReportInput) -> list[str]:
-    section = _section(flagged.body, "## Coronary Calcium") if flagged.exists else ""
+    section = section_text(flagged.body, "## Coronary Calcium") if flagged.exists else ""
     lines = [line for line in section.splitlines() if line.strip()]
     return [*lines, "", f"Detail: {flagged.link}"] if lines else []
 
@@ -450,7 +367,7 @@ def write_doctor_visit_packet(
     generated_iso = generated.replace(microsecond=0).isoformat().replace("+00:00", "Z")
     generated_stamp = generated.astimezone(UTC).strftime("%Y%m%d-%H%M%S")
 
-    labs = _lab_observations(reports["health_advisory"])
+    labs = _ranked_labs(reports["flagged_for_discussion"])
     medication_lines = _medication_lines(reports["current_medications"])
     allergy_lines = _allergy_lines(reports["current_medications"])
 
@@ -472,7 +389,7 @@ def write_doctor_visit_packet(
         ("Allergies", [line for line in allergy_lines if line.strip()]),
         ("Problem List", _problem_lines(reports["medical_history_summary"])),
         ("Current Medications", medication_lines),
-        ("Labs To Discuss", _lab_lines(reports["health_advisory"], labs, reports["lab_results"])),
+        ("Labs To Discuss", _lab_lines(labs, reports["lab_results"])),
         ("Coronary Calcium", _calcium_lines(reports["flagged_for_discussion"])),
         ("Latest Vital Signs", _vital_lines(reports["medical_history_summary"])),
         ("DNA-Based Medication Results", _pgx_lines(reports["genetics"])),

@@ -24,7 +24,7 @@ metadata:
 ---
 
 # When to use
-- Use when the user wants a non-authoritative health advisory for one person that combines ClinVar genetic risk flags, age-based preventive screening reminders, lab-trend observations, and doctor discussion prompts.
+- Use when the user wants a non-authoritative health advisory for one person that combines ClinVar genetic risk flags, age-based preventive screening reminders, family history, and doctor discussion prompts from out-of-range labs.
 - Use after ingestion and report refresh have produced current DNA, lab, history, medication, carrier-screening, and PGx reports where available.
 - Do not use to ingest source files, create canonical facts, diagnose conditions, score disease probability, recommend treatment, recommend dosing, or replace clinician review.
 
@@ -51,7 +51,7 @@ metadata:
 3. When this skill is being run in a live interactive session (not unattended
    automation), read the deterministic `health-advisory.md` just written plus
    its listed Source Reports, and look for genuine cross-domain patterns
-   connecting at least two of: genetic risk flags, lab observations, family
+   connecting at least two of: genetic risk flags, out-of-range labs, family
    history, preventive screening, medications. Author one candidate insight
    object per pattern worth surfacing: `{statement, linked_evidence,
    domains_linked, evidence_tier, confidence, weakest_cited_tier}` (the
@@ -100,7 +100,7 @@ metadata:
    - gnomAD population-frequency context status
    - Missing source reports
    - Whether age-based screening reminders were rendered
-   - Whether out-of-range lab observations were rendered
+   - Whether out-of-range lab prompts were rendered
    - Synthesized insights accepted / rejected (omit if step 4 was skipped)
 7. Keep boundaries sharp. This skill writes a derived advisory report only. It uses existing vault reports, normalized genotype rows, and the local reference cache; it does not write canonical medical truth.
 
@@ -144,7 +144,7 @@ metadata:
 - Population-frequency context:
 - Missing source reports:
 - Screening reminders:
-- Lab observations:
+- Lab prompts:
 - Synthesized insights:
 ```
 
