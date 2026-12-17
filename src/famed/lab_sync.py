@@ -278,6 +278,7 @@ CANONICAL_TEST_NAME_COMPACT_ALIASES = {
 CANONICAL_UNIT_ALIASES = {
     "mg/dl": "mg/dL",
     "ng/ml": "ng/mL",
+    "ng/dl": "ng/dL",
     "pg/ml": "pg/mL",
     "mcg/dl": "mcg/dL",
     "g/dl": "g/dL",

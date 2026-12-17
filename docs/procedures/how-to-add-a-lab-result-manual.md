@@ -21,6 +21,7 @@ Per ADR-015 the user-facing interface is a skill. One invocation handles proposa
    ```
 
 3. The skill proposes person, category, dates, and per-test candidate facts with confidence and evidence. For lab PDFs, it surfaces the extracted values for your approval before anything is persisted. Answer the targeted questions it asks (one file at a time).
+   Interpath reports print no collection date. The import stops until the confirmed draw date leads the file name (`YYYY-MM-DD-`).
 4. The skill then runs deterministic persistence: lab rows land in `famed.db`, the source moves to `data/processed/<person_id>/Labs/`, and the complete lab-dependent report cascade refreshes before the command succeeds.
 
 If you only want the narrower step — proposal-only triage, single-file proposal, or persistence-only — invoke the corresponding single-focused skill (`fm-inbox-batch-processor`, `fm-inbox-freeform-processor`, `fm-inbox-execute`). The orchestrating skill is the default.

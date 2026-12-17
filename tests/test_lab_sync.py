@@ -2367,6 +2367,111 @@ No structured rows here.
         raise AssertionError("Expected LabSyncError when no structured lab rows can be parsed")
 
 
+_INTERPATH_SAMPLE = """
+Test  : Lipid Panel
+Reported Date   :   Mar 14, 2031
+NAME RESULT REFERENCE INTERPRETATION STATUS(*) LAB
+ LDL 141 mg/dL OPT: <100 Above High Normal F 99D0000001
+ HDL 48.5 mg/dL OPT: >40 F 99D0000001
+ TSH, 3rd GEN. 1.250 uIU/ml 0.270-4.20 F 99D0000001
+ SODIUM 130 meq/L 132-143 Below Low Normal F 99D0000001
+Interpath Lab Report Status - Final
+NAME RESULT REFERENCE INTERPRETATION STATUS(*) LAB
+ FREE T4 1.11 ng/dl 0.71-1.70 F 99D0000001
+ GFR ESTIMATION 77 ml/min F 99D0000001
+ CHOL/HDL 3.5 OPT: <4.97 F 99D0000001
+ ANION GAP 12.0 7-21 F 99D0000001
+ NEUTROPHILS 55.5 % NOT EVALUATED F 99D0000001
+ OTHER, ABSOLUTE 0.00 K/uL 0.0 F 99D0000001
+NAME RESULT REFERENCE INTERPRETATION STATUS(*) LAB
+ TEST NUMBER 12345 F 99D0000001
+ TEST NAME copper F 99D0000001
+ REASON SEE COMMENT F 99D0000001
+NEED TO RECOLLECT. 3/13/2031
+"""
+
+
+def test_parse_interpath_report_reads_every_result_and_no_cancelled_test() -> None:
+    rows = parse_labs_from_pdf_text(
+        _INTERPATH_SAMPLE, "dummy_alice", "data/inbox/dummy_alice/2031-03-07-report.pdf"
+    )
+
+    assert {row["observed_at"] for row in rows} == {"2031-03-07"}
+    assert {row["loinc_code"]: row["test_name"] for row in rows if row["loinc_code"]} == {
+        "1863-0": "Anion Gap (with potassium)"
+    }
+    assert [
+        (
+            row["test_name"],
+            row["value"],
+            row["unit"],
+            row["reference_range_low"],
+            row["reference_range_high"],
+            row["interpretation_code"],
+        )
+        for row in rows
+    ] == [
+        ("LDL Calculated", 141.0, "mg/dL", None, 100.0, "H"),
+        ("HDL Cholesterol", 48.5, "mg/dL", 40.0, None, None),
+        ("TSH", 1.25, "uIU/mL", 0.27, 4.2, None),
+        ("Sodium", 130.0, "mmol/L", 132.0, 143.0, "L"),
+        ("T4,Free(Direct)", 1.11, "ng/dL", 0.71, 1.7, None),
+        ("eGFR", 77.0, "mL/min/1.73 m2", None, None, None),
+        ("Chol/HDL Ratio", 3.5, "", None, 4.97, None),
+        ("Anion Gap (with potassium)", 12.0, "", 7.0, 21.0, None),
+        ("% Neutrophils", 55.5, "%", None, None, None),
+        ("Other cells, absolute", 0.0, "K/uL", None, None, None),
+    ]
+
+
+def test_parse_interpath_report_reads_a_send_out_note_table() -> None:
+    text = """
+NAME RESULT REFERENCE INTERPRETATION STATUS(*) LAB
+ OMEGACHECK See Note F 99D0000001
+Interpath Lab Report Status - Final
+TEST                    RESULT    UNITS    REFERENCE RANGE
+----                    ------    -----    ---------------
+OMEGACHECK
+ EPA+DPA+DHA            4.9       % by wt  >5.4
+ Moderate: 3.8-5.4
+2031;123:456-789).
+Arachidonic Acid/EPA Ratio
+                        9.1                3.7-40.7
+ Omega 3 total          4.9       % by wt
+33608 Example Highway
+"""
+    rows = parse_labs_from_pdf_text(text, "dummy_alice", "2031-03-07-report.pdf")
+
+    assert [
+        (row["test_name"], row["value"], row["unit"], row["reference_range_low"]) for row in rows
+    ] == [
+        ("EPA+DPA+DHA", 4.9, "% by wt", 5.4),
+        ("Arachidonic Acid/EPA Ratio", 9.1, "", 3.7),
+        ("Omega 3 total", 4.9, "% by wt", None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("source_label", "extra_line", "message"),
+    [
+        ("report.pdf", "", "prints no collection date"),
+        ("2031-03-07-report.pdf", " CULTURE Positive F 99D0000001", "could not read every result"),
+        ("2031-03-07-report.pdf", " ZINC 80 ug/dL 60-120 P 99D0000001", "could not read every"),
+        ("2031-03-07-report.pdf", " OMEGACHECK See Note F 99D0000001", "could not read every"),
+        (
+            "2031-03-07-report.pdf",
+            "TEST RESULT UNITS REFERENCE RANGE\nThis line is prose.\n 9.1 3.7-40.7",
+            "could not read every",
+        ),
+    ],
+)
+def test_parse_interpath_report_refuses_what_it_cannot_settle(
+    source_label: str, extra_line: str, message: str
+) -> None:
+    with pytest.raises(LabSyncError, match=message):
+        parse_labs_from_pdf_text(f"{_INTERPATH_SAMPLE}{extra_line}\n", "dummy_alice", source_label)
+
+
 def test_infer_person_id_from_pdf_filename() -> None:
     assert infer_person_id_from_pdf_filename(Path("dummy_alice__quest-sample.pdf")) == "dummy_alice"
     assert infer_person_id_from_pdf_filename(Path("quest-sample.pdf")) is None

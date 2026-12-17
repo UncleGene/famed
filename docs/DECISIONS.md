@@ -422,8 +422,8 @@ Status: accepted | Related REQs: REQ-001, REQ-015, REQ-018, REQ-019
 Status: accepted | Related REQs: REQ-001, REQ-002, REQ-008
 
 ### Decision
-- Deterministic lab parsers (Quest, MyChart, POCT, generic numeric) run first
-  for known formats.
+- Deterministic lab parsers (Quest, MyChart, POCT, Interpath, generic numeric)
+  run first for known formats.
 - When they yield zero rows or fail, the source is left for attended AI
   extraction by the agent running the ingest skill instead of being quarantined
   outright. AI-extracted lab facts pass the same Canonicalizer, LOINC mapping,

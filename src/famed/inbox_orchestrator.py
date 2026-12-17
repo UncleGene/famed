@@ -906,6 +906,7 @@ def _process_lab_source_through_orchestrator(
             rows = _load_lab_rows_for_route(
                 route,
                 inbox_root=inbox_root,
+                reference_root=storage_roots.reference,
                 approve_pdf=approve_pdf,
             )
             if not rows:
@@ -962,6 +963,7 @@ def _load_lab_rows_for_route(
     route: InboxRoute,
     *,
     inbox_root: Path,
+    reference_root: Path,
     approve_pdf: bool,
 ) -> list[dict[str, Any]]:
     source_file = route.source_path
@@ -981,6 +983,7 @@ def _load_lab_rows_for_route(
             raise import_labs.LabSyncError("person_id is required for PDF import")
         text = import_labs.extract_pdf_text(source_file)
         rows = import_labs.parse_labs_from_pdf_text(text, person_id, str(source_file))
+        import_labs.fill_loinc_codes(rows, load_loinc_index(reference_root))
         approved = import_labs.review_pdf_extraction(
             source_file,
             person_id,

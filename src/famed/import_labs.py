@@ -1902,7 +1902,162 @@ def _parse_labs_from_structured_result_tables(
     return labs
 
 
+# Interpath Lab reports: one "NAME RESULT REFERENCE INTERPRETATION STATUS(*) LAB"
+# table per panel, every row closed by its status letter and the CLIA number of
+# the performing lab. Send-out tests print "See Note" and a plain-text table.
+_INTERPATH_HEADER = "name result reference interpretation status(*) lab"
+_INTERPATH_NOTE_HEADER = "test result units reference range"
+_INTERPATH_VALUE = r"(?P<value>[<>]?\d+(?:\.\d+)?)"
+_INTERPATH_RANGE = r"[<>]\d+(?:\.\d+)?|\d+(?:\.\d+)?-\d+(?:\.\d+)?"
+_INTERPATH_CLOSED_ROW = re.compile(r"^(?P<row>.+) (?P<status>[PFCX]) \d{2}D\d{7}$")
+_INTERPATH_FLAG = re.compile(r" (?P<flag>Above High|Below Low) Normal$")
+_INTERPATH_RESULT = re.compile(
+    rf"^(?P<test>.+?) {_INTERPATH_VALUE}(?: (?P<unit>%|[A-Za-z][A-Za-z/]*))?"
+    rf"(?: (?:(?:OPT: )?(?P<reference>{_INTERPATH_RANGE})|NOT EVALUATED|0\.0))?$"
+)
+_INTERPATH_NOTE_RESULT = re.compile(
+    rf"^(?:(?P<test>[A-Za-z].*?) )?{_INTERPATH_VALUE}(?= \S)(?P<unit> % by wt)?"
+    rf"(?: (?P<reference>{_INTERPATH_RANGE}))?$"
+)
+# Rows of the "TEST CANCELLED" panel and the pointer to a note hold no result.
+_INTERPATH_NON_RESULTS = re.compile(r"^(?:TEST NUMBER|TEST NAME|REASON) |^.+ See Note$")
+# The lab's own labels that only have a fixed meaning inside this layout.
+_INTERPATH_TEST_NAMES = {
+    "T. PEROXIDASE IgG": "Thyroid Peroxidase (TPO) Ab",
+    "THYROGLOBULIN IgG": "Thyroglobulin Antibody",
+    "LDL": "LDL Calculated",
+    "VLDL": "VLDL Cholesterol Cal",
+    "CHOL/HDL": "Chol/HDL Ratio",
+    "NON-HDL CHOL": "Non HDL Chol.",
+    "FREE T4": "T4,Free(Direct)",
+    "FREE T3": "Triiodothyronine (T3), Free",
+    "TSH, 3rd GEN.": "TSH",
+    # This lab adds potassium to the sum (range 7-21), so the value must not
+    # trend against the usual three-ion anion gap.
+    "ANION GAP": "Anion Gap (with potassium)",
+    "UREA NITROGEN": "BUN",
+    "CREATININE, SERUM": "Creatinine",
+    "GFR ESTIMATION": "eGFR",
+    "BUN/CREAT.RATIO": "BUN/Creatinine Ratio",
+    "ALKALINE PHOS": "Alkaline phosphatase",
+    "PROTEIN": "Protein, total",
+    "GLOBULIN": "Globulin, total",
+    "A/G RATIO": "A/G Ratio",
+    "VITAMIN D 25-OH": "Vitamin D 25-hydroxy",
+    "RDW": "RDW-CV",
+    "NEUTROPHILS": "% Neutrophils",
+    "LYMPHOCYTES": "% Lymphocytes",
+    "MONOCYTES": "% Monocytes",
+    "EOSINOPHILS": "% Eosinophils",
+    "BASOPHILS": "% Basophils",
+    "NEUT, ABSOLUTE": "Neutrophils, absolute",
+    "BAND, ABSOLUTE": "Bands, absolute",
+    "LYMPH, ABSOLUTE": "Lymphocytes, absolute",
+    "MONO, ABSOLUTE": "Monocytes, absolute",
+    "EOS, ABSOLUTE": "Eosinophils, absolute",
+    "BASO, ABSOLUTE": "Basophils, absolute",
+    "OTHER, ABSOLUTE": "Other cells, absolute",
+    "IODINE, SERUM": "Iodine, serum",
+    "SELENIUM, S/P": "Selenium, serum or plasma",
+}
+
+
+_INTERPATH_LOINC = {"ANION GAP": "1863-0"}  # the LOINC code for the four-ion sum
+# The report prints eGFR as "ml/min" and names the 2021 CKD-EPI equation, whose
+# result is defined per 1.73 m2.
+_INTERPATH_UNITS = {"GFR ESTIMATION": "mL/min/1.73 m2"}
+
+
+def _is_interpath_report(lines: list[str]) -> bool:
+    return any(line.casefold() == _INTERPATH_HEADER for line in lines) and any(
+        line.startswith("Interpath Lab ") for line in lines
+    )
+
+
+def parse_labs_from_interpath_text(
+    lines: list[str], person_id: str, source_label: str
+) -> list[dict[str, Any]]:
+    """Parse an Interpath Lab report, refusing any main-table row it cannot read.
+
+    A send-out note is free text, so its results are recognised by shape.
+
+    The report prints only its reporting date, so the draw date the user
+    confirmed comes from the leading date of the retained file name.
+    """
+    drawn = re.match(r"\d{4}-\d{2}-\d{2}(?=-)", Path(source_label).name)
+    if not drawn:
+        raise LabSyncError(
+            f"{source_label} prints no collection date; confirm it with the user and put it "
+            "in front of the file name as YYYY-MM-DD-"
+        )
+
+    labs: list[dict[str, Any]] = []
+
+    def add(test: str, match: re.Match[str], flag: str) -> None:
+        low, high = _parse_reference_range(match.group("reference") or "")
+        value_text = match.group("value")
+        labs.append(
+            lab_payload_from_mapping(
+                {
+                    "person_id": person_id,
+                    "test_name": _INTERPATH_TEST_NAMES.get(test, test),
+                    "loinc_code": _INTERPATH_LOINC.get(test),
+                    "observed_at": drawn.group(),
+                    "value": None if value_text[0] in "<>" else value_text,
+                    "value_text": value_text,
+                    "unit": _INTERPATH_UNITS.get(test, (match.group("unit") or "").strip()),
+                    "reference_range_low": low,
+                    "reference_range_high": high,
+                    "interpretation_code": {"Above High": "H", "Below Low": "L"}.get(flag),
+                    "source_type": "pdf:interpath",
+                },
+                source_label,
+            )
+        )
+
+    failures: list[str] = []
+    inside_note = False
+    note_pointers = note_results = 0
+    previous = ""
+    for line in lines:
+        closed = _INTERPATH_CLOSED_ROW.match(line)
+        if line.casefold() == _INTERPATH_NOTE_HEADER:
+            inside_note = True
+        elif line.casefold() == _INTERPATH_HEADER:
+            inside_note = False
+        elif closed:
+            row = closed.group("row")
+            note_pointers += row.endswith(" See Note")
+            if not _INTERPATH_NON_RESULTS.match(row):
+                flag = _INTERPATH_FLAG.search(row)
+                result = _INTERPATH_RESULT.match(_INTERPATH_FLAG.sub("", row))
+                if result and closed.group("status") in "FC":
+                    add(result.group("test"), result, flag.group("flag") if flag else "")
+                else:
+                    failures.append(line)
+        elif inside_note and (result := _INTERPATH_NOTE_RESULT.match(line)):
+            # A wrapped row leaves its name alone on the line above.
+            test = result.group("test") or previous
+            if ":" in test or test.endswith("."):
+                failures.append(line)
+            else:
+                add(test, result, "")
+                note_results += 1
+        previous = line
+
+    if failures or not labs or (note_pointers and not note_results):
+        raise LabSyncError(
+            f"could not read every result in {source_label}: "
+            + ("; ".join(failures[:3]) or "no result rows found")
+        )
+    return labs
+
+
 def parse_labs_from_pdf_text(text: str, person_id: str, source_label: str) -> list[dict[str, Any]]:
+    lines = [" ".join(raw.split()) for raw in text.splitlines() if raw.strip()]
+    if _is_interpath_report(lines):
+        return parse_labs_from_interpath_text(lines, person_id, source_label)
+
     observed_at = extract_observed_at_from_text(text)
     if not observed_at:
         raise LabSyncError(f"unable to infer observed_at date in {source_label}")

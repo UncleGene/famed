@@ -951,6 +951,9 @@ def test_execute_routes_matches_root_lab_pdf_to_known_person(
             )
         ],
     )
+    monkeypatch.setattr(
+        inbox_orchestrator, "load_loinc_index", lambda _root: {"white blood cell count": "26464-8"}
+    )
     route = inspect_inbox_file(source_path, inbox_root)
 
     executions = execute_routes(
@@ -967,6 +970,10 @@ def test_execute_routes_matches_root_lab_pdf_to_known_person(
     assert executions[0].final_state == "processed"
     assert processed_path.exists()
     assert not source_path.exists()
+    with sqlite3.connect(data_dir / "famed.db") as conn:
+        assert conn.execute("SELECT loinc_code, loinc_code_origin FROM lab_results").fetchall() == [
+            ("26464-8", "inferred")
+        ]
 
 
 def test_execute_routes_resolved_shared_lab_uses_orchestrator_lifecycle(
