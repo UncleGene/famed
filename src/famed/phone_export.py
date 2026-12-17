@@ -27,11 +27,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import markdown
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
-from markdown.extensions.toc import slugify
+from markdown_it import MarkdownIt
+from markdown_it.token import Token
 
 from famed.person_sync import load_persons
 from famed.vault_layout import person_dir
@@ -55,6 +55,8 @@ _UNSAFE_TAG = re.compile(rf"</?(?:{_UNSAFE_TAGS})\b[^>]*>", re.IGNORECASE)
 _EVENT_ATTRIBUTE = re.compile(r"""\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.IGNORECASE)
 _SCRIPT_URL = re.compile(r"""(href|src|xlink:href)\s*=\s*(["']?)\s*javascript:""", re.IGNORECASE)
 _CALLOUT_HEADER = re.compile(r"^> ?\[!(\w+)\]([+-]?)[ \t]*(.*)$")
+# CommonMark, the dialect Obsidian shows the same reports in.
+_MARKDOWN = MarkdownIt("commonmark").enable("table")
 
 
 class PhoneExportError(RuntimeError):
@@ -108,6 +110,25 @@ def collect_markdown(conn: sqlite3.Connection, vault_root: Path) -> dict[str, st
     return sources
 
 
+def _heading_id(text: str) -> str:
+    """The anchor a heading gets and a `[[page#heading]]` link points to."""
+    return re.sub(r"[-\s]+", "-", re.sub(r"[^\w\s-]", "", text).strip().lower())
+
+
+def _add_heading_ids(tokens: list[Token]) -> None:
+    seen: set[str] = set()
+    for opening, inline in zip(tokens, tokens[1:], strict=False):
+        if opening.type != "heading_open":
+            continue
+        texts = [c.content for c in inline.children or [] if c.type in ("text", "code_inline")]
+        base = _heading_id("".join(texts))
+        anchor, number = base, 1
+        while anchor in seen:
+            anchor, number = f"{base}-{number}", number + 1
+        seen.add(anchor)
+        opening.attrSet("id", anchor)
+
+
 def _resolve_target(target: str, current: str, keys: set[str]) -> str | None:
     """Resolve a wikilink target the way Obsidian does: exact vault path first,
     then a unique path suffix (a bare file name included), preferring the
@@ -132,7 +153,7 @@ def _wikilink_html(inner: str, current: str, keys: set[str]) -> str:
     text = html.escape(label or heading or page.rsplit("/", 1)[-1])
     if resolved is None:
         return f'<span class="missing-link">{text}</span>'
-    anchor = f"~{slugify(heading, '-')}" if heading else ""
+    anchor = f"~{_heading_id(heading)}" if heading else ""
     return f'<a href="#/{html.escape(resolved)}{anchor}">{text}</a>'
 
 
@@ -157,10 +178,10 @@ def _convert_callouts(body: str) -> str:
         title_html = html.escape(title or kind.capitalize())
         if fold:
             state = " open" if fold == "+" else ""
-            opening = f'<details class="callout callout-{kind}"{state} markdown="1">'
+            opening = f'<details class="callout callout-{kind}"{state}>'
             heading, closing = f"<summary>{title_html}</summary>", "</details>"
         else:
-            opening = f'<div class="callout callout-{kind}" markdown="1">'
+            opening = f'<div class="callout callout-{kind}">'
             heading, closing = f'<p class="callout-title">{title_html}</p>', "</div>"
         out.extend(["", opening, heading, "", *inner, "", closing, ""])
     return "\n".join(out)
@@ -173,9 +194,9 @@ def render_page(source: str, current: str, keys: set[str]) -> tuple[str, str]:
     title_match = re.search(r"^# (.+)$", body, re.MULTILINE)
     title = title_match.group(1).strip() if title_match else current.rsplit("/", 1)[-1]
     body = _WIKILINK.sub(lambda match: _wikilink_html(match.group(1), current, keys), body)
-    rendered = markdown.markdown(
-        _convert_callouts(body), extensions=["tables", "toc", "md_in_html"]
-    )
+    tokens = _MARKDOWN.parse(_convert_callouts(body))
+    _add_heading_ids(tokens)
+    rendered = _MARKDOWN.renderer.render(tokens, _MARKDOWN.options, {})
     return title, _strip_unsafe_html(rendered)
 
 

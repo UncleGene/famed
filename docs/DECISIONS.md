@@ -1384,4 +1384,6 @@ the FileVault-protected Mac for the first time.
 - A forgotten passphrase loses nothing: set a new one and rebuild.
 - Anyone with the passphrase and the bundle URL can read the whole household;
   the passphrase must be long (the export requires at least 12 characters).
-- Runtime dependencies `Markdown` and `cryptography` are added.
+- Runtime dependencies `markdown-it-py` and `cryptography` are added. Reports are
+  rendered as CommonMark, as in Obsidian, so lists and text such as `*13` come out
+  the same on both.

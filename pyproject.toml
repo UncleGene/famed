@@ -16,7 +16,7 @@ authors = [
 dependencies = [
   "PyYAML>=6.0.1",
   "pypdf>=4.3.0",
-  "Markdown>=3.5",
+  "markdown-it-py>=3.0",
   "cryptography>=42.0"
 ]
 

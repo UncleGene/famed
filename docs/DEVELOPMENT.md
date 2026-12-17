@@ -75,7 +75,7 @@ famed-specific review gates are in [AGENTS.md](../AGENTS.md).
 
 | Area | Choice |
 |---|---|
-| Language | Python 3.11+ (`PyYAML`, `pypdf`, `Markdown`, `cryptography`; optional `pytesseract`/`Pillow` for OCR) |
+| Language | Python 3.11+ (`PyYAML`, `pypdf`, `markdown-it-py`, `cryptography`; optional `pytesseract`/`Pillow` for OCR) |
 | Storage | SQLite via the standard-library `sqlite3` module |
 | Vault | Obsidian (no plugins) |
 | Secrets | macOS Keychain (setup creates a placeholder slot; `--skip-keychain` elsewhere); the household phone passphrase (REQ-026) |

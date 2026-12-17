@@ -169,6 +169,28 @@ def test_table_aliases_and_callouts_render() -> None:
     assert "[!" not in body
 
 
+def test_lists_and_asterisks_render_like_obsidian() -> None:
+    _, body = render_page(
+        "# Title\n\n## Part one\nEvents\n- 2024-01-01\n  - Dummy finding A\n  - Dummy finding B\n\n"
+        "_Not measured: DUMMY1 (*4, *13), DUMMY2 (*80+*28)._\n\n"
+        "> [!info]- More\n> - Dummy item\n>\n> | A | B |\n> | --- | --- |\n> | 1 | 2 |\n\n"
+        "## Part one\n",
+        "p1/p1",
+        {"p1/p1"},
+    )
+    assert "<p>Events</p>\n<ul>\n<li>2024-01-01\n<ul>\n<li>Dummy finding A</li>" in body
+    assert "<em>Not measured: DUMMY1 (*4, *13), DUMMY2 (*80+*28).</em>" in body
+    details = body.split("<details", 1)[1].split("</details>", 1)[0]
+    assert "<li>Dummy item</li>" in details and "<td>2</td>" in details
+    assert '<h2 id="part-one">' in body and '<h2 id="part-one-1">' in body
+
+
+def test_link_to_a_heading_with_code_finds_it() -> None:
+    _, body = render_page("[[#Part `x` two|jump]]\n\n## Part `x` two\n", "p1/p1", {"p1/p1"})
+    assert '<a href="#/p1/p1~part-x-two">jump</a>' in body
+    assert '<h2 id="part-x-two">' in body
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_browser_code_decrypts_python_bundle(
     household: tuple[sqlite3.Connection, Path], tmp_path: Path
