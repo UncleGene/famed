@@ -8,18 +8,19 @@
   <meta name="robots" content="noindex, nofollow">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="famed">
-  <meta name="theme-color" content="#1f3a5f">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#171c24" media="(prefers-color-scheme: dark)">
   <title>famed</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-180.png">
   <link rel="stylesheet" href="style.css">
   <script type="module" src="app.js"></script>
 </head>
 <body>
-  <header>
-    <a id="home" href="#/" hidden>Household</a>
-    <span id="updated"></span>
-    <button id="lock" type="button" hidden>Lock</button>
+  <header id="bar" hidden>
+    <a id="home" href="#/">‹ Household</a>
+    <select id="person" aria-label="Person"></select>
   </header>
   <form id="unlock" hidden>
     <h1>famed</h1>
@@ -28,6 +29,18 @@
     <button type="submit">Unlock</button>
     <p id="unlock-error" role="alert"></p>
   </form>
+  <nav id="sections" aria-label="Reports in this section" hidden></nav>
   <main id="view"></main>
+  <footer id="household-footer" hidden>
+    <p id="updated"></p>
+    <button id="lock" type="button">Lock</button>
+  </footer>
+  <nav id="tabs" aria-label="Sections" hidden>
+    <a data-tab="overview"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20c1-4 4-6 8-6s7 2 8 6"/></svg>Overview</a>
+    <a data-tab="labs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3M8 15h8"/></svg>Labs</a>
+    <a data-tab="meds"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="8" width="19" height="8" rx="4" transform="rotate(-45 12 12)"/><path d="M9 9l6 6"/></svg>Meds</a>
+    <a data-tab="history"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>History</a>
+    <a data-tab="more"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>More</a>
+  </nav>
 </body>
 </html>

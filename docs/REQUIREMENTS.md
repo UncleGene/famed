@@ -843,6 +843,12 @@ from a copy that is encrypted before it leaves the Mac.
   any other file, since the folder is uploaded as is.
 - The PWA decrypts on the device, lists household members, and follows report
   links as Obsidian does. Links to retired notes show as plain text.
+- The layout is made for a phone: bottom tabs (Overview, Labs, Meds, History,
+  More) reach every page of a person; a person picker keeps the open report when
+  switching; a table too wide for the screen shows each row as a card; lab and
+  history sections stay folded until opened, with the number of out-of-range
+  results on a lab section; Back returns to the earlier scroll position; light
+  and dark follow the phone.
 - The PWA has no edit surface; the bundle is a derived view of the vault and is
   rebuilt only when the user asks.
 - After one unlock the device remembers a non-extractable key until the user
@@ -860,7 +866,7 @@ out until the first record arrives; links to them show as plain text.
 
 **Acceptance:** Tests show no fixture health text or display name in any output
 file, an exact decrypt round trip in Python and in the browser decryption code,
-rejection of a wrong passphrase, stable salt across rebuilds, and Obsidian link
-and callout rendering.
+rejection of a wrong passphrase, stable salt across rebuilds, and Obsidian link,
+list and callout rendering. No page scrolls sideways at 390 px width.
 
 **Links:** ADR-010, ADR-015, ADR-046 | See also: REQ-016, REQ-021

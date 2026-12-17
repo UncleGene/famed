@@ -57,6 +57,12 @@ _SCRIPT_URL = re.compile(r"""(href|src|xlink:href)\s*=\s*(["']?)\s*javascript:""
 _CALLOUT_HEADER = re.compile(r"^> ?\[!(\w+)\]([+-]?)[ \t]*(.*)$")
 # CommonMark, the dialect Obsidian shows the same reports in.
 _MARKDOWN = MarkdownIt("commonmark").enable("table")
+# The link back to the person page; the app's own navigation replaces it.
+_BACK_LINK = re.compile(r"^\[\[[^\]]*\|(?:<-|←) [^\]]*\]\][ \t]*$", re.MULTILINE)
+# Long reports whose sections open on demand: report -> the heading that folds.
+_FOLDED_HEADINGS = {"lab-results": "h2", "medical-history-summary": "h3"}
+# A table with more columns than this does not fit a phone screen.
+_MAX_PLAIN_COLUMNS = 3
 
 
 class PhoneExportError(RuntimeError):
@@ -129,6 +135,74 @@ def _add_heading_ids(tokens: list[Token]) -> None:
         opening.attrSet("id", anchor)
 
 
+def _label_table_cells(tokens: list[Token]) -> None:
+    """Mark up tables for a narrow screen: each cell carries its column name, and
+    a table too wide for the screen is classed so the app shows rows as cards."""
+    table: Token | None = None
+    headers: list[str] = []
+    column = 0
+    for index, token in enumerate(tokens):
+        if token.type == "table_open":
+            table, headers = token, []
+        elif token.type == "tr_open":
+            column = 0
+        elif token.type == "th_open":
+            headers.append(tokens[index + 1].content)
+        elif token.type == "thead_close" and table and len(headers) > _MAX_PLAIN_COLUMNS:
+            table.attrSet("class", "wide")
+        elif token.type == "td_open":
+            text = tokens[index + 1].content.strip()
+            token.attrSet("data-label", headers[column])
+            if text in ("", "—"):
+                token.attrSet("class", "none")
+            elif len(text) <= 12:
+                token.attrSet("class", "short")
+            column += 1
+
+
+def _html_token(content: str) -> Token:
+    return Token("html_block", "", 0, content=content, block=True)
+
+
+def _out_of_range_count(section: list[Token]) -> int:
+    """Rows of a lab section whose latest result is flagged (bold in the Flag column)."""
+    return sum(
+        token.type == "td_open"
+        and token.attrGet("data-label") == "Flag"
+        and section[index + 1].content.startswith("**")
+        for index, token in enumerate(section)
+    )
+
+
+def _fold_sections(tokens: list[Token], tag: str) -> list[Token]:
+    """Wrap each section under a `tag` heading in <details>, closed until opened."""
+    folded: list[Token] = []
+    index = 0
+    while index < len(tokens):
+        if tokens[index].type != "heading_open" or tokens[index].tag != tag:
+            folded.append(tokens[index])
+            index += 1
+            continue
+        heading, start = tokens[index : index + 3], index + 3
+        end = start
+        while end < len(tokens) and not (
+            tokens[end].type == "heading_open" and tokens[end].tag <= tag
+        ):
+            end += 1
+        section = tokens[start:end]
+        flagged = _out_of_range_count(section)
+        badge = f'<span class="count">{flagged} out of range</span>' if flagged else ""
+        folded += [
+            _html_token('<details class="section"><summary>'),
+            *heading,
+            _html_token(f"{badge}</summary>\n"),
+            *section,
+            _html_token("</details>\n"),
+        ]
+        index = end
+    return folded
+
+
 def _resolve_target(target: str, current: str, keys: set[str]) -> str | None:
     """Resolve a wikilink target the way Obsidian does: exact vault path first,
     then a unique path suffix (a bare file name included), preferring the
@@ -187,15 +261,25 @@ def _convert_callouts(body: str) -> str:
     return "\n".join(out)
 
 
-def render_page(source: str, current: str, keys: set[str]) -> tuple[str, str]:
+def render_page(
+    source: str, current: str, keys: set[str], person_name: str = ""
+) -> tuple[str, str]:
     """Return the page title and its HTML, with wikilinks as in-app links and
-    Obsidian callouts as styled blocks."""
-    body = _FRONT_MATTER.sub("", source, count=1)
+    Obsidian callouts as styled blocks. The app's header names the person and
+    leads back, so a title's person suffix and the back-link are left out."""
+    body = _BACK_LINK.sub("", _FRONT_MATTER.sub("", source, count=1), count=1)
+    if person_name:
+        suffix = rf"^(# .+?) [—-] {re.escape(person_name)}[ \t]*$"
+        body = re.sub(suffix, r"\1", body, count=1, flags=re.MULTILINE)
     title_match = re.search(r"^# (.+)$", body, re.MULTILINE)
     title = title_match.group(1).strip() if title_match else current.rsplit("/", 1)[-1]
     body = _WIKILINK.sub(lambda match: _wikilink_html(match.group(1), current, keys), body)
     tokens = _MARKDOWN.parse(_convert_callouts(body))
     _add_heading_ids(tokens)
+    _label_table_cells(tokens)
+    folded_tag = _FOLDED_HEADINGS.get(current.rsplit("/", 1)[-1])
+    if folded_tag:
+        tokens = _fold_sections(tokens, folded_tag)
     rendered = _MARKDOWN.renderer.render(tokens, _MARKDOWN.options, {})
     return title, _strip_unsafe_html(rendered)
 
@@ -211,12 +295,16 @@ def build_payload(conn: sqlite3.Connection, vault_root: Path, built_at: str) -> 
     sources = collect_markdown(conn, vault_root)
     keys = set(sources)
     pages: dict[str, dict[str, str]] = {}
+    names = {
+        person_id: str(person.get("display_name") or person_id)
+        for person_id, person in persons.items()
+    }
     for key, source in sources.items():
-        title, body = render_page(source, key, keys)
+        title, body = render_page(source, key, keys, names[key.split("/", 1)[0]])
         pages[key] = {"title": title, "html": body}
     index = [
-        {"path": f"{person_id}/{person_id}", "name": str(person.get("display_name") or person_id)}
-        for person_id, person in sorted(persons.items())
+        {"path": f"{person_id}/{person_id}", "name": name}
+        for person_id, name in sorted(names.items())
         if f"{person_id}/{person_id}" in pages
     ]
     return {"format": FORMAT, "built_at": built_at, "persons": index, "pages": pages}

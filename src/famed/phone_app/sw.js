@@ -8,6 +8,7 @@ const SHELL = [
   "./style.css",
   "./manifest.webmanifest",
   "./icon.svg",
+  "./icon-180.png",
 ];
 
 self.addEventListener("install", (event) => {

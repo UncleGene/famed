@@ -42,5 +42,5 @@ is a fresh browser origin, with nothing cached or remembered.
   `Use fm-publish-phone.` puts it on your Cloudflare Pages project after you
   approve the upload; the first time, it asks you to sign in to Wrangler. On the
   iPhone, open the address in Safari, unlock, then Share → Add to Home Screen.
-- Lock forgets the key on that device. A forgotten passphrase loses nothing:
+- Lock, on the Household screen, forgets the key on that device. A forgotten passphrase loses nothing:
   set a new one and rebuild.

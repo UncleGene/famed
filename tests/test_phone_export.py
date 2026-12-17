@@ -87,8 +87,8 @@ def test_bundle_holds_every_report_and_no_readable_health_text(
     envelope = _export(conn, vault, out_dir)
 
     for path in out_dir.iterdir():
-        assert SECRET_VALUE not in path.read_text(encoding="utf-8")
-        assert "Dummy Alice" not in path.read_text(encoding="utf-8")
+        assert SECRET_VALUE.encode() not in path.read_bytes()
+        assert b"Dummy Alice" not in path.read_bytes()
     assert sorted(path.name for path in out_dir.iterdir()) == sorted(
         [BUNDLE_FILENAME, *(asset.name for asset in APP_DIR.iterdir() if asset.is_file())]
     )
@@ -163,7 +163,7 @@ def test_table_aliases_and_callouts_render() -> None:
     title, body = render_page(source, "p1/p1", {"p1/p1", "p1/lab-results"})
     assert title == "Title"
     assert "person_id" not in body
-    assert '<td><a href="#/p1/lab-results">Labs</a></td>' in body
+    assert 'data-label="Report"><a href="#/p1/lab-results">Labs</a></td>' in body
     assert '<details class="callout callout-info">\n<summary>All values</summary>' in body
     assert '<div class="callout callout-warning">\n<p class="callout-title">Careful</p>' in body
     assert "[!" not in body
@@ -181,7 +181,7 @@ def test_lists_and_asterisks_render_like_obsidian() -> None:
     assert "<p>Events</p>\n<ul>\n<li>2024-01-01\n<ul>\n<li>Dummy finding A</li>" in body
     assert "<em>Not measured: DUMMY1 (*4, *13), DUMMY2 (*80+*28).</em>" in body
     details = body.split("<details", 1)[1].split("</details>", 1)[0]
-    assert "<li>Dummy item</li>" in details and "<td>2</td>" in details
+    assert "<li>Dummy item</li>" in details and ">2</td>" in details
     assert '<h2 id="part-one">' in body and '<h2 id="part-one-1">' in body
 
 
@@ -189,6 +189,43 @@ def test_link_to_a_heading_with_code_finds_it() -> None:
     _, body = render_page("[[#Part `x` two|jump]]\n\n## Part `x` two\n", "p1/p1", {"p1/p1"})
     assert '<a href="#/p1/p1~part-x-two">jump</a>' in body
     assert '<h2 id="part-x-two">' in body
+
+
+def test_tables_carry_column_names_and_wide_ones_are_marked() -> None:
+    _, body = render_page(
+        "| A | B |\n| --- | --- |\n| 1 | 2024-01-01 |\n\n"
+        "| Test | Latest | Range | Flag |\n| --- | --- | --- | --- |\n"
+        "| Dummy analyte | 9 mg/dL | — |  |\n",
+        "p1/p1",
+        {"p1/p1"},
+    )
+    narrow, wide = body.split("<table")[1:]
+    assert "wide" not in narrow
+    assert '<td data-label="B" class="short">2024-01-01</td>' in narrow
+    assert wide.startswith(' class="wide"')
+    assert '<td data-label="Range" class="none">—</td>' in wide
+    assert '<td data-label="Flag" class="none"></td>' in wide
+
+
+def test_long_report_sections_fold_and_count_flagged_results() -> None:
+    source = (
+        "# Lab Results — Dummy Alice\n\n[[p1|← Dummy Alice]]\n\nIntro\n\n## Dummy panel\n\n"
+        "| Test | Latest | Range | Flag |\n| --- | --- | --- | --- |\n"
+        "| Dummy one | 9 | 1–5 | **H** |\n| Dummy two | 3 | 1–5 |  |\n\n"
+        "> [!info]- All readings\n> | Date | Value | Range | Flag |\n"
+        "> | --- | --- | --- | --- |\n> | 2024-01-01 | 9 | 1–5 | H |\n\n"
+        "## Quiet panel\n\nDummy text\n"
+    )
+    title, body = render_page(source, "p1/lab-results", {"p1/p1"}, "Dummy Alice")
+    assert title == "Lab Results"
+    assert "← Dummy Alice" not in body
+    first, second = body.split('<details class="section"><summary>')[1:]
+    assert first.startswith('<h2 id="dummy-panel">')
+    assert '<span class="count">1 out of range</span></summary>' in first
+    assert "count" not in second and "Dummy text" in second
+    assert body.count("<details") == body.count("</details>") == 3
+    _, unfolded = render_page(source, "p1/other", {"p1/p1"}, "Dummy Alice")
+    assert 'class="section"' not in unfolded
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")

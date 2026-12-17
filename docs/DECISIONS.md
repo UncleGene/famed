@@ -1354,7 +1354,9 @@ the FileVault-protected Mac for the first time.
 ### Decision
 1. The phone reads a derived, read-only bundle of the generated vault Markdown,
    rendered to HTML on the Mac. It never writes back; the vault and `famed.db`
-   stay the only stores.
+   stay the only stores. The exporter marks up that HTML for a small screen
+   (column names on table cells, folded sections) and the app styles it, so the
+   phone shows the vault's reports and needs no second report format.
 2. The bundle is encrypted before it leaves the Mac: gzip-compressed JSON under
    AES-256-GCM, key from PBKDF2-SHA256 (600,000 iterations) over one household
    passphrase, the format string bound as associated data. Both primitives are
