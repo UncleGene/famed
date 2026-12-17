@@ -4609,7 +4609,7 @@ def test_is_approaching_reference_threshold_false_when_well_inside_range() -> No
 
 def test_is_approaching_reference_threshold_true_near_lower_bound_moving_down() -> None:
     assert (
-        _is_approaching_reference_threshold(_row_approaching_threshold(25.0, 5.0, 0.0, 100.0))
+        _is_approaching_reference_threshold(_row_approaching_threshold(35.0, 15.0, 10.0, 110.0))
         is True
     )
 
@@ -5364,6 +5364,47 @@ def test_render_flagged_recently_normalized_appears_when_previous_was_out_of_ran
     normalized_section = report.split("## Recently Normalized", 1)[1]
     assert "<svg " in normalized_section  # visual chart rendered
     assert "TSH" in normalized_section
+
+
+def test_flagged_report_does_not_call_a_changed_range_normalized() -> None:
+    row = _flagged_row(
+        "Dummy enzyme",
+        [
+            _reading("2021-01-01", 45.0, "U/L", 47.0, 123.0),
+            _reading("2021-07-01", 44.0, "U/L", 31.0, 120.0),
+        ],
+        trend=None,
+        in_range_latest=True,
+    )
+
+    report = render_flagged_for_discussion_report("dummy_alice", [row])
+
+    assert "## Recently Normalized" not in report
+    section = report.split("## In Range by a Different Range", 1)[1]
+    assert "| Dummy enzyme | 44 U/L | 31–120 | 45 |" in section
+    assert "- Dummy enzyme: previous 45 against 47–123" in section
+    labs = read_flagged_labs(report)
+    assert labs is not None
+    assert [(lab.group, lab.out_of_range) for lab in labs] == [("range changed", False)]
+
+
+@pytest.mark.parametrize(("ref_low", "trending"), [(0.0, False), (0.015, True)])
+def test_flagged_report_ignores_movement_toward_a_lower_bound_of_zero(
+    ref_low: float, trending: bool
+) -> None:
+    row = _flagged_row(
+        "Dummy count",
+        [
+            _reading("2021-01-01", 0.1, "K/uL", ref_low, 0.2),
+            _reading("2021-07-01", 0.02, "K/uL", ref_low, 0.2),
+        ],
+        trend="down",
+        in_range_latest=True,
+    )
+
+    report = render_flagged_for_discussion_report("dummy_alice", [row])
+
+    assert ("| Dummy count |" in report) is trending
 
 
 def test_render_flagged_recently_normalized_appears_for_single_bound_test() -> None:

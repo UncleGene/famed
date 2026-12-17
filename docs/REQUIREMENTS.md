@@ -804,8 +804,8 @@ with a clinician, with recency filters that suppress stale items.
 **Behavior:**
 - Sections and rules as defined in ADR-030: Out of Range (with Newly / Other
   split and a Not Re-checked group for out-of-range results 180 days to 2 years
-  old that were never re-measured), Trending, Recently Normalized, and Coronary
-  Calcium.
+  old that were never re-measured), Trending, Recently Normalized, In Range by a
+  Different Range, and Coronary Calcium.
 - Built from the same `build_lab_trends_from_db` data as `lab-results.md`;
   `lab-results.md` links this report rather than repeating its rows.
 - The health advisory's lab prompts use the same flagged-row filter and link this
@@ -816,7 +816,9 @@ with a clinician, with recency filters that suppress stale items.
 Range, not Trending. | LDL from five months before the latest panel → still Out
 of Range. | ALT rising 30 → 38 U/L against 0–40 → Trending; falling 39 → 32 →
 not. | Upper-only reference 100 with a value of 90 rising → Trending; a value of
-60 → not. | Previous out of range, latest in range → Recently Normalized. | A
+60 → not. | Previous out of range, latest in range → Recently Normalized. |
+45 (ref 47–123), then 44 (ref 31–120) → In Range by a Different Range. | A count
+falling toward a lower bound of 0 → not Trending. | A
 POCT dipstick visit after a lipid panel → does not move the recency anchor. |
 Cholesterol 255 mg/dL against an upper-only bound of 200 → Out of Range. | LDL
 above range one year before the latest draw and not measured since → Not

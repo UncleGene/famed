@@ -799,10 +799,15 @@ Status: accepted | Related REQs: REQ-008, REQ-016, REQ-025
 - **Trending:** latest value still in range, moving toward a nearby bound,
   within the 2 most recent distinct panel dates. "Nearby" is 10% of the range
   width, or 10% of a single bound's magnitude. Tests without a bound are
-  excluded. No separate percentage-change gate. A test never appears in both Out
-  of Range and Trending.
+  excluded, and a lower bound of zero is not a bound to approach. No separate
+  percentage-change gate. A test never appears in both Out of Range and
+  Trending.
 - **Recently Normalized:** latest in range, previous out of range, within the
   180-day window, not already in Trending.
+- **In Range by a Different Range:** a result that would be Recently Normalized,
+  except that the latest range also accepts the previous value. Only the bounds
+  changed (often a new laboratory), so the section says so and states the
+  previous range.
 - **Coronary Calcium:** accepted history facts with objective coronary calcium /
   Agatston findings, as source-cited bullets.
 

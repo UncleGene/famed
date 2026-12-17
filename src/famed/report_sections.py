@@ -76,6 +76,7 @@ _FLAGGED_GROUPS = {
     "### Not Re-checked": "not re-checked",
     "## Trending": "near a limit",
     "## Recently Normalized": "back in range",
+    "## In Range by a Different Range": "range changed",
 }
 
 

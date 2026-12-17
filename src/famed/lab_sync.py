@@ -2495,6 +2495,7 @@ def _is_approaching_reference_threshold(row: dict[str, Any]) -> bool:
 
     approaching_low = (
         low_f is not None
+        and low_f != 0  # a zero bound marks no low result to approach
         and low_margin is not None
         and latest_f <= low_f + low_margin
         and latest_f < previous_f
@@ -2649,6 +2650,15 @@ def _previous_numeric_value(row: dict[str, Any]) -> str:
 def _previous_numeric_reading_was_out_of_range(row: dict[str, Any]) -> bool:
     previous = _previous_numeric_reading(row)
     return previous is not None and _reading_in_range(previous) is False
+
+
+def _in_range_only_by_new_bounds(row: dict[str, Any]) -> bool:
+    """True when the latest bounds also accept the previous, out-of-range value."""
+    previous, latest = _previous_numeric_reading(row), row["readings"][-1]
+    return (
+        previous is not None
+        and lab_range_distance(previous["value"], latest["ref_low"], latest["ref_high"]) == 0
+    )
 
 
 def _previous_numeric_reading_was_in_range(row: dict[str, Any]) -> bool:
@@ -3250,9 +3260,26 @@ def render_flagged_for_discussion_report(
     else:
         lines.append("_No notably trending lab results in recent panels._\n")
 
+    by_other_range = [row for row in normalized if _in_range_only_by_new_bounds(row)]
+    normalized = [row for row in normalized if row not in by_other_range]
     if normalized:
         lines.append("## Recently Normalized\n")
         lines.extend(table(normalized))
+    if by_other_range:
+        lines.append("## In Range by a Different Range\n")
+        lines.append(
+            "_Out of range at the previous measurement, but by that result's own range. "
+            "The latest range also accepts the previous value, so this alone does not show "
+            "an improvement._\n"
+        )
+        lines.extend(table(by_other_range))
+        lines += [
+            f"- {_markdown_cell(row['test_name'])}: previous {_previous_numeric_value(row)} "
+            f"against {_format_reference_range(previous['ref_low'], previous['ref_high'])}"
+            for row in by_other_range
+            if (previous := _previous_numeric_reading(row))
+        ]
+        lines.append("")
 
     if calcium_findings:
         lines.append("## Coronary Calcium\n")
@@ -3261,7 +3288,7 @@ def render_flagged_for_discussion_report(
 
     flagged_dates = {
         str(row["readings"][-1]["date"])[:10]
-        for row in (*out_of_range, *not_rechecked, *trending, *normalized)
+        for row in (*out_of_range, *not_rechecked, *trending, *normalized, *by_other_range)
     }
     lines += _sample_notes(
         [r for r in source_remarks if not r["test_name"] and r["date"] in flagged_dates]
