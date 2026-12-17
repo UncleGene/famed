@@ -49,8 +49,8 @@ Optional fields:
 Records are not edited by hand. Correct a stored value with `fm-correct-fact`, or
 record a value you measured yourself with `fm-record-user-update`. Hand-written
 remarks on a retained lab source (specimen context, a caveat on one test) are
-stored in `lab_source_remarks` and shown under "Source Remarks" in
-`lab-results.md`. Direct DB inspection:
+stored in `lab_source_remarks` and shown in `lab-results.md` as a note on that
+result, or under "Sample notes" for a whole panel. Direct DB inspection:
 
 ```bash
 sqlite3 data/famed.db "SELECT person_id, test_name, value, unit, observed_at FROM lab_results ORDER BY observed_at DESC LIMIT 20;"

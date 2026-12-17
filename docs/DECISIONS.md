@@ -807,9 +807,9 @@ Status: accepted | Related REQs: REQ-008, REQ-016, REQ-025
   Agatston findings, as source-cited bullets.
 
 Each section is one table: test, latest value, reference range, previous value,
-trend, date, and a compact SVG gauge of the previous and latest values against
-the latest range. A source remark on a flagged result's latest sample or its
-whole panel (for example hemolysis) is listed under its table.
+trend, date, and a chart of every numeric reading against the latest range. A
+source remark on a flagged result's latest sample (for example hemolysis) is a
+note in its row; remarks on a whole panel close the report in one fold.
 
 The health advisory's lab prompts use `build_lab_trends_from_db` and the same
 flagged-row filter. The advisory links this report instead of repeating its

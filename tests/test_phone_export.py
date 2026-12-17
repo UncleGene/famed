@@ -219,8 +219,10 @@ def test_long_report_sections_fold_and_count_flagged_results() -> None:
     title, body = render_page(source, "p1/lab-results", {"p1/p1"}, "Dummy Alice")
     assert title == "Lab Results"
     assert "← Dummy Alice" not in body
-    first, second = body.split('<details class="section"><summary>')[1:]
-    assert first.startswith('<h2 id="dummy-panel">')
+    first, second = body.split('<details class="section"')[1:]
+    assert first.startswith(" open><summary>")  # an out-of-range result is never behind a fold
+    assert second.startswith("><summary>")
+    assert '<h2 id="dummy-panel">' in first
     assert '<span class="count">1 out of range</span></summary>' in first
     assert "count" not in second and "Dummy text" in second
     assert body.count("<details") == body.count("</details>") == 3

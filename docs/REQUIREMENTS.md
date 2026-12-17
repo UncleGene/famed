@@ -306,9 +306,13 @@ Store, normalize, trend, and present lab results.
   electrolytes, liver, pancreas, thyroid, hormones, iron and vitamins, heart,
   inflammation, prostate), then LOINC class. Out-of-range results lead each
   section by distance from range, with H/L flags. The newest draw leads; older
-  rows are muted; each section has collapsed trend charts and an "All readings"
-  table. Without a LOINC cache, one "All tests" section is used. The report
-  exists only when the person has labs.
+  results are muted, and those over 180 days older come last. Each section shows
+  a chart of every reading for a test with two or more numeric readings or an
+  out-of-range one, then folded tables of latest results and all readings; a
+  section with no chart opens its table. A source remark is a note on the
+  reading it names; whole-sample remarks close the report in one fold. Without a
+  LOINC cache, one "All tests" section is used. The report exists only when the
+  person has labs.
 - Distinguish lab-verified and patient-reported results.
 
 **Key scenarios:** `<value xsi:type="ST">88 µm</value>` → value 88, unit µm. |
@@ -850,9 +854,9 @@ from a copy that is encrypted before it leaves the Mac.
 - The layout is made for a phone: bottom tabs (Overview, Labs, Meds, History,
   More) reach every page of a person; a person picker keeps the open report when
   switching; a table too wide for the screen shows each row as a card; lab and
-  history sections stay folded until opened, with the number of out-of-range
-  results on a lab section; Back returns to the earlier scroll position; light
-  and dark follow the phone.
+  history sections are folded, except lab sections with out-of-range results,
+  which open and show their number; Back returns to the earlier scroll position;
+  light and dark follow the phone.
 - The PWA has no edit surface; the bundle is a derived view of the vault and is
   rebuilt only when the user asks.
 - After one unlock the device remembers a non-extractable key until the user

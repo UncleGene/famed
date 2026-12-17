@@ -2574,8 +2574,8 @@ def _is_out_of_range_result_stale(
     """Return True when the latest reading falls outside the anchored day window.
 
     Despite the name, this is a generic recency check on the latest reading's
-    date and is reused as-is for the Recently Normalized section, not only
-    Out of Range; it does not inspect ``in_range_latest``.
+    date, also used for the Recently Normalized section and to put long-past
+    results last in lab-results.md; it does not inspect ``in_range_latest``.
     """
     if anchor_date is None or not row["readings"]:
         return False
@@ -2657,183 +2657,84 @@ def _previous_numeric_reading_was_in_range(row: dict[str, Any]) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# SVG sparkline charts for flagged-for-discussion (ADR-030 visual rendering)
+# Lab charts and tables (ADR-030, ADR-037)
 # ---------------------------------------------------------------------------
 
-_SPARKLINE_W = 340
-_SPARKLINE_H = 58
-_SPARKLINE_X0 = 14.0
-_SPARKLINE_X1 = 326.0
-_SPARKLINE_Y = 28
-_SPARKLINE_GREEN = "#3b9a57"
-_SPARKLINE_RED = "#c0392b"
-_SPARKLINE_GRAY = "#888"
+_CHART_GREEN = "#3b9a57"
+_CHART_RED = "#c0392b"
+_CHART_GRAY = "#888"
 
 
-def _sparkline_axis(
-    ref_low: float | None,
-    ref_high: float | None,
-    prev_val: float | None,
-    latest_val: float,
-) -> tuple[float, float]:
-    candidates = [v for v in (ref_low, ref_high, prev_val) if v is not None] + [latest_val]
-    data_min = min(candidates)
-    data_max = max(candidates)
-    if ref_low is not None and ref_high is not None:
-        ref_span = ref_high - ref_low
-    elif ref_low is not None or ref_high is not None:
-        bound = ref_low if ref_low is not None else ref_high
-        ref_span = max(abs(bound), data_max - data_min, 1e-9) * 0.25  # type: ignore[arg-type]
-    else:
-        ref_span = max(data_max - data_min, abs(latest_val) * 0.25, 1e-9)
-    margin = max(0.25 * ref_span, 1e-9)
-    axis_min = data_min - margin
-    axis_max = data_max + margin
-    return axis_min, axis_max if axis_max > axis_min else axis_min + 1.0
-
-
-def _val_to_sparkline_x(v: float, axis_min: float, axis_max: float) -> float:
-    span = axis_max - axis_min
-    return round(_SPARKLINE_X0 + (v - axis_min) / span * (_SPARKLINE_X1 - _SPARKLINE_X0), 1)
-
-
-def _sparkline_label_x(dot_x: float, other_x: float | None) -> float:
-    """Nudge label away from the other dot when they overlap."""
-    if other_x is None:
-        return dot_x
-    gap = abs(dot_x - other_x)
-    threshold = 26.0
-    if gap >= threshold:
-        return dot_x
-    nudge = (threshold - gap) / 2.0 + 2.0
-    return round(dot_x + nudge if dot_x >= other_x else dot_x - nudge, 1)
-
-
-def _sparkline_fmt(v: float) -> str:
+def _chart_number(v: float) -> str:
     return f"{v:g}"
 
 
-def _svg_escape(text: str) -> str:
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-
-def _render_lab_sparkline(row: dict[str, Any], in_range: bool | None) -> str | None:
-    """Return a single-line SVG gauge for one trend row, or None if non-numeric.
-
-    It shows the previous and latest values against the latest reference range.
-    The test, dates and values are text in the same table row.
-    """
-    numeric = _numeric_readings(row)
-    if not numeric:
-        return None
-
-    latest = numeric[-1]
-    prev = numeric[-2] if len(numeric) >= 2 else None
-
-    latest_val = float(latest["value"])
-    prev_val = float(prev["value"]) if prev is not None else None
-    ref_low = float(latest["ref_low"]) if latest.get("ref_low") is not None else None
-    ref_high = float(latest["ref_high"]) if latest.get("ref_high") is not None else None
-
-    axis_min, axis_max = _sparkline_axis(ref_low, ref_high, prev_val, latest_val)
-    lx = _val_to_sparkline_x(latest_val, axis_min, axis_max)
-    px = _val_to_sparkline_x(prev_val, axis_min, axis_max) if prev_val is not None else None
-
-    dot_color = _SPARKLINE_RED if in_range is False else _SPARKLINE_GREEN
-
-    elems: list[str] = [
-        f'<svg width="{_SPARKLINE_W}" height="{_SPARKLINE_H}"'
-        f' viewBox="0 0 {_SPARKLINE_W} {_SPARKLINE_H}"'
-        f' xmlns="http://www.w3.org/2000/svg" font-family="sans-serif">',
-        f'<line x1="{_SPARKLINE_X0}" y1="{_SPARKLINE_Y}"'
-        f' x2="{_SPARKLINE_X1}" y2="{_SPARKLINE_Y}" stroke="#999" stroke-width="1"/>',
+def _reading_note(
+    source_remarks: Sequence[dict[str, Any]], row: dict[str, Any], reading: dict[str, Any]
+) -> str:
+    """What was remarked about this one reading, as a small comment for its table row."""
+    day = str(reading["date"])[:10]
+    notes = [
+        _markdown_cell(remark["remark"])
+        for remark in source_remarks
+        if remark["test_name"] == row["test_name"] and remark["date"] == day
     ]
+    return f"<small>{' '.join(notes)}</small>" if notes else ""
 
-    if ref_low is not None or ref_high is not None:
-        rl = (
-            _val_to_sparkline_x(ref_low, axis_min, axis_max)
-            if ref_low is not None
-            else _SPARKLINE_X0
-        )
-        rh = (
-            _val_to_sparkline_x(ref_high, axis_min, axis_max)
-            if ref_high is not None
-            else _SPARKLINE_X1
-        )
-        elems.append(
-            f'<rect x="{rl}" y="{_SPARKLINE_Y - 8}" width="{round(rh - rl, 1)}" height="16"'
-            f' fill="{_SPARKLINE_GREEN}" opacity="0.18"/>'
-        )
-        if ref_low is not None:
-            elems += [
-                f'<line x1="{rl}" y1="{_SPARKLINE_Y - 10}" x2="{rl}" y2="{_SPARKLINE_Y + 10}"'
-                f' stroke="{_SPARKLINE_GREEN}" stroke-width="1"/>',
-                f'<text x="{rl}" y="52" font-size="11"'
-                f' fill="{_SPARKLINE_GREEN}" text-anchor="middle">{_sparkline_fmt(ref_low)}</text>',
-            ]
-        if ref_high is not None:
-            elems += [
-                f'<line x1="{rh}" y1="{_SPARKLINE_Y - 10}" x2="{rh}" y2="{_SPARKLINE_Y + 10}"'
-                f' stroke="{_SPARKLINE_GREEN}" stroke-width="1"/>',
-                f'<text x="{rh}" y="52" font-size="11" fill="{_SPARKLINE_GREEN}"'
-                f' text-anchor="middle">{_sparkline_fmt(ref_high)}</text>',
-            ]
 
-    if px is not None and prev_val is not None:
-        elems += [
-            f'<circle cx="{px}" cy="{_SPARKLINE_Y}" r="5" fill="none"'
-            f' stroke="{_SPARKLINE_GRAY}" stroke-width="1.5"/>',
-            f'<text x="{_sparkline_label_x(px, lx)}" y="12" font-size="11"'
-            f' fill="{_SPARKLINE_GRAY}" text-anchor="middle">{_sparkline_fmt(prev_val)}</text>',
-        ]
+def _table_with_notes(
+    header: Sequence[str], rows: Sequence[Sequence[str]], notes: Sequence[str]
+) -> list[str]:
+    """A pipe table that gains a Note column only when one of its rows has a note."""
+    cells = [list(header), ["---"] * len(header), *(list(row) for row in rows)]
+    if any(notes):
+        for line, note in zip(cells, ["Note", "---", *notes], strict=True):
+            line.append(note)
+    return ["| " + " | ".join(line) + " |" for line in cells]
 
-    flx = _sparkline_label_x(lx, px)
-    elems += [
-        f'<circle cx="{lx}" cy="{_SPARKLINE_Y}" r="7" fill="{dot_color}"/>',
-        f'<text x="{flx}" y="12" font-size="13" font-weight="700"'
-        f' fill="{dot_color}" text-anchor="middle">{_sparkline_fmt(latest_val)}</text>',
-        "</svg>",
+
+def _sample_notes(remarks: Sequence[dict[str, Any]]) -> list[str]:
+    """Collapsed list of the remarks that belong to a whole sample, not to one reading."""
+    if not remarks:
+        return []
+    return [
+        f"> [!note]- Sample notes ({len(remarks)})",
+        *(
+            f"> - **{remark['date'] or 'Undated'}**"
+            f"{', ' + _markdown_cell(remark['test_name']) if remark['test_name'] else ''}: "
+            f"{_markdown_cell(remark['remark'])}"
+            for remark in remarks
+        ),
+        "",
     ]
-    return "".join(elems)
 
 
 def _render_flagged_lab_table(
     rows: list[dict[str, Any]], source_remarks: Sequence[dict[str, Any]]
 ) -> list[str]:
-    """One row per result with its gauge, then what the lab remarked on those results."""
-    lines = [
-        "| Test | Latest | Range | Previous | Trend | Date | Chart |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
+    """One row per result with the chart of every reading and any remark on the latest."""
+    return [
+        *_table_with_notes(
+            ["Test", "Latest", "Range", "Previous", "Trend", "Date", "Chart"],
+            [
+                [
+                    _markdown_cell(row["test_name"]),
+                    _markdown_cell(
+                        f"{_display_reading_value(latest)} {latest.get('unit') or ''}".strip()
+                    ),
+                    _format_reference_range(latest.get("ref_low"), latest.get("ref_high")),
+                    _previous_numeric_value(row),
+                    _trend_symbol(row["trend"]),
+                    str(latest["date"])[:10],
+                    _render_lab_trend_chart(row) or "",
+                ]
+                for row in rows
+                for latest in [row["readings"][-1]]
+            ],
+            [_reading_note(source_remarks, row, row["readings"][-1]) for row in rows],
+        ),
+        "",
     ]
-    remark_lines: list[str] = []
-    for row in rows:
-        latest = row["readings"][-1]
-        observed = str(latest["date"])[:10]
-        cells = [
-            _markdown_cell(row["test_name"]),
-            _markdown_cell(f"{_display_reading_value(latest)} {latest.get('unit') or ''}".strip()),
-            _format_reference_range(latest.get("ref_low"), latest.get("ref_high")),
-            _previous_numeric_value(row),
-            _trend_symbol(row["trend"]),
-            observed,
-            _render_lab_sparkline(row, row["in_range_latest"]) or "",
-        ]
-        lines.append("| " + " | ".join(cells) + " |")
-        remark_lines += [
-            f"- **{_markdown_cell(row['test_name'])}**, note on this sample: "
-            f"{_markdown_cell(remark['remark'])}"
-            for remark in source_remarks
-            if remark["test_name"] == row["test_name"] and remark["date"] == observed
-        ]
-    dates = {str(row["readings"][-1]["date"])[:10] for row in rows}
-    remark_lines += [
-        f"- **Whole panel, {remark['date']}:** {_markdown_cell(remark['remark'])}"
-        for remark in source_remarks
-        if not remark["test_name"] and remark["date"] in dates
-    ]
-    if remark_lines:
-        lines += ["", *remark_lines]
-    return [*lines, ""]
 
 
 _LAB_FLAG_LABELS: dict[str, str] = {
@@ -2891,8 +2792,9 @@ def _method_variant_note(trend_rows: list[dict[str, Any]]) -> str:
 
 
 # Sized for a phone's width, so its labels stay readable without zooming.
-_CHART_W, _CHART_H = 340, 150
-_CHART_X0, _CHART_X1, _CHART_Y0, _CHART_Y1 = 40.0, 328.0, 28.0, 118.0
+_CHART_W, _CHART_H = 340, 138
+_CHART_X0, _CHART_X1, _CHART_Y0, _CHART_Y1 = 40.0, 328.0, 18.0, 106.0
+_CHART_LABEL_HALF = 27.0  # half the width of a "Dec 2026" label, so none leaves the chart
 _OLDER_ROW_COLOR = "#888"
 
 
@@ -2917,9 +2819,12 @@ def _reading_flag(reading: dict[str, Any]) -> str:
 
 
 def _render_lab_trend_chart(row: dict[str, Any]) -> str | None:
-    """Time-series SVG: dates across, values up, reference band, date anchors."""
+    """Time-series SVG: dates across, values up, reference band, date anchors.
+
+    The text beside it names the test and its unit.
+    """
     points = [r for r in row["readings"] if isinstance(r.get("value"), int | float)]
-    if len(points) < 2:
+    if not points:
         return None
     dates = [date.fromisoformat(str(p["date"])[:10]) for p in points]
     values = [float(p["value"]) for p in points]
@@ -2933,32 +2838,30 @@ def _render_lab_trend_chart(row: dict[str, Any]) -> str | None:
     days = (last - first).days or 1
 
     def x_of(day: date) -> float:
+        if first == last:
+            return (_CHART_X0 + _CHART_X1) / 2
         return round(_CHART_X0 + (_CHART_X1 - _CHART_X0) * (day - first).days / days, 1)
 
     def y_of(value: float) -> float:
         return round(_CHART_Y1 - (_CHART_Y1 - _CHART_Y0) * (value - v_min) / (v_max - v_min), 1)
 
-    unit = latest.get("unit") or ""
-    title = _svg_escape(row["test_name"]) + (f" ({_svg_escape(unit)})" if unit else "")
     parts = [
         f'<svg width="{_CHART_W}" height="{_CHART_H}" viewBox="0 0 {_CHART_W} {_CHART_H}"'
         ' xmlns="http://www.w3.org/2000/svg" font-family="sans-serif">',
-        f'<text x="{_CHART_X0}" y="14" font-size="12" font-weight="600"'
-        f' fill="{_SPARKLINE_GRAY}">{title}</text>',
     ]
     if low is not None or high is not None:
         top = y_of(float(high)) if high is not None else _CHART_Y0
         bottom = y_of(float(low)) if low is not None else _CHART_Y1
         parts.append(
             f'<rect x="{_CHART_X0}" y="{top}" width="{_CHART_X1 - _CHART_X0}"'
-            f' height="{round(bottom - top, 1)}" fill="{_SPARKLINE_GREEN}" opacity="0.15"/>'
+            f' height="{round(bottom - top, 1)}" fill="{_CHART_GREEN}" opacity="0.15"/>'
         )
         for bound in (low, high):
             if bound is not None:
-                label = _sparkline_fmt(float(bound))
+                label = _chart_number(float(bound))
                 parts.append(
                     f'<text x="{_CHART_X0 - 4}" y="{y_of(float(bound)) + 3}" font-size="11"'
-                    f' fill="{_SPARKLINE_GREEN}" text-anchor="end">{label}</text>'
+                    f' fill="{_CHART_GREEN}" text-anchor="end">{label}</text>'
                 )
     # Date anchors: each reading's date when few and spread out, else year marks.
     if len(dates) <= 6 and days >= 60:
@@ -2972,27 +2875,28 @@ def _render_lab_trend_chart(row: dict[str, Any]) -> str | None:
         x = x_of(day)
         parts.append(
             f'<line x1="{x}" y1="{_CHART_Y0}" x2="{x}" y2="{_CHART_Y1}"'
-            f' stroke="{_SPARKLINE_GRAY}" stroke-width="0.5" opacity="0.35"/>'
+            f' stroke="{_CHART_GRAY}" stroke-width="0.5" opacity="0.35"/>'
         )
-        if x - last_label_x >= 54:
+        label_x = min(max(x, _CHART_LABEL_HALF), _CHART_W - _CHART_LABEL_HALF)
+        if label_x - last_label_x >= 2 * _CHART_LABEL_HALF:
             parts.append(
-                f'<text x="{x}" y="{_CHART_H - 8}" font-size="11" fill="{_SPARKLINE_GRAY}"'
+                f'<text x="{label_x}" y="{_CHART_H - 8}" font-size="11" fill="{_CHART_GRAY}"'
                 f' text-anchor="middle">{label}</text>'
             )
-            last_label_x = x
+            last_label_x = label_x
     polyline = " ".join(f"{x_of(d)},{y_of(v)}" for d, v in zip(dates, values, strict=True))
     parts.append(
-        f'<polyline points="{polyline}" fill="none" stroke="{_SPARKLINE_GRAY}" stroke-width="1.5"/>'
+        f'<polyline points="{polyline}" fill="none" stroke="{_CHART_GRAY}" stroke-width="1.5"/>'
     )
     for index, (day, point) in enumerate(zip(dates, points, strict=True)):
-        color = _SPARKLINE_RED if _reading_outside_range(point) else _SPARKLINE_GREEN
+        color = _CHART_RED if _reading_outside_range(point) else _CHART_GREEN
         radius = 5.5 if index == len(points) - 1 else 3.5
         y = y_of(float(point["value"]))
         parts.append(f'<circle cx="{x_of(day)}" cy="{y}" r="{radius}" fill="{color}"/>')
-    latest_color = _SPARKLINE_RED if _reading_outside_range(latest) else _SPARKLINE_GRAY
+    latest_color = _CHART_RED if _reading_outside_range(latest) else _CHART_GRAY
     parts.append(
         f'<text x="{x_of(last)}" y="{y_of(values[-1]) - 9}" font-size="12" font-weight="700"'
-        f' fill="{latest_color}" text-anchor="end">{_sparkline_fmt(values[-1])}</text>'
+        f' fill="{latest_color}" text-anchor="end">{_chart_number(values[-1])}</text>'
     )
     parts.append("</svg>")
     return "".join(parts)
@@ -3008,13 +2912,14 @@ def render_lab_results_report(
     display_name: str | None = None,
     *,
     loinc_classes: Mapping[str, LoincAttributes] | None = None,
-    source_remarks: list[dict[str, Any]] | None = None,
+    source_remarks: Sequence[dict[str, Any]] = (),
 ) -> str:
-    """One lab report: per section, the newest draw first
-    and older rows grey, with collapsed trend charts and exact readings.
+    """One lab report: per section, a chart of every reading per test, newest draw
+    first and older tests grey, above folded tables of latest and all readings.
 
     ``source_remarks`` are hand-written remarks on a retained source (date,
-    test, remark, source_path), listed before the results they qualify.
+    test, remark). Each is a note on the reading it names; the others, which
+    qualify a whole sample, close the report.
     """
     front_matter: dict[str, Any] = {
         "person_id": person_id,
@@ -3031,65 +2936,63 @@ def render_lab_results_report(
         f"[[{person_id}|← {name}]]\n",
         f"_Newest draw: {newest_draw}. Its results lead each section; older results are grey._\n",
     ]
-    if source_remarks:
-        lines.append("## Source Remarks\n")
-        for remark in source_remarks:
-            subject = _markdown_cell(remark["test_name"] or "Whole panel")
-            lines.append(
-                f"- **{subject}** ({remark['date'] or 'undated'}): "
-                f"{_markdown_cell(remark['remark'])} Source: `{remark['source_path']}`"
-            )
-        lines.append("")
     for section, rows in _group_lab_rows(trend_rows, loinc_classes):
         ordered = sorted(
             rows,
-            key=lambda r: (str(r["readings"][-1]["date"])[:10] != newest_draw, *_severity_order(r)),
+            key=lambda r: (
+                str(r["readings"][-1]["date"])[:10] != newest_draw,
+                _is_out_of_range_result_stale(r, _parse_iso_date(newest_draw)),
+                *_severity_order(r),
+            ),
         )
-        lines += [
-            f"## {section}\n",
-            "| Test | Latest | Date | Range | Flag | Previous | Trend |",
-            "| --- | --- | --- | --- | --- | --- | --- |",
-        ]
+        table: list[list[str]] = []
+        table_notes: list[str] = []
+        charts: list[str] = []
         for row in ordered:
             reading = row["readings"][-1]
             observed = str(reading["date"])[:10]
             value = _display_reading_value(reading)
-            unit = reading.get("unit") or ""
-            cells = [
-                _markdown_cell(row["test_name"]),
-                _markdown_cell(f"{value} {unit}".strip()),
-                observed,
-            ]
+            name = _markdown_cell(row["test_name"])
+            shown = _markdown_cell(f"{value} {reading.get('unit') or ''}".strip())
+            flag = f"**{_reading_flag(reading)}**" if _reading_flag(reading) else ""
+            bounds = _format_reference_range(reading.get("ref_low"), reading.get("ref_high"))
+            previous, trend = _previous_numeric_value(row), _trend_symbol(row["trend"])
+            note = _reading_note(source_remarks, row, reading)
+            cells = [name, shown, observed]
             if observed != newest_draw:
                 cells = [_grey(cell) for cell in cells]
-            flag = _reading_flag(reading)
-            cells += [
-                _format_reference_range(reading.get("ref_low"), reading.get("ref_high")),
-                f"**{flag}**" if flag else "",
-                _previous_numeric_value(row),
-                _trend_symbol(row["trend"]),
-            ]
-            lines.append("| " + " | ".join(cells) + " |")
-        lines.append("")
-        charts = [
-            chart
-            for chart in (_render_lab_trend_chart(row) for row in sorted(rows, key=_severity_order))
-            if chart
+            table.append([*cells, bounds, flag, previous, trend])
+            chart = _render_lab_trend_chart(row)
+            if chart and (flag or len(_numeric_readings(row)) > 1):
+                details = [cells[2]]
+                if previous != "—":
+                    details.insert(0, f"was {previous}{' ' + trend if trend != '—' else ''}")
+                if bounds != "—":
+                    details.insert(0, f"range {bounds}")
+                caption = f"**{cells[0]}** {cells[1]}{' ' + flag if flag else ''}"
+                parts = [caption, f"<small>{' · '.join(details)}</small>", chart, note]
+                charts.append("<br>".join(filter(None, parts)) + "\n")
+                note = ""  # shown under the chart, not again in the table
+            table_notes.append(note)
+        uncharted = len(ordered) - len(charts)
+        without = f", {uncharted} without a graph" if charts and uncharted else ""
+        latest_table = _table_with_notes(
+            ["Test", "Latest", "Date", "Range", "Flag", "Previous", "Trend"],
+            table,
+            table_notes,
+        )
+        lines += [
+            f"## {section}\n",
+            *charts,
+            f"> [!info]{'-' if charts else '+'} Latest results ({len(ordered)}{without})",
+            *(f"> {line}" for line in latest_table),
+            "",
         ]
-        if charts:
-            lines.append(f"> [!example]- Trend charts ({len(charts)})")
-            lines += [f"> {chart}" for chart in charts]
-            lines.append("")
         history = [row for row in rows if len(row["readings"]) > 1]
         if history:
             lines.append("> [!info]- All readings")
             for row in sorted(history, key=lambda r: r["test_name"].casefold()):
-                lines += [
-                    f"> **{_markdown_cell(row['test_name'])}**",
-                    ">",
-                    "> | Date | Value | Range | Flag |",
-                    "> | --- | --- | --- | --- |",
-                ]
+                table = []
                 for reading in row["readings"]:
                     value = _display_reading_value(reading)
                     unit = reading.get("unit") or ""
@@ -3097,12 +3000,27 @@ def render_lab_results_report(
                     bounds = _format_reference_range(
                         reading.get("ref_low"), reading.get("ref_high")
                     )
-                    lines.append(
-                        f"> | {str(reading['date'])[:10]} | {shown} | {bounds}"
-                        f" | {_reading_flag(reading)} |"
-                    )
-                lines.append(">")
+                    table.append([str(reading["date"])[:10], shown, bounds, _reading_flag(reading)])
+                readings = _table_with_notes(
+                    ["Date", "Value", "Range", "Flag"],
+                    table,
+                    [_reading_note(source_remarks, row, reading) for reading in row["readings"]],
+                )
+                lines += [
+                    f"> **{_markdown_cell(row['test_name'])}**",
+                    ">",
+                    *(f"> {line}" for line in readings),
+                    ">",
+                ]
             lines.append("")
+    shown_readings = {
+        (row["test_name"], str(reading["date"])[:10])
+        for row in trend_rows
+        for reading in row["readings"]
+    }
+    lines += _sample_notes(
+        [r for r in source_remarks if (r["test_name"], r["date"]) not in shown_readings]
+    )
     return "\n".join(lines)
 
 
@@ -3340,6 +3258,14 @@ def render_flagged_for_discussion_report(
         lines.append("## Coronary Calcium\n")
         lines.extend(calcium_findings)
         lines.append("")
+
+    flagged_dates = {
+        str(row["readings"][-1]["date"])[:10]
+        for row in (*out_of_range, *not_rechecked, *trending, *normalized)
+    }
+    lines += _sample_notes(
+        [r for r in source_remarks if not r["test_name"] and r["date"] in flagged_dates]
+    )
 
     return "\n".join(lines)
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import sys
 from datetime import date
@@ -43,8 +44,7 @@ from famed.lab_sync import (
     _lab_flag_label,
     _method_variant_note,
     _most_recent_panel_date,
-    _render_lab_sparkline,
-    _sparkline_axis,
+    _render_lab_trend_chart,
     _two_most_recent_panel_dates,
     apply_reviewed_source_provided_loinc_overrides,
     backfill_lab_units_in_db,
@@ -5623,146 +5623,70 @@ def test_write_flagged_uses_loinc_cache_beside_vault_for_rechecks(tmp_path: Path
     assert report_path is None
 
 
-# ---------------------------------------------------------------------------
-# SVG sparkline rendering
-# ---------------------------------------------------------------------------
-
-
-def _sparkline_row(
-    test_name: str,
-    readings: list[dict],
-    *,
-    in_range: bool | None = None,
-    trend: str | None = "stable",
-) -> dict:
-    return {
-        "test_name": test_name,
-        "loinc_code": "",
-        "readings": readings,
-        "trend": trend,
-        "in_range_latest": in_range,
-    }
-
-
 def _reading(
-    date: str, value: float, unit: str, ref_low: float | None, ref_high: float | None
+    date: str, value: float | None, unit: str, ref_low: float | None, ref_high: float | None
 ) -> dict:
     return {"date": date, "value": value, "unit": unit, "ref_low": ref_low, "ref_high": ref_high}
 
 
-def test_render_lab_sparkline_returns_svg_string() -> None:
-    row = _sparkline_row(
-        "Glucose",
-        [
-            _reading("2021-01-01", 95.0, "mg/dL", 70.0, 100.0),
-            _reading("2021-07-01", 115.0, "mg/dL", 70.0, 100.0),
-        ],
-        in_range=False,
-    )
-    svg = _render_lab_sparkline(row, in_range=False)
-    assert svg is not None
-    assert svg.startswith("<svg ")
-    assert svg.endswith("</svg>")
-    assert "\n" not in svg  # must be single line for Obsidian block rendering
-    assert ">95<" in svg and ">115<" in svg  # previous and latest values
-    assert ">70<" in svg and ">100<" in svg  # range bounds
-
-
-def test_render_lab_sparkline_plots_previous_and_latest_numeric_readings() -> None:
-    row = _sparkline_row(
-        "Synthetic marker",
-        [
-            _reading("2020-01-01", 1.0, "units", 0.0, 5.0),
-            _reading("2021-01-01", 2.0, "units", 0.0, 5.0),
-            _reading("2021-07-01", 3.0, "units", 0.0, 5.0),
-        ],
-        in_range=True,
+def test_trend_chart_plots_every_reading_on_one_line() -> None:
+    chart = _render_lab_trend_chart(
+        {
+            "test_name": "Synthetic marker",
+            "readings": [
+                _reading("2020-01-01", 1.0, "units", 2.0, 5.0),
+                _reading("2021-01-01", 3.0, "units", 2.0, 5.0),
+                _reading("2021-07-01", 6.0, "units", 2.0, 5.0),
+            ],
+        }
     )
 
-    svg = _render_lab_sparkline(row, in_range=True)
+    assert chart is not None
+    assert "\n" not in chart  # a line break would end the Markdown table row
+    assert chart.count("<circle") == 3
+    assert chart.count('fill="#c0392b"/>') == 2  # below and above range
+    assert ">2<" in chart and ">5<" in chart and ">6<" in chart
 
-    assert svg is not None
-    assert ">2<" in svg and ">3<" in svg
-    assert ">1<" not in svg
 
-
-def test_render_lab_sparkline_out_of_range_uses_red_dot() -> None:
-    row = _sparkline_row(
-        "LDL",
-        [_reading("2021-07-01", 180.0, "mg/dL", None, 100.0)],
-        in_range=False,
+def test_trend_chart_keeps_the_last_date_label_inside_the_chart() -> None:
+    chart = _render_lab_trend_chart(
+        {
+            "test_name": "Synthetic marker",
+            "readings": [
+                _reading("2021-01-01", 3.0, "units", 2.0, 5.0),
+                _reading("2021-07-01", 4.0, "units", 2.0, 5.0),
+            ],
+        }
     )
-    svg = _render_lab_sparkline(row, in_range=False)
-    assert svg is not None
-    assert "#c0392b" in svg  # red dot for out-of-range
+
+    assert chart is not None
+    label = re.search(r'<text x="([\d.]+)"[^>]*>Jul 2021</text>', chart)
+    assert label is not None
+    assert float(label.group(1)) <= 340 - 27
 
 
-def test_render_lab_sparkline_in_range_uses_green_dot() -> None:
-    row = _sparkline_row(
-        "TSH",
-        [{"date": "2021-07-01", "value": 2.5, "unit": "uIU/mL", "ref_low": 0.4, "ref_high": 5.0}],
-        in_range=True,
+def test_trend_chart_centers_a_single_reading_against_a_one_sided_range() -> None:
+    chart = _render_lab_trend_chart(
+        {
+            "test_name": "Synthetic marker",
+            "readings": [_reading("2021-07-01", 255.0, "units", None, 200.0)],
+        }
     )
-    svg = _render_lab_sparkline(row, in_range=True)
-    assert svg is not None
-    assert "#3b9a57" in svg  # green dot for in-range
-    assert "#c0392b" not in svg
+
+    assert chart is not None
+    assert '<circle cx="184.0"' in chart
+    assert "<rect" in chart
 
 
-def test_render_lab_sparkline_qualitative_only_returns_none() -> None:
-    row = _sparkline_row(
-        "Urine Color",
-        [{"date": "2021-07-01", "value": None, "unit": "", "ref_low": None, "ref_high": None}],
-        in_range=None,
-    )
-    svg = _render_lab_sparkline(row, in_range=None)
-    assert svg is None
+def test_trend_chart_needs_a_number_and_draws_no_band_without_a_range() -> None:
+    textual = {"test_name": "Color", "readings": [_reading("2021-07-01", None, "", None, None)]}
+    unbounded = {"test_name": "Marker", "readings": [_reading("2021-07-01", 2.0, "", None, None)]}
+
+    assert _render_lab_trend_chart(textual) is None
+    assert "<rect" not in (_render_lab_trend_chart(unbounded) or "")
 
 
-def test_render_lab_sparkline_single_sided_ref_high_only() -> None:
-    row = _sparkline_row(
-        "Cholesterol",
-        [_reading("2021-07-01", 255.0, "mg/dL", None, 200.0)],
-        in_range=False,
-    )
-    svg = _render_lab_sparkline(row, in_range=False)
-    assert svg is not None
-    assert "200" in svg  # ref_high label
-    # ref_high tick should be present; rect should start from left edge (no ref_low tick)
-    assert "#3b9a57" in svg  # reference range green
-    assert "255" in svg  # latest value
-
-
-def test_render_lab_sparkline_no_reference_range() -> None:
-    row = _sparkline_row(
-        "Immature Granulocytes",
-        [
-            {"date": "2021-01-01", "value": 0.02, "unit": "", "ref_low": None, "ref_high": None},
-            {"date": "2021-07-01", "value": 0.01, "unit": "", "ref_low": None, "ref_high": None},
-        ],
-        in_range=None,
-    )
-    svg = _render_lab_sparkline(row, in_range=None)
-    assert svg is not None
-    assert "<rect" not in svg  # no reference range rectangle
-
-
-def test_sparkline_axis_symmetric_margin() -> None:
-    axis_min, axis_max = _sparkline_axis(70.0, 100.0, 95.0, 115.0)
-    assert axis_min < 70.0
-    assert axis_max > 115.0
-    # Both dots and ref range must fit inside
-    assert axis_min < 95.0
-    assert axis_max > 115.0
-
-
-def test_sparkline_axis_single_sided_high_only() -> None:
-    axis_min, axis_max = _sparkline_axis(None, 200.0, None, 255.0)
-    assert axis_min < 200.0
-    assert axis_max > 255.0
-
-
-def test_render_flagged_report_is_a_table_with_a_gauge_and_the_lab_remark() -> None:
+def test_render_flagged_report_charts_every_reading_with_the_lab_remark() -> None:
     rows = [
         _flagged_row(
             "Glucose",
@@ -5785,8 +5709,8 @@ def test_render_flagged_report_is_a_table_with_a_gauge_and_the_lab_remark() -> N
     )
 
     assert "| Glucose | 115 mg/dL | 70–100 | 95 | — | 2021-07-01 | <svg " in report
-    assert "- **Glucose**, note on this sample: Sample arrived warm." in report
-    assert "- **Whole panel, 2021-07-01:** Panel was hemolyzed." in report
+    assert "</svg> | <small>Sample arrived warm.</small> |" in report
+    assert "> [!note]- Sample notes (1)\n> - **2021-07-01**: Panel was hemolyzed." in report
     assert "Older draw." not in report
     labs = read_flagged_labs(report)
     assert labs is not None
@@ -6613,7 +6537,7 @@ def _history_rows() -> list[dict]:
 
 
 def test_lab_results_report_combines_latest_and_history_by_section() -> None:
-    """One lab report: newest draw first, older rows grey, charts and readings collapsed."""
+    """One lab report: newest draw first, older rows grey, charts above folded tables."""
     from famed.lab_sync import render_lab_results_report
 
     report = render_lab_results_report("dummy_alice", _history_rows(), loinc_classes=_CLASSES)
@@ -6629,13 +6553,38 @@ def test_lab_results_report_combines_latest_and_history_by_section() -> None:
         "VLDL Cholesterol"
     )
     assert '<span style="color:#888">VLDL Cholesterol</span>' in lipids
-    assert "> [!example]- Trend charts (1)" in lipids
+    assert (
+        "**HDL Cholesterol** 42 mg/dL<br>"
+        "<small>range 40–59 · was 41 ↑ · 2023-06-24</small><br><svg "
+    ) in lipids
+    assert lipids.index("<svg") < lipids.index("> [!info]- Latest results (2, 1 without a graph)")
     assert lipids.count("<svg") == 1
     assert ">Mar 2019<" in lipids and ">Jun 2023<" in lipids  # date anchors per reading
     assert "> [!info]- All readings" in lipids
     assert "> | 2019-03-01 | 39 mg/dL | 40–59 | L |" in lipids
     thyroid = report.split("## Thyroid", 1)[1]
     assert "| TSH | 5.86 uIU/mL | 2023-06-24 | 0.4–5 | **H** | 6.58 | ↓ |" in thyroid
+    assert "**TSH** 5.86 uIU/mL **H**<br><small>range 0.4–5" in thyroid
+
+
+def test_lab_results_report_puts_long_past_results_last() -> None:
+    from famed.lab_sync import render_lab_results_report
+
+    rows = [
+        _flagged_row(
+            name, [_reading(day, value, "u", 1.0, 5.0)], trend=None, in_range_latest=value <= 5
+        )
+        for name, day, value in (
+            ("Old high", "2019-01-01", 50.0),
+            ("Recent high", "2023-05-01", 6.0),
+            ("Newest", "2023-06-24", 2.0),
+        )
+    ]
+    report = render_lab_results_report("dummy_alice", rows)
+
+    table = report.split("Latest results", 1)[1]
+    assert table.index("| Newest") < table.index("Recent high") < table.index("Old high")
+    assert report.index("Recent high") < report.index("Old high")  # charts follow the same order
 
 
 def test_write_lab_results_report_skips_people_without_labs(tmp_path: Path) -> None:

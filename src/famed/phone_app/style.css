@@ -181,6 +181,9 @@ th { color: var(--muted); font-size: 0.8rem; }
 tr:last-child td { border-bottom: 0; }
 td.short { white-space: nowrap; }
 td strong { color: var(--bad); }
+small { color: var(--muted); font-size: 0.8rem; line-height: 1.35; font-weight: 400; }
+td small { display: block; }
+p:has(> svg) { margin: 0.9rem 0; }
 details table { background: none; }
 details.section th:first-child, details.section td:first-child { padding-left: 0; }
 
@@ -193,7 +196,8 @@ details.section th:first-child, details.section td:first-child { padding-left: 0
   table.wide td { padding: 0; border: 0; color: var(--muted); font-size: 0.86rem; }
   table.wide td.none { display: none; }
   table.wide td::before { content: attr(data-label) " "; }
-  table.wide td[data-label="Chart"]::before { content: none; }
+  table.wide td:is([data-label="Chart"], [data-label="Note"]) { flex: 1 1 100%; }
+  table.wide td:is([data-label="Chart"], [data-label="Note"])::before { content: none; }
   table.wide td[data-label="RxNorm"], table.wide td[data-label="CVX"] { display: none; }
   table.wide td:nth-child(-n + 2) { color: var(--text); font-size: 1rem; font-weight: 600; white-space: normal; }
   table.wide td:nth-child(-n + 2)::before { content: none; }

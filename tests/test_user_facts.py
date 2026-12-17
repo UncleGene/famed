@@ -276,6 +276,6 @@ def test_lab_source_remarks_are_stored_once_exported_and_rendered(tmp_path: Path
         report_path, _ = write_lab_results_report(conn, tmp_path / "vault", PERSON)
     assert report_path is not None
     report = report_path.read_text(encoding="utf-8")
-    assert "## Source Remarks" in report
-    assert "- **Synthetic Analyte** (2099-01-01): Specimen was hemolyzed." in report
-    assert "- **Whole panel** (2099-01-01): Collected fasting." in report
+    assert "| Trend | Note |" in report
+    assert "<small>Specimen was hemolyzed.</small> |" in report
+    assert "> [!note]- Sample notes (1)\n> - **2099-01-01**: Collected fasting." in report

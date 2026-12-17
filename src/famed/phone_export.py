@@ -175,7 +175,8 @@ def _out_of_range_count(section: list[Token]) -> int:
 
 
 def _fold_sections(tokens: list[Token], tag: str) -> list[Token]:
-    """Wrap each section under a `tag` heading in <details>, closed until opened."""
+    """Wrap each section under a `tag` heading in <details>, open only when it
+    holds an out-of-range result."""
     folded: list[Token] = []
     index = 0
     while index < len(tokens):
@@ -193,7 +194,7 @@ def _fold_sections(tokens: list[Token], tag: str) -> list[Token]:
         flagged = _out_of_range_count(section)
         badge = f'<span class="count">{flagged} out of range</span>' if flagged else ""
         folded += [
-            _html_token('<details class="section"><summary>'),
+            _html_token(f'<details class="section"{" open" if flagged else ""}><summary>'),
             *heading,
             _html_token(f"{badge}</summary>\n"),
             *section,
