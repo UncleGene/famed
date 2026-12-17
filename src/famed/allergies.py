@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+from famed.history_tags import history_tag_key, load_history_fact_tags
 from famed.record_tables import load_history_facts
 
 _NO_KNOWN_PREFIXES = ("no known", "nkda", "nka", "no allergies")
@@ -13,13 +14,20 @@ _NO_KNOWN_PREFIXES = ("no known", "nkda", "nka", "no allergies")
 def _accepted_allergy_statements(
     conn: sqlite3.Connection, person_id: str
 ) -> list[tuple[str, str, str]]:
-    """Return (date, description, source file name) for accepted allergy facts."""
+    """Return (date, description, source file name) for accepted allergy facts.
+
+    A drug reaction told in a visit note often has another category, so a fact the
+    Clinical Interpreter tagged as an allergy or intolerance counts as well.
+    """
+    tags = load_history_fact_tags(conn)
     statements: list[tuple[str, str, str]] = []
     for record, fact in load_history_facts(conn, person_id):
-        if str(fact.get("category") or "").casefold() != "allergy":
-            continue
         description = " ".join(str(fact.get("description") or "").split())
         if not description:
+            continue
+        tag = tags.get(history_tag_key(description))
+        tagged = tag is not None and tag.body_system == "allergy_intolerance"
+        if not tagged and str(fact.get("category") or "").casefold() != "allergy":
             continue
         date = str(fact.get("recorded_date") or record["event_date"] or "")
         source = str(record["source_file_name"] or Path(record["source_path"]).name)

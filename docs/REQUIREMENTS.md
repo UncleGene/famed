@@ -336,7 +336,8 @@ support.
   not depend on RxNorm resolution.
 - `current-medications.md` groups non-PRN rows by type and schedule (regular /
   schedule not recorded), then lists every as-needed row in one final section
-  with its type visible. Allergies lead the report.
+  with its type visible. Allergies lead the report, including a drug reaction
+  from a visit note that is tagged as an intolerance (ADR-018).
 - Refill expiry (`authorized_through`) is distinct from therapy end and shows as
   a renewal action (ADR-041).
 - Cross-source dose/frequency contradictions follow ADR-042.
@@ -356,7 +357,7 @@ update source-owned rows and regenerate dependent reports. Safety alerts cite
 sources, show missing/stale/conflicting inputs, and include the
 professional-contact warning.
 
-**Links:** ADR-005, ADR-006, ADR-008, ADR-038, ADR-039, ADR-040, ADR-041, ADR-042 | See also: REQ-023, REQ-024
+**Links:** ADR-005, ADR-006, ADR-008, ADR-018, ADR-038, ADR-039, ADR-040, ADR-041, ADR-042 | See also: REQ-023, REQ-024
 
 ---
 

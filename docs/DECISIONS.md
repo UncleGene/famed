@@ -451,7 +451,7 @@ Status: accepted | Related REQs: REQ-001, REQ-004, REQ-006, REQ-010
 ---
 
 ## ADR-018 Deterministic Processing Boundary
-Status: accepted | Related REQs: REQ-001, REQ-002, REQ-003, REQ-004, REQ-010
+Status: accepted | Related REQs: REQ-001, REQ-002, REQ-003, REQ-004, REQ-009, REQ-010
 
 ### Decision
 Deterministic code is limited to:
@@ -482,8 +482,11 @@ meaning, so the Clinical Interpreter (`fm-history-extract`) proposes it:
 - a tag is keyed by text, so it survives re-imports, replays and isolated
   rebuilds (which carry the table over); an untagged fact falls back to a
   heading by its category, and the report says how many are untagged;
-- tags only ever affect navigation, never canonical content, dates, codes, or
-  downstream clinical claims. The report renderer keeps no keyword lists.
+- tags only ever choose where a fact is shown, never canonical content, dates,
+  codes, or downstream clinical claims. That includes the Allergies section of
+  `current-medications.md`: a fact tagged `allergy_intolerance` is listed there
+  whatever its category, so a drug reaction told in a visit note is not missed.
+  The report renderer keeps no keyword lists.
 
 ### Consequences
 - Some deterministic auto-accept coverage is intentionally smaller.

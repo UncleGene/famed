@@ -221,7 +221,9 @@ metadata:
    "
    ```
    Then regenerate the medical history summary of every person whose facts
-   were tagged (`write_medical_history_summary_report`). To fix a wrong tag,
+   were tagged (`write_medical_history_summary_report`) and, for a fact tagged
+   `allergy_intolerance`, the current medications report that lists it under
+   Allergies (`write_current_medications_report`). To fix a wrong tag,
    record the description again with the corrected tag.
 15. Verify the person's `pending-review.md` was refreshed and the resolved record
     is absent from the current queue. A remaining entry must correspond to a

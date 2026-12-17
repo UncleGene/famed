@@ -4,6 +4,7 @@ import sqlite3
 from typing import Any
 
 from famed.allergies import render_allergy_section
+from famed.history_tags import record_history_fact_tags
 from famed.record_tables import replace_history_record
 
 
@@ -80,3 +81,43 @@ def test_no_known_allergies_and_unknown_states_are_distinct() -> None:
     assert "No allergy information recorded" in unknown
     assert "No known allergies documented" in nka
     assert "2021-02-02" in nka
+
+
+def test_reaction_tagged_as_intolerance_is_listed_whatever_its_category() -> None:
+    conn = sqlite3.connect(":memory:")
+    _write_history(
+        conn,
+        "2021-02-02-visit.pdf",
+        "2021-02-02",
+        [{"description": "No known allergies documented", "category": "allergy"}],
+    )
+    _write_history(
+        conn,
+        "2021-06-06-visit.pdf",
+        "2021-06-06",
+        [
+            {"description": "Example-drug previously caused dizziness", "category": "other"},
+            {"description": "Example joint pain", "category": "other"},
+        ],
+    )
+    record_history_fact_tags(
+        conn,
+        [
+            {
+                "description": "Example-drug previously caused dizziness",
+                "body_system": "allergy_intolerance",
+                "relevance": "clinical",
+            },
+            {
+                "description": "Example joint pain",
+                "body_system": "musculoskeletal",
+                "relevance": "clinical",
+            },
+        ],
+    )
+
+    section = _section(conn)
+
+    assert "**Example-drug previously caused dizziness** — recorded 2021-06-06" in section
+    assert "No known allergies" not in section
+    assert "joint pain" not in section

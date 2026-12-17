@@ -5,8 +5,9 @@ fact description: the body system and body site the fact belongs to, and whether
 it is clinical or administrative. This module validates a proposal against the
 fixed vocabulary and stores it in ``history_fact_tags``. A tag is keyed by the
 fact's normalized description, so it outlives re-imports and replays that
-rebuild the fact rows. Tags only choose where a fact renders in
-``medical-history-summary.md``; they never change the fact itself.
+rebuild the fact rows. Tags only choose where a fact renders
+(``medical-history-summary.md`` and the Allergies section of
+``current-medications.md``); they never change the fact itself.
 """
 
 from __future__ import annotations
