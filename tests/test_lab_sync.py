@@ -6303,17 +6303,6 @@ def test_mychart_value_found_past_long_reference_table() -> None:
     assert by_name["ALT"] == 14.0
 
 
-def test_lab_range_distance_is_fraction_beyond_range() -> None:
-    from famed.lab_sync import lab_range_distance
-
-    assert lab_range_distance(5.0, 4.0, 6.0) == 0.0
-    assert lab_range_distance(7.0, 4.0, 6.0) == pytest.approx(0.5)
-    assert lab_range_distance(3.0, 4.0, 6.0) == pytest.approx(0.5)
-    assert lab_range_distance(134.0, None, 5.6) == pytest.approx((134.0 - 5.6) / 5.6)
-    assert lab_range_distance(50.0, 60.0, None) == pytest.approx(10.0 / 60.0)
-    assert lab_range_distance(None, 4.0, 6.0) == 0.0
-
-
 def _ranked_rows() -> list[dict]:
     return [
         _flagged_row(
@@ -6430,14 +6419,14 @@ def test_person_page_groups_reports_by_audience_and_lists_only_present_reports(
     headings = [line for line in index.splitlines() if line.startswith("## ")]
     assert headings == [
         "## For the doctor",
-        "## Needs attention",
+        "## To discuss",
         "## Records",
         "## Data review",
         "## Awaiting review",
     ]
     assert index.index(
         f"[[doctor-visit-packets/{packet}|Visit packet 2099-01-02 03:04 UTC]]"
-    ) < index.index("## Needs attention")
+    ) < index.index("## To discuss")
     assert "Lab results" not in index
     assert "Medication conflicts" not in index
     assert "not applicable" not in index

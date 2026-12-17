@@ -228,6 +228,8 @@ A source-first storage model: `famed.db` holds records and identity; the vault h
 - Sources are retained locally after processing until the user deletes them.
 - Authority follows ADR-003. Note contract follows ADR-009. Layout
   follows ADR-010.
+- The person page opens with an overview of the person's current reports, then
+  links every file (ADR-010).
 - Headings and back-links use `display_name`; `person_id` appears only in file
   stems, front matter, DB rows, and paths.
 - Fields are duplicated across layers only for an explicit UX, navigation,

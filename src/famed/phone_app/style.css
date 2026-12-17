@@ -151,6 +151,9 @@ h1, h2, h3, h4 { scroll-margin-top: calc(env(safe-area-inset-top) + 4rem); }
 p { margin: 0.5rem 0; }
 ul { margin: 0.4rem 0; padding-left: 1.2rem; }
 li { margin: 0.3rem 0; }
+main > ul { margin: 0.6rem 0; padding: 0 1rem; list-style: none; background: var(--card); border-radius: 14px; }
+main > ul > li { margin: 0; padding: 0.6rem 0; border-bottom: 1px solid var(--border); }
+main > ul > li:last-child { border: 0; }
 code { font-size: 0.85em; overflow-wrap: anywhere; }
 svg { max-width: 100%; height: auto; }
 blockquote { margin: 1rem 0; padding: 0.1rem 0.9rem; border-left: 4px solid var(--border); }

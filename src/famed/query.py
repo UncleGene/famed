@@ -59,7 +59,7 @@ def _report_blocks(reports_dir: Path) -> list[ContextBlock]:
         return []
     blocks: list[ContextBlock] = []
     for path in sorted(reports_dir.glob("*.md")):
-        # The person page is navigation and identity, and placeholders are not reports.
+        # The person page restates other reports, and placeholders are not reports.
         if path.stem == reports_dir.name or path.name.endswith(PLACEHOLDER_SUFFIX):
             continue
         try:

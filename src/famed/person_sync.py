@@ -16,6 +16,7 @@ from typing import Any, cast
 
 import yaml
 
+from famed.person_overview import render_person_overview
 from famed.vault_layout import (
     DOCTOR_VISIT_PACKETS_DIRNAME,
     LEGACY_PERSONS_DIRNAME,
@@ -467,6 +468,9 @@ def parse_front_matter(markdown_content: str) -> dict[str, Any]:
     return front_matter
 
 
+_SEX_LABELS = {"m": "male", "f": "female"}
+
+
 def render_person_note(vault_root: Path, person: dict[str, Any]) -> str:
     front_matter: dict[str, Any] = {
         "person_id": person["person_id"],
@@ -484,11 +488,13 @@ def render_person_note(vault_root: Path, person: dict[str, Any]) -> str:
     front_matter["relationships"] = person["relationships"]
     yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
 
-    person_id = person["person_id"]
+    folder = person_dir(vault_root, person["person_id"])
     return (
         f"---\n{yaml_block}\n---\n\n"
         f"# {person['display_name']}\n\n"
-        f"{render_person_report_links(person_dir(vault_root, person_id))}\n"
+        f"_Born {person['birth_year']} · {_SEX_LABELS.get(person['sex'], person['sex'])}_\n\n"
+        f"{render_person_overview(folder)}"
+        f"{render_person_report_links(folder)}\n"
         "Generated from famed.db. Change identity or relationships through the inbox "
         "person YAML or `add_family_member`.\n"
     )
@@ -499,7 +505,7 @@ def render_person_note(vault_root: Path, person: dict[str, Any]) -> str:
 # group with none is left out.
 _REPORT_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     (
-        "Needs attention",
+        "To discuss",
         (
             ("pending-review", "Pending review"),
             ("flagged-for-discussion", "Flagged for discussion"),

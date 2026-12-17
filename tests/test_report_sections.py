@@ -1,6 +1,14 @@
 from __future__ import annotations
 
-from famed.report_sections import read_flagged_labs, section_text, table_rows
+import pytest
+
+from famed.report_sections import (
+    FlaggedLab,
+    lab_range_distance,
+    read_flagged_labs,
+    section_text,
+    table_rows,
+)
 
 _HEAD = (
     "| Test | Latest | Range | Previous | Trend | Date | Chart |\n"
@@ -38,3 +46,32 @@ def test_flagged_labs_without_a_newly_out_of_range_split() -> None:
 def test_flagged_labs_distinguish_nothing_flagged_from_unreadable() -> None:
     assert read_flagged_labs("## Coronary Calcium\n\n- text") == []
     assert read_flagged_labs("## Out of Range\n\n<svg></svg>") is None
+
+
+def test_lab_range_distance_is_fraction_beyond_range() -> None:
+    assert lab_range_distance(5.0, 4.0, 6.0) == 0.0
+    assert lab_range_distance(7.0, 4.0, 6.0) == pytest.approx(0.5)
+    assert lab_range_distance(3.0, 4.0, 6.0) == pytest.approx(0.5)
+    assert lab_range_distance(134.0, None, 5.6) == pytest.approx((134.0 - 5.6) / 5.6)
+    assert lab_range_distance(50.0, 60.0, None) == pytest.approx(10.0 / 60.0)
+    assert lab_range_distance(None, 4.0, 6.0) == 0.0
+
+
+@pytest.mark.parametrize(
+    ("group", "latest", "reference_range", "expected"),
+    [
+        ("out", "7 u", "4–6", 0.5),
+        ("new", "1,200 u", "≤1000", 0.2),
+        ("not re-checked", "50 u", "≥100", 0.5),
+        ("out", "-3 u", "0–6", 0.5),
+        ("out", "high", "4–6", 0.0),
+        ("out", "7 u", "—", 0.0),
+        ("near a limit", "7 u", "4–6", 0.0),
+    ],
+)
+def test_flagged_lab_severity(
+    group: str, latest: str, reference_range: str, expected: float
+) -> None:
+    lab = FlaggedLab(group, "X", latest, reference_range, "", "", "2023-01-01")
+
+    assert lab.severity == pytest.approx(expected)

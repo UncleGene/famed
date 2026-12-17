@@ -15,7 +15,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from famed.lab_sync import lab_range_distance
 from famed.person_sync import load_person, refresh_person_page
 from famed.report_rendering import (
     markdown_table_cell,
@@ -169,29 +168,6 @@ def _medication_lines(medications: ReportInput) -> list[str]:
     return [*lines, "", f"Detail: {medications.link}"]
 
 
-_NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
-
-
-def _parse_number(text: str) -> float | None:
-    match = _NUMBER_RE.search(text.replace(",", ""))
-    return float(match.group()) if match else None
-
-
-def _range_severity(lab: FlaggedLab) -> float:
-    """Shared distance-from-range measure (``lab_range_distance``) on a rendered row."""
-    if not lab.out_of_range:
-        return 0.0
-    latest = _parse_number(lab.latest)
-    bounds = [float(n) for n in _NUMBER_RE.findall(lab.reference_range.replace(",", ""))]
-    if len(bounds) >= 2:
-        return lab_range_distance(latest, bounds[0], bounds[1])
-    if len(bounds) == 1:
-        if lab.reference_range.startswith("≥"):
-            return lab_range_distance(latest, bounds[0], None)
-        return lab_range_distance(latest, None, bounds[0])
-    return 0.0
-
-
 def _ranked_labs(flagged: ReportInput) -> list[FlaggedLab] | None:
     """Out-of-range first, furthest from range first; then changing in-range values."""
     labs = read_flagged_labs(flagged.body)
@@ -199,7 +175,7 @@ def _ranked_labs(flagged: ReportInput) -> list[FlaggedLab] | None:
         return None
     return sorted(
         labs,
-        key=lambda lab: (not lab.out_of_range, -_range_severity(lab), lab.name.casefold()),
+        key=lambda lab: (not lab.out_of_range, -lab.severity, lab.name.casefold()),
     )
 
 

@@ -584,7 +584,9 @@ def test_render_person_note_links_reports_in_the_person_folder(tmp_path: Path) -
 
     content = render_person_note(tmp_path, _make_person())
 
+    assert "# Dummy Alice\n\n_Born 1990 · female_\n\n## " in content
     assert "[[lab-results|Lab results]]" in content
+    assert content.index("## Needs attention") < content.index("## Records")
     assert "## Other reports\n\n- [[family-tree]]" in content
     assert "## Exports\n\n- `fhir-export.json`" in content
     assert "Genetics" not in content

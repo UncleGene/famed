@@ -297,7 +297,7 @@ Status: accepted | Related REQs: REQ-006, REQ-007, REQ-016, REQ-021
 ```text
 famed-vault/
   <person_id>/
-    <person_id>.md               person page: identity and links to every file
+    <person_id>.md               person page: overview and links to every file
     <report>.md  fhir-export.json
     <stem>-<category>-placeholder.md
     doctor-visit-packets/
@@ -305,9 +305,15 @@ famed-vault/
 
 - Each person's files live in one top-level `<person_id>/` folder. There is no
   shared household folder and no per-category subfolder or index.
+- The person page opens with an overview restated from the reports in the folder:
+  allergies, what needs attention (current out-of-range labs by distance from
+  range, results not re-checked or nearing a limit, medication-safety alerts,
+  open reviews and conflicts), medications, conditions, and latest vitals. A
+  source report that is missing or unreadable is named as such, never shown as
+  nothing found. Yearly reminders stay in their own report.
 - The person page is the only per-person index: every file in the person folder
-  is linked from it. A report with nothing to show is not written and not
-  listed (ADR-031).
+  is linked from it, below the overview. A report with nothing to show is not
+  written and not listed (ADR-031).
 - Setup moves a vault in the earlier `Persons/` + `Records/<person_id>/` layout
   once, after copying it to `data/backups/vault-layout-<stamp>/`; any file it
   cannot place stops the move with nothing changed.
@@ -846,12 +852,12 @@ Status: accepted | Related REQs: REQ-011, REQ-012, REQ-013, REQ-014, REQ-016, RE
    page groups the present reports by audience and lists nothing else, so an
    absent conflicts, pending-review or alerts report means none. Composites
    treat an absent conflicts report as no conflicts, not as a missing source.
-5. **One shared ranking.** The advisory, flagged report, and packet order lab
-   results by one distance-from-range measure.
+5. **One shared ranking.** The advisory, flagged report, packet, and person page
+   order lab results by one distance-from-range measure.
 
 ### Consequences
-- The packet deliberately duplicates selected facts for print; this is the only
-  exception to the no-inlining rule.
+- The packet duplicates selected facts for print, and the person page for a first
+  look (ADR-010); these are the only exceptions to the no-inlining rule.
 - Packets are timestamped snapshots; older packets keep their contents.
 
 ---

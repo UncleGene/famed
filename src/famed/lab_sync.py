@@ -25,6 +25,7 @@ from famed.person_sync import (
 from famed.record_tables import load_history_facts
 from famed.reference_cache import load_loinc_analyte_keys, load_loinc_classes, lookup_loinc_code
 from famed.report_rendering import drop_empty_sections, has_sections, write_report
+from famed.report_sections import lab_range_distance
 from famed.storage_contract import (
     AUDIT_LAB_DEDUPLICATED_ROW_RESTORED,
     AUDIT_LAB_INFERRED_LOINC_REPAIRED,
@@ -3144,28 +3145,6 @@ def write_lab_results_report(
     )
     refresh_person_page(conn, vault_root, person_id)
     return report_path, len(trend_rows)
-
-
-def lab_range_distance(value: float | None, low: float | None, high: float | None) -> float:
-    """Distance beyond the reference range as a fraction of its width; 0 inside.
-
-    One-sided ranges measure relative to the stated bound. This is the single
-    severity measure every caregiver and doctor surface ranks by.
-    """
-    if value is None:
-        return 0.0
-    if low is not None and high is not None:
-        width = (high - low) or abs(high) or 1.0
-        if value > high:
-            return (value - high) / width
-        if value < low:
-            return (low - value) / width
-        return 0.0
-    if high is not None and value > high:
-        return (value - high) / (abs(high) or 1.0)
-    if low is not None and value < low:
-        return (low - value) / (abs(low) or 1.0)
-    return 0.0
 
 
 def _flag_severity(row: dict[str, Any]) -> float:

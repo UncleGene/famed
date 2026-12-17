@@ -92,14 +92,15 @@ carry `user_update:<person_id>/<date>/<category>` instead (ADR-005).
 ```text
 famed-vault/
   <person_id>/
-    <person_id>.md        person page: identity, links to every report
+    <person_id>.md        person page: overview, links to every report
     *.md, fhir-export.json   generated reports and exports
     *-placeholder.md      review placeholders
     doctor-visit-packets/
 ```
 
-- The person page groups links to the reports present (for the doctor, needs
-  attention, records, genetics, data review, awaiting review, other, exports);
+- The person page opens with an overview that `person_overview.py` reads from the
+  reports in the folder, then groups links to the reports present (for the
+  doctor, to discuss, records, genetics, data review, awaiting review, other, exports);
   a group with none is left out. Report writers remove a report with nothing
   to show and leave out sections that hold only a "No …"/"None" note
   (`report_rendering.write_report`; ADR-010, ADR-031). DNA imports have no
