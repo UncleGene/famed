@@ -251,10 +251,9 @@ def _immunization_lines(immunizations: ReportInput) -> list[str]:
     rows = table_rows(immunizations.body) if immunizations.exists else []
     if not rows:
         return ["_No immunizations recorded._"]
-    latest = sorted(rows, key=lambda row: row.get("administered_date", ""), reverse=True)
+    latest = sorted(rows, key=lambda row: row["date"], reverse=True)
     lines = [
-        f"- {row.get('administered_date', '') or 'undated'}: {row.get('vaccine_name', '')}"
-        for row in latest[:_MAX_IMMUNIZATIONS]
+        f"- {row['date'] or 'undated'}: {row['vaccine']}" for row in latest[:_MAX_IMMUNIZATIONS]
     ]
     return [*lines, "", f"Detail: {immunizations.link}"]
 

@@ -199,7 +199,7 @@ def _write_rich_reports(vault_root: Path, person_id: str = "dummy_alice") -> Non
         "immunizations.md",
         "immunizations",
         "Immunizations",
-        "| vaccine_name | administered_date | status |\n| --- | --- | --- |\n"
+        "| Vaccine | Date | Status |\n| --- | --- | --- |\n"
         "| Example vaccine | 2019-06-10 | completed |\n",
     )
 
@@ -240,6 +240,7 @@ def test_packet_is_a_curated_standalone_summary(tmp_path: Path) -> None:
     )
     assert "<svg" not in content
     assert "| Pulse | 88 /min | 2023-06-01 |" in content
+    assert "- 2019-06-10: Example vaccine" in content
     assert "- CYP2C19: normal metabolizer (affects examplezole)" in content
     assert "**Dummy Bob Example** (parent)" in content
     assert len(content.splitlines()) <= 120

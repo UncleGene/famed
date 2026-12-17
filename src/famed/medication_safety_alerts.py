@@ -629,7 +629,6 @@ def render_medication_safety_alerts(
     alerts: list[MedicationSafetyAlert],
     relevant_findings: list[CurrentFinding],
 ) -> str:
-    reports_by_key = {report.key: report for report in reports}
     missing_reports = [report.key for report in _missing_reports(reports)]
     stale_reports = [report.key for report in reports if is_stale(report)]
     unreviewed_reports = [report.key for report in reports if needs_review(report)]
@@ -647,10 +646,6 @@ def render_medication_safety_alerts(
         "active_findings_count": len(relevant_findings),
     }
 
-    current_medications = reports_by_key["current_medications"]
-    medication_conflicts = reports_by_key["medication_conflicts"]
-    genetics = reports_by_key["genetics"]
-    latest_labs = reports_by_key["lab_results"]
     rendered_findings = render_findings(
         relevant_findings,
         empty_message="_No active medication or PGx findings._",
@@ -664,43 +659,22 @@ def render_medication_safety_alerts(
 
     return (
         f"---\n{render_yaml_front_matter(front_matter)}\n---\n\n"
-        f"# Medication Safety Alerts - {display_name}\n\n"
+        f"# Medication Safety Alerts — {display_name}\n\n"
         f"[[{person_id}|<- {display_name}]]\n\n"
         "> [!warning] Clinical Safety\n"
         "> These are conservative caregiver-prepared review alerts from existing vault "
         "reports and active findings. They are not medical advice, do not recommend "
         "specific dose changes, and do not replace clinical pharmacogenetic assessment. Contact a "
         "healthcare professional for urgent symptoms, high-risk results, medication decisions, or "
-        "treatment changes.\n\n"
-        "## Alert Snapshot\n\n"
-        f"- Person: [[{person_id}|{display_name}]]\n"
-        f"- Generated at: {generated_iso}\n"
-        f"- Deterministic alerts: {len(alerts)}\n"
-        f"- Medication/PGx findings included: {len(relevant_findings)}\n"
-        f"- Missing source reports: {', '.join(missing_reports) if missing_reports else 'none'}\n"
-        f"- Stale source reports: {', '.join(stale_reports) if stale_reports else 'none'}\n"
-        f"- Unreviewed source reports: "
-        f"{', '.join(unreviewed_reports) if unreviewed_reports else 'none'}\n\n"
+        "treatment changes. Burden scores are cumulative screening estimates; their impact "
+        "depends on dose, kidney function, and the person.\n\n"
         "## Drug Interaction Alerts\n\n"
         f"{rendered_interactions}\n\n"
         "## Review Alerts\n\n"
         f"{_render_alert_table(non_interaction_alerts)}\n\n"
-        "## Source Reports\n\n"
-        + "\n".join(
-            report_reference_lines(
-                [current_medications, medication_conflicts, genetics, latest_labs]
-            )
-        )
-        + "\n\n"
         "## Active Medication/PGx Findings\n\n"
         f"{rendered_findings}\n\n"
-        "## Boundaries\n\n"
-        "- Source-backed PGx phenotype/Function prompts and burden alerts are conservative "
-        "review prompts; they do not recommend specific dose changes or alternative medications.\n"
-        "- Anticholinergic and sedation burden scores are cumulative screening estimates; actual "
-        "clinical impact depends on dosing, renal function, and individual patient factors.\n"
-        "- Dosing recommendations and drug-drug interaction severity scoring remain out of scope.\n"
-        "- Resolve source conflicts and stale reports before relying on the alert snapshot.\n"
+        "## Source Reports\n\n" + "\n".join(report_reference_lines(reports)) + "\n"
     )
 
 

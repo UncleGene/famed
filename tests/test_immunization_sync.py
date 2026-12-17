@@ -154,7 +154,7 @@ def test_persist_immunization_rows_deduplicates_same_event_across_sources(tmp_pa
     ]
     report_text = (vault_root / "dummy_alice" / "immunizations.md").read_text(encoding="utf-8")
     assert report_text.count("| Moderna SARS-CoV-2 Vaccination") == 1
-    assert "| vaccine_name | administered_date | status | cvx_code | lot_number |" in report_text
+    assert "| Vaccine | Date | Status | CVX | Lot |" in report_text
     assert "data/processed/dummy_alice/History/2023-05-30-doc0001.xml" not in report_text
 
 
@@ -276,7 +276,7 @@ def test_write_immunizations_report_omits_source_references(tmp_path: Path) -> N
         )
 
     report_text = (vault_root / "dummy_alice" / "immunizations.md").read_text(encoding="utf-8")
-    assert "| vaccine_name | administered_date | status | cvx_code | lot_number |" in report_text
+    assert "| Vaccine | Date | Status | CVX | Lot |" in report_text
     assert "sources" not in report_text
     assert archive_path not in report_text
 

@@ -196,7 +196,7 @@ def test_write_medication_safety_alerts_surfaces_conflicts_findings_and_boundari
     assert report_path == reports_dir / "medication-safety-alerts.md"
     assert report_path is not None
     content = report_path.read_text(encoding="utf-8")
-    assert "# Medication Safety Alerts - Dummy Alice Example" in content
+    assert "# Medication Safety Alerts — Dummy Alice Example" in content
     assert "Contact a healthcare professional" in content
     assert "not medical advice" in content
     assert "do not recommend specific dose changes" in content
@@ -395,7 +395,7 @@ def test_write_medication_safety_alerts_skips_normal_metabolizer_finding_alert(
 
     assert report_path is not None
     content = report_path.read_text(encoding="utf-8")
-    review_section = content.split("## Review Alerts\n\n", 1)[1].split("## Source Reports", 1)[0]
+    review_section = content.split("## Review Alerts\n\n", 1)[1].split("\n## ", 1)[0]
     assert (
         "Omeprazole: DNA data indicates this person processes this medication "
         "as normal metabolizer (CYP2C19)."
@@ -432,7 +432,7 @@ def test_write_medication_safety_alerts_skips_normal_function_finding_alert(
 
     assert report_path is not None
     content = report_path.read_text(encoding="utf-8")
-    review_section = content.split("## Review Alerts\n\n", 1)[1].split("## Source Reports", 1)[0]
+    review_section = content.split("## Review Alerts\n\n", 1)[1].split("\n## ", 1)[0]
     assert "predicted normal function" not in review_section
     assert "predicted normal function" in content
 
@@ -586,7 +586,7 @@ def test_write_medication_safety_alerts_interaction_alerts_not_duplicated_in_rev
     content = report_path.read_text(encoding="utf-8")
     assert "## Drug Interaction Alerts" in content
     assert "| Sedation burden |" in content
-    review_section = content.split("## Review Alerts\n\n", 1)[1].split("## Source Reports", 1)[0]
+    review_section = content.split("## Review Alerts\n\n", 1)[1].split("\n## ", 1)[0]
     assert "Sedation burden" not in review_section
 
 
@@ -607,6 +607,10 @@ def test_write_medication_safety_alerts_omits_interaction_section_without_intera
     content = report_path.read_text(encoding="utf-8")
     assert "## Drug Interaction Alerts" not in content
     assert "No drug interaction or burden alerts detected" not in content
+    headings = [line for line in content.splitlines() if line.startswith("## ")]
+    assert headings[-1] == "## Source Reports"
+    assert "## Alert Snapshot" not in content
+    assert "## Boundaries" not in content
 
 
 def test_write_medication_safety_alerts_brand_name_triggers_burden_alert(

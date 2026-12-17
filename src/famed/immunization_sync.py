@@ -408,7 +408,7 @@ def write_immunizations_report(
     }
     yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
     table_rows = [
-        "| vaccine_name | administered_date | status | cvx_code | lot_number |",
+        "| Vaccine | Date | Status | CVX | Lot |",
         "| --- | --- | --- | --- | --- |",
     ]
     for row in rows:
