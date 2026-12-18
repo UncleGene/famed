@@ -2424,6 +2424,21 @@ def test_parse_interpath_report_reads_every_result_and_no_cancelled_test() -> No
     ]
 
 
+def test_parse_interpath_report_reads_a_range_printed_below_its_result() -> None:
+    text = """
+NAME RESULT REFERENCE INTERPRETATION STATUS(*) LAB
+ COPPER, RBC 95.5 mcg/dL F 99D0000002
+Reference Range for COPPER, RBC 80.0-140.0 mcg/dL
+Interpath Lab Report Status - Final
+"""
+    rows = parse_labs_from_pdf_text(text, "dummy_alice", "2031-03-07-report.pdf")
+
+    assert [
+        (row["test_name"], row["value"], row["reference_range_low"], row["reference_range_high"])
+        for row in rows
+    ] == [("COPPER, RBC", 95.5, 80.0, 140.0)]
+
+
 def test_parse_interpath_report_reads_a_send_out_note_table() -> None:
     text = """
 NAME RESULT REFERENCE INTERPRETATION STATUS(*) LAB
@@ -2458,6 +2473,10 @@ Arachidonic Acid/EPA Ratio
         ("2031-03-07-report.pdf", " CULTURE Positive F 99D0000001", "could not read every result"),
         ("2031-03-07-report.pdf", " ZINC 80 ug/dL 60-120 P 99D0000001", "could not read every"),
         ("2031-03-07-report.pdf", " OMEGACHECK See Note F 99D0000001", "could not read every"),
+        # A range line for a test that already has one, in another unit, or not in the report
+        ("2031-03-07-report.pdf", "Reference Range for LDL 0-99 mg/dL", "could not read every"),
+        ("2031-03-07-report.pdf", "Reference Range for GFR ESTIMATION 60-90 mL", "could not read"),
+        ("2031-03-07-report.pdf", "Reference Range for NO SUCH TEST 1-2 mg/dL", "could not read"),
         (
             "2031-03-07-report.pdf",
             "TEST RESULT UNITS REFERENCE RANGE\nThis line is prose.\n 9.1 3.7-40.7",

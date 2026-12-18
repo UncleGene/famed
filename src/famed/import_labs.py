@@ -1910,6 +1910,10 @@ _INTERPATH_NOTE_HEADER = "test result units reference range"
 _INTERPATH_VALUE = r"(?P<value>[<>]?\d+(?:\.\d+)?)"
 _INTERPATH_RANGE = r"[<>]\d+(?:\.\d+)?|\d+(?:\.\d+)?-\d+(?:\.\d+)?"
 _INTERPATH_CLOSED_ROW = re.compile(r"^(?P<row>.+) (?P<status>[PFCX]) \d{2}D\d{7}$")
+# A single-test report prints the range on its own line below the result.
+_INTERPATH_RANGE_LINE = re.compile(
+    rf"^Reference Range for (?P<test>.+) (?P<reference>{_INTERPATH_RANGE})(?: (?P<unit>\S+))?$"
+)
 _INTERPATH_FLAG = re.compile(r" (?P<flag>Above High|Below Low) Normal$")
 _INTERPATH_RESULT = re.compile(
     rf"^(?P<test>.+?) {_INTERPATH_VALUE}(?: (?P<unit>%|[A-Za-z][A-Za-z/]*))?"
@@ -1992,6 +1996,7 @@ def parse_labs_from_interpath_text(
         )
 
     labs: list[dict[str, Any]] = []
+    unranged: dict[str, tuple[dict[str, Any], str]] = {}  # printed name -> row, unit
 
     def add(test: str, match: re.Match[str], flag: str) -> None:
         low, high = _parse_reference_range(match.group("reference") or "")
@@ -2014,6 +2019,8 @@ def parse_labs_from_interpath_text(
                 source_label,
             )
         )
+        if not match.group("reference"):
+            unranged[test] = (labs[-1], (match.group("unit") or "").strip())
 
     failures: list[str] = []
     inside_note = False
@@ -2035,6 +2042,13 @@ def parse_labs_from_interpath_text(
                     add(result.group("test"), result, flag.group("flag") if flag else "")
                 else:
                     failures.append(line)
+        elif ranged := _INTERPATH_RANGE_LINE.match(line):
+            row, unit = unranged.pop(ranged.group("test"), (None, ""))
+            if row is None or (ranged.group("unit") or unit) != unit:
+                failures.append(line)
+            else:
+                low, high = _parse_reference_range(ranged.group("reference"))
+                row.update(reference_range_low=low, reference_range_high=high)
         elif inside_note and (result := _INTERPATH_NOTE_RESULT.match(line)):
             # A wrapped row leaves its name alone on the line above.
             test = result.group("test") or previous
