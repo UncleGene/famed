@@ -61,6 +61,13 @@ Do not use this skill for correcting a specific past imported value in-place (us
    `frequency`, `start_date`, and `end_date`. If the period boundaries are ambiguous,
    present the ambiguity for confirmation before persisting.
 
+   To end one strength that another replaced, record both periods in one call
+   dated the day of the change: the stopped strength `discontinued` with its
+   `end_date`, and the current strength `active` (repeat it even if it is
+   already stored). A stop recorded on any other date hides every active
+   strength of the drug (ADR-042), and a later same-date call replaces the
+   dated entries for the drug on that date.
+
    **Lab observations** — each fact requires at minimum `test_name` and `observed_at`:
 
    | Field                 | Type   | Notes                                    |
