@@ -6629,6 +6629,32 @@ def test_lab_results_report_combines_latest_and_history_by_section() -> None:
     assert "**TSH** 5.86 uIU/mL **H**<br><small>range 0.4–5" in thyroid
 
 
+def test_lab_results_report_judges_recency_within_each_section() -> None:
+    from famed.lab_sync import render_lab_results_report
+
+    rows = [
+        _flagged_row(name, [_reading(day, value, unit, low, 5.0)], trend=None, in_range_latest=True)
+        | {"loinc_code": code}
+        for name, code, day, value, unit, low in (
+            ("Cholesterol", "2093-3", "2023-06-01", 4.0, "mmol/L", None),
+            ("HDL Cholesterol", "2085-9", "2023-05-01", 1.5, "mmol/L", None),
+            ("TSH", "3016-3", "2023-06-15", 2.0, "uIU/mL", 0.4),
+            ("Thyroperoxidase Ab", "8099-4", "2022-01-01", 2.0, "IU/mL", None),
+        )
+    ]
+
+    report = render_lab_results_report("dummy_alice", rows, loinc_classes=_CLASSES)
+
+    assert "Newest draw: 2023-06-15" in report
+    # The newest of its own section, though older than another section's draw
+    assert "| Cholesterol | 4 mmol/L | 2023-06-01 |" in report
+    # Older than its section's newest draw
+    assert '<span style="color:#888">HDL Cholesterol</span>' in report
+    # Over 180 days before the newest draw: grey and last in its section
+    assert '<span style="color:#888">Thyroperoxidase Ab</span>' in report
+    assert report.index("| TSH |") < report.index("Thyroperoxidase Ab</span> |")
+
+
 def test_lab_results_report_puts_long_past_results_last() -> None:
     from famed.lab_sync import render_lab_results_report
 

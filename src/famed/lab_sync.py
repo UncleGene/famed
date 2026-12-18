@@ -2575,8 +2575,9 @@ def _is_out_of_range_result_stale(
     """Return True when the latest reading falls outside the anchored day window.
 
     Despite the name, this is a generic recency check on the latest reading's
-    date, also used for the Recently Normalized section and to put long-past
-    results last in lab-results.md; it does not inspect ``in_range_latest``.
+    date, also used for the Recently Normalized section and to grey long-past
+    results and put them last in lab-results.md; it does not inspect
+    ``in_range_latest``.
     """
     if anchor_date is None or not row["readings"]:
         return False
@@ -2936,8 +2937,9 @@ def render_lab_results_report(
     loinc_classes: Mapping[str, LoincAttributes] | None = None,
     source_remarks: Sequence[dict[str, Any]] = (),
 ) -> str:
-    """One lab report: per section, a chart of every reading per test, newest draw
-    first and older tests grey, above folded tables of latest and all readings.
+    """One lab report: per section, a chart of every reading per test, the section's
+    newest draw first; older tests, and those over 180 days behind the person's
+    newest draw, grey. Folded tables of latest and all readings follow.
 
     ``source_remarks`` are hand-written remarks on a retained source (date,
     test, remark). Each is a note on the reading it names; the others, which
@@ -2952,20 +2954,24 @@ def render_lab_results_report(
     yaml_block = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=False).strip()
     name = display_name or person_id
     newest_draw = max(str(r["readings"][-1]["date"])[:10] for r in trend_rows)
+    anchor = _parse_iso_date(newest_draw)
     lines = [
         f"---\n{yaml_block}\n---\n",
         f"# Lab Results — {name}\n",
         f"[[{person_id}|← {name}]]\n",
-        f"_Newest draw: {newest_draw}. Its results lead each section; older results are grey._\n",
+        f"_Newest draw: {newest_draw}. Each section leads with its own newest results; "
+        "older ones are grey._\n",
     ]
     for section, rows in _group_lab_rows(trend_rows, loinc_classes):
+        # A section's newest draw, so a later single-test redraw elsewhere greys nothing here.
+        section_draw = max(str(r["readings"][-1]["date"])[:10] for r in rows)
+
+        def older(row: dict[str, Any], section_draw: str = section_draw) -> bool:
+            return str(row["readings"][-1]["date"])[:10] != section_draw
+
         ordered = sorted(
             rows,
-            key=lambda r: (
-                str(r["readings"][-1]["date"])[:10] != newest_draw,
-                _is_out_of_range_result_stale(r, _parse_iso_date(newest_draw)),
-                *_severity_order(r),
-            ),
+            key=lambda r: (older(r), _is_out_of_range_result_stale(r, anchor), *_severity_order(r)),
         )
         table: list[list[str]] = []
         table_notes: list[str] = []
@@ -2981,7 +2987,7 @@ def render_lab_results_report(
             previous, trend = _previous_numeric_value(row), _trend_symbol(row["trend"])
             note = _reading_note(source_remarks, row, reading)
             cells = [name, shown, observed]
-            if observed != newest_draw:
+            if older(row) or _is_out_of_range_result_stale(row, anchor):
                 cells = [_grey(cell) for cell in cells]
             table.append([*cells, bounds, flag, previous, trend])
             chart = _render_lab_trend_chart(row)

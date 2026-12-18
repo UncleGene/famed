@@ -305,8 +305,9 @@ Store, normalize, trend, and present lab results.
   (urine, stool) first, then reviewed chemistry panels (lipids, glucose, kidney,
   electrolytes, liver, pancreas, thyroid, hormones, iron and vitamins, heart,
   inflammation, prostate), then LOINC class. Out-of-range results lead each
-  section by distance from range, with H/L flags. The newest draw leads; older
-  results are muted, and those over 180 days older come last. Each section shows
+  section by distance from range, with H/L flags. Each section's newest draw leads;
+  older results in it are muted, and those over 180 days older than the
+  person's newest draw are muted and come last. Each section shows
   a chart of every reading for a test with two or more numeric readings or an
   out-of-range one, then folded tables of latest results and all readings; a
   section with no chart opens its table. A source remark is a note on the
