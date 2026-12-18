@@ -64,8 +64,9 @@ metadata:
 6. Upload:
 
    ```bash
+   PROJECT="$(cat data/exports/phone-host.txt)"  # read before the cd below
    (cd "$WRANGLER_DIR" && npx --yes wrangler@4.173.1 pages deploy "$PHONE_DIR" \
-     --project-name "$(cat data/exports/phone-host.txt)" --branch main \
+     --project-name "$PROJECT" --branch main \
      --commit-message "phone bundle" --commit-dirty=true)
    ```
 
