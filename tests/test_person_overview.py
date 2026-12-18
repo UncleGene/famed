@@ -6,8 +6,7 @@ from famed.person_overview import render_person_overview
 
 _MED_HEAD = "| Medication | Dose | Frequency | Refills through |\n| --- | --- | --- | --- |\n"
 _LAB_HEAD = (
-    "| Test | Latest | Range | Previous | Trend | Date | Chart |\n"
-    "| --- | --- | --- | --- | --- | --- | --- |\n"
+    "| Test | Latest | Range | Previous | Trend | Date |\n| --- | --- | --- | --- | --- | --- |\n"
 )
 
 

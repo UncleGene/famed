@@ -2722,28 +2722,40 @@ def _sample_notes(remarks: Sequence[dict[str, Any]]) -> list[str]:
 def _render_flagged_lab_table(
     rows: list[dict[str, Any]], source_remarks: Sequence[dict[str, Any]]
 ) -> list[str]:
-    """One row per result with the chart of every reading and any remark on the latest."""
-    return [
-        *_table_with_notes(
-            ["Test", "Latest", "Range", "Previous", "Trend", "Date", "Chart"],
+    """A narrow summary table, then the chart of every reading per result.
+
+    A remark on the latest reading sits under its chart, or in the table when the
+    result has no chart, so the table stays narrow enough for a page.
+    """
+    table: list[list[str]] = []
+    notes: list[str] = []
+    charts: list[str] = []
+    for row in rows:
+        latest = row["readings"][-1]
+        name = _markdown_cell(row["test_name"])
+        shown = _markdown_cell(
+            f"{_display_reading_value(latest)} {latest.get('unit') or ''}".strip()
+        )
+        table.append(
             [
-                [
-                    _markdown_cell(row["test_name"]),
-                    _markdown_cell(
-                        f"{_display_reading_value(latest)} {latest.get('unit') or ''}".strip()
-                    ),
-                    _format_reference_range(latest.get("ref_low"), latest.get("ref_high")),
-                    _previous_numeric_value(row),
-                    _trend_symbol(row["trend"]),
-                    str(latest["date"])[:10],
-                    _render_lab_trend_chart(row) or "",
-                ]
-                for row in rows
-                for latest in [row["readings"][-1]]
-            ],
-            [_reading_note(source_remarks, row, row["readings"][-1]) for row in rows],
-        ),
+                name,
+                shown,
+                _format_reference_range(latest.get("ref_low"), latest.get("ref_high")),
+                _previous_numeric_value(row),
+                _trend_symbol(row["trend"]),
+                str(latest["date"])[:10],
+            ]
+        )
+        note = _reading_note(source_remarks, row, latest)
+        chart = _render_lab_trend_chart(row)
+        if chart:
+            charts.append("<br>".join(filter(None, [f"**{name}** {shown}", chart, note])) + "\n")
+            note = ""
+        notes.append(note)
+    return [
+        *_table_with_notes(["Test", "Latest", "Range", "Previous", "Trend", "Date"], table, notes),
         "",
+        *charts,
     ]
 
 

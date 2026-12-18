@@ -5749,8 +5749,10 @@ def test_render_flagged_report_charts_every_reading_with_the_lab_remark() -> Non
         ],
     )
 
-    assert "| Glucose | 115 mg/dL | 70–100 | 95 | — | 2021-07-01 | <svg " in report
-    assert "</svg> | <small>Sample arrived warm.</small> |" in report
+    assert "| Glucose | 115 mg/dL | 70–100 | 95 | — | 2021-07-01 |\n" in report
+    assert "**Glucose** 115 mg/dL<br><svg " in report
+    assert "</svg><br><small>Sample arrived warm.</small>\n" in report
+    assert "| Note |" not in report
     assert "> [!note]- Sample notes (1)\n> - **2021-07-01**: Panel was hemolyzed." in report
     assert "Older draw." not in report
     labs = read_flagged_labs(report)

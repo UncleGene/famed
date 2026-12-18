@@ -11,8 +11,7 @@ from famed.report_sections import (
 )
 
 _HEAD = (
-    "| Test | Latest | Range | Previous | Trend | Date | Chart |\n"
-    "| --- | --- | --- | --- | --- | --- | --- |\n"
+    "| Test | Latest | Range | Previous | Trend | Date |\n| --- | --- | --- | --- | --- | --- |\n"
 )
 
 
