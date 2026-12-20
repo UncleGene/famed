@@ -117,7 +117,7 @@ python scripts/setup.py               # creates the vault, database, and folders
 | `data/processed/` | Original documents, kept after import |
 | `data/quarantine/` | Files that need your attention |
 | `data/famed.db` | Local database; the only copy of facts you enter yourself |
-| `data/backups/`, `data/exports/` | Automatic database copies, a readable list of your entered facts (refreshed on each update or correction), the reviewed decision bundle that replay needs, and the encrypted phone bundle (`phone/`) |
+| `data/backups/`, `data/exports/` | Database copies (and vault copies taken before a change), a readable list of your entered facts (refreshed on each update or correction), the reviewed decision bundle that replay needs, and the encrypted phone bundle (`phone/`) |
 
 All of these are git-ignored. On an existing vault, setup also backs up and
 retires legacy lab, medication, vitals, immunization and History record notes, and moves an

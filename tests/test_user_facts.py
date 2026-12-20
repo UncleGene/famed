@@ -16,6 +16,7 @@ from famed.user_facts import (
     add_lab_source_remark,
     add_user_history_updates,
     backup_database,
+    backup_vault,
     load_history_refutations,
     remove_history_refutation,
     user_update_source_key,
@@ -67,6 +68,40 @@ def test_backup_script_snapshots_into_the_capped_backup_folder(tmp_path: Path) -
     [backup] = (tmp_path / "backups").glob("famed-*.db")
     assert done.returncode == 0 and done.stdout.strip() == str(backup)
     assert missing.returncode != 0 and "database not found" in missing.stderr
+
+
+def test_vault_backup_copies_and_keeps_only_the_newest(tmp_path: Path) -> None:
+    vault = tmp_path / "famed-vault"
+    (vault / PERSON).mkdir(parents=True)
+    (vault / PERSON / "report.md").write_text("report\n", encoding="utf-8")
+    db = _database(tmp_path / "famed.db")
+    backup_dir = tmp_path / "backups"
+    db_backup = backup_database(db, backup_dir, keep=2)
+
+    copies = [backup_vault(vault, backup_dir, keep=2) for _ in range(3)]
+
+    assert sorted(backup_dir.iterdir()) == sorted([db_backup, *copies[-2:]])
+    assert (copies[-1] / PERSON / "report.md").read_text(encoding="utf-8") == "report\n"
+    with pytest.raises(ValueError, match="inside the vault"):
+        backup_vault(vault, vault / "backups")
+
+
+def test_backup_script_with_vault_snapshots_both(tmp_path: Path) -> None:
+    script = Path(__file__).parents[1] / "scripts" / "backup_db.py"
+    db = _database(tmp_path / "famed.db")
+    vault = tmp_path / "famed-vault"
+    vault.mkdir()
+
+    done = subprocess.run(
+        [sys.executable, str(script), "--db", str(db), "--vault", str(vault)],
+        capture_output=True,
+        text=True,
+    )
+
+    [db_backup] = (tmp_path / "backups").glob("famed-*.db")
+    [vault_backup] = (tmp_path / "backups").glob("famed-vault-*")
+    assert done.returncode == 0
+    assert done.stdout.split() == [str(db_backup), str(vault_backup)]
 
 
 def test_user_write_backs_up_first_commits_then_exports(tmp_path: Path) -> None:

@@ -123,7 +123,7 @@ Skills call these; they are useful for debugging:
 | `scripts/inbox_orchestrator.py` | Route and execute inbox files (dry run by default) |
 | `scripts/sync_vault.py` | Regenerate person pages from `famed.db` and run DB repairs (`--repair-loinc`, `--repair-rxnorm`, `--repair-units`); `--validate-only` checks vault contracts |
 | `scripts/reprocess_source.py` | Replay one retained source |
-| `scripts/backup_db.py` | Pre-change snapshot of `famed.db` to `data/backups/` (five newest kept) |
+| `scripts/backup_db.py` | Pre-change snapshot of `famed.db` to `data/backups/`, plus the vault with `--vault` (five newest of each kept) |
 | `scripts/rebuild_vault.py` | Isolated rebuild and differential audit |
 | `scripts/cache.py` | Reference data `status`, `download`, `refresh`, `clean` |
 | `scripts/correct_fact.py`, `scripts/record_user_update.py` | Corrections and dated updates |

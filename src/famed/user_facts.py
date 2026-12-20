@@ -10,6 +10,7 @@ user write is preceded by a backup and followed by a readable export.
 
 from __future__ import annotations
 
+import shutil
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -51,6 +52,7 @@ USER_FACT_STATEMENTS: tuple[str, ...] = (
 
 USER_FACT_TABLES = ("user_history_updates", "history_refutations", "lab_source_remarks")
 BACKUP_KEEP = 5
+VAULT_BACKUP_PREFIX = "famed-vault-"
 
 _USER_UPDATE_KEY_PREFIX = "user_update:"
 # source_path of a correction row that no source import produced.
@@ -262,16 +264,45 @@ def load_lab_source_remarks(conn: sqlite3.Connection, person_id: str) -> list[di
     )
 
 
+def _backup_stamp() -> str:
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+
+
+def _keep_newest(backups: list[Path], keep: int) -> None:
+    for old in sorted(backups)[: max(len(backups) - keep, 0)]:
+        if old.is_dir():
+            shutil.rmtree(old)
+        else:
+            old.unlink()
+
+
 def backup_database(db_path: Path, backup_dir: Path, *, keep: int = BACKUP_KEEP) -> Path:
     """Write a consistent copy of *db_path* and keep only the *keep* newest copies."""
     backup_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-    target = backup_dir / f"{db_path.stem}-{stamp}.db"
+    target = backup_dir / f"{db_path.stem}-{_backup_stamp()}.db"
     with closing(sqlite3.connect(db_path)) as source, closing(sqlite3.connect(target)) as copy:
         source.backup(copy)
-    backups = sorted(backup_dir.glob(f"{db_path.stem}-*.db"))
-    for old in backups[: max(len(backups) - keep, 0)]:
-        old.unlink()
+    _keep_newest(list(backup_dir.glob(f"{db_path.stem}-*.db")), keep)
+    return target
+
+
+def backup_vault(vault_root: Path, backup_dir: Path, *, keep: int = BACKUP_KEEP) -> Path:
+    """Copy the vault before a change and keep only the *keep* newest vault copies.
+
+    Reports are regenerated from ``famed.db``, but a copy lets a change be
+    compared before and after, and live synthesis exists only in the vault.
+    """
+    if backup_dir.resolve().is_relative_to(vault_root.resolve()):
+        raise ValueError(f"backup folder {backup_dir} is inside the vault {vault_root}")
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    stamp = _backup_stamp()
+    target = backup_dir / f"{VAULT_BACKUP_PREFIX}{stamp}"
+    # Copy under a name the prune never matches, so a failed copy cannot
+    # displace a complete one.
+    partial = backup_dir / f".partial-{VAULT_BACKUP_PREFIX}{stamp}"
+    shutil.copytree(vault_root, partial)
+    partial.rename(target)
+    _keep_newest([p for p in backup_dir.glob(f"{VAULT_BACKUP_PREFIX}*") if p.is_dir()], keep)
     return target
 
 
