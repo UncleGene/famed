@@ -79,7 +79,10 @@ implementation.
    keep without need. Must keep source-first authority (ADR-003) and reversible,
    audited removal (ADR-006); likely amends ADR-017 and ADR-044.
    - **Further lossless DB compaction.** Remaining candidate: `genotype_calls`
-     (about 94 MB: text rsIDs and allele pairs).
+     (about 94 MB: text rsIDs and allele pairs). Its size repeats in every
+     database snapshot in `data/backups/` (up to five), while all retained
+     health-summary ZIPs total about 70 MB and DNA files about 33 MB, of which
+     only superseded or re-downloadable ones would go.
 2. **Native phone app (probably).** Reads the Mac over home Wi-Fi, beside the
    encrypted web app (REQ-026, ADR-046).
 
