@@ -96,6 +96,7 @@ REPORT_FRONT_MATTER_FIELDS = {
     "family_history_sources",
     "synthesis_status",
     "synthesis_generated_at",
+    "synthesis_inputs_digest",
     "verification_status",
     "pending_review_count",
 }

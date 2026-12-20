@@ -129,8 +129,9 @@ dependency order after ingestion, corrections, and reference-cache changes
   changes (ADR-043).
 
 The doctor-visit packet is generated on demand and is a dated snapshot
-(ADR-031). Agent-authored synthesis lives in the health advisory and is carried
-over as stale on every deterministic refresh (ADR-026).
+(ADR-031). Agent-authored synthesis lives in the health advisory; a
+deterministic refresh carries it over, marked stale once anything it was drawn
+from changed or it is over 30 days old (ADR-026).
 
 ## Reports
 

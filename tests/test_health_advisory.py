@@ -1563,7 +1563,7 @@ def test_generate_health_advisory_helper_reports_success(
     assert "Wrote" in captured.out
     assert "Genetic risk flags: 0" in captured.out
 
-    # A skill-driven deterministic rerun keeps prior live synthesis as stale.
+    # A rerun more than 30 days after the live run keeps its synthesis as stale.
     persist_synthesized_insights(
         vault_root, "dummy_alice", [_valid_candidate()], generated_at="2023-06-24T00:00:00Z"
     )
@@ -2380,6 +2380,7 @@ def test_write_health_advisory_carries_over_synthesis_as_stale(
     persist_synthesized_insights(
         vault_root, "dummy_alice", [_valid_candidate()], generated_at="2023-06-24T00:00:00Z"
     )
+    _change_a_synthesis_input(vault_root)
 
     write_health_advisory(
         vault_root,
@@ -2393,10 +2394,109 @@ def test_write_health_advisory_carries_over_synthesis_as_stale(
     front_matter = yaml.safe_load(content.split("---\n", 2)[1])
     assert front_matter["synthesis_status"] == "stale"
     assert front_matter["synthesis_generated_at"] == "2023-06-24T00:00:00Z"
+    assert "synthesis_inputs_digest" not in front_matter
     assert content.count("## Synthesized Insights") == 1
     assert "Her lab trend and family history" in content
     assert "Stale synthesis" in content
     assert "Generated 2023-06-24T00:00:00Z by a live agent" in content
+
+
+def test_synthesis_fingerprint_covers_every_advisory_source_report() -> None:
+    from famed.health_advisory import ADVISORY_SOURCE_REPORTS
+    from famed.report_synthesis import SYNTHESIS_INPUT_REPORTS
+
+    assert tuple(name for _, name, _ in ADVISORY_SOURCE_REPORTS) == SYNTHESIS_INPUT_REPORTS
+
+
+def _change_a_synthesis_input(vault_root: Path) -> None:
+    meds = vault_root / "dummy_alice" / "current-medications.md"
+    meds.write_text(meds.read_text(encoding="utf-8") + "\n- A newer entry.\n", encoding="utf-8")
+
+
+def _advisory_with_current_synthesis(tmp_path: Path) -> tuple[Path, Path, sqlite3.Connection]:
+    vault_root = tmp_path / "vault"
+    conn = _user_conn()
+    _scaffold_reports(vault_root, conn=conn)
+    report_path, _ = write_health_advisory(
+        vault_root,
+        "dummy_alice",
+        conn=conn,
+        ref_db_path=tmp_path / "missing.db",
+        generated_at=datetime(2023, 6, 24, tzinfo=UTC),
+    )
+    persist_synthesized_insights(
+        vault_root, "dummy_alice", [_valid_candidate()], generated_at="2023-06-24T00:00:00Z"
+    )
+    return vault_root, report_path, conn
+
+
+def test_write_health_advisory_keeps_synthesis_current_when_inputs_unchanged(
+    tmp_path: Path,
+) -> None:
+    vault_root, report_path, conn = _advisory_with_current_synthesis(tmp_path)
+    persisted = yaml.safe_load(report_path.read_text(encoding="utf-8").split("---\n", 2)[1])
+
+    for day in (25, 26):
+        write_health_advisory(
+            vault_root,
+            "dummy_alice",
+            conn=conn,
+            ref_db_path=tmp_path / "missing.db",
+            generated_at=datetime(2023, 6, day, tzinfo=UTC),
+        )
+
+    content = report_path.read_text(encoding="utf-8")
+    front_matter = yaml.safe_load(content.split("---\n", 2)[1])
+    assert front_matter["synthesis_status"] == "current"
+    assert front_matter["synthesis_generated_at"] == "2023-06-24T00:00:00Z"
+    assert front_matter["synthesis_inputs_digest"] == persisted["synthesis_inputs_digest"]
+    assert content.count("## Synthesized Insights") == 1
+    assert content.count("Her lab trend and family history") == 1
+    assert "Stale synthesis" not in content
+
+
+def test_write_health_advisory_marks_unchanged_synthesis_stale_past_thirty_days(
+    tmp_path: Path,
+) -> None:
+    vault_root, report_path, conn = _advisory_with_current_synthesis(tmp_path)
+
+    write_health_advisory(
+        vault_root,
+        "dummy_alice",
+        conn=conn,
+        ref_db_path=tmp_path / "missing.db",
+        generated_at=datetime(2023, 7, 26, tzinfo=UTC),
+    )
+
+    content = report_path.read_text(encoding="utf-8")
+    front_matter = yaml.safe_load(content.split("---\n", 2)[1])
+    assert front_matter["synthesis_status"] == "stale"
+    assert "Out-of-date synthesis" in content
+
+
+def test_write_health_advisory_marks_synthesis_without_digest_stale(
+    tmp_path: Path,
+) -> None:
+    vault_root, report_path, conn = _advisory_with_current_synthesis(tmp_path)
+    content = report_path.read_text(encoding="utf-8")
+    report_path.write_text(
+        "\n".join(
+            line for line in content.splitlines() if not line.startswith("synthesis_inputs_digest")
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    write_health_advisory(
+        vault_root,
+        "dummy_alice",
+        conn=conn,
+        ref_db_path=tmp_path / "missing.db",
+        generated_at=datetime(2023, 6, 25, tzinfo=UTC),
+    )
+
+    front_matter = yaml.safe_load(report_path.read_text(encoding="utf-8").split("---\n", 2)[1])
+    assert front_matter["synthesis_status"] == "stale"
 
 
 def test_write_health_advisory_no_prior_synthesis_renders_normally(
@@ -2436,6 +2536,7 @@ def test_write_health_advisory_idempotent_when_already_stale(
     persist_synthesized_insights(
         vault_root, "dummy_alice", [_valid_candidate()], generated_at="2023-06-24T00:00:00Z"
     )
+    _change_a_synthesis_input(vault_root)
 
     write_health_advisory(
         vault_root,

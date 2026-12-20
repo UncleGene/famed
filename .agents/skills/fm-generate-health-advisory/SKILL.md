@@ -80,10 +80,12 @@ metadata:
      written in the first place.
 4. Persist the candidates (skip this step entirely during unattended/
    automated regeneration — synthesis is live-agent-only, ADR-026). Step 2
-   always carries any prior "## Synthesized Insights" section over with
-   `synthesis_status: stale` rather than dropping it; persisting here replaces
-   it with a current section. A person with no prior live-agent run simply has
-   no synthesis section:
+   always carries any prior "## Synthesized Insights" section over rather than
+   dropping it: it stays `synthesis_status: current` only when nothing the
+   synthesis was drawn from changed and it is at most 30 days old (steps 3–4
+   are then optional), and is marked `stale` otherwise. Persisting here
+   replaces it with a current section. A person with no prior live-agent run
+   simply has no synthesis section:
 
    ```bash
    python scripts/persist_synthesized_insights.py --person-id <person_id> --insights-json '<JSON array of candidates>'

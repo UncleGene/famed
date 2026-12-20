@@ -35,7 +35,7 @@ from famed.report_sources import (
 )
 from famed.report_synthesis import (
     DEFAULT_SYNTHESIS_INSERT_BEFORE,
-    carry_over_synthesis_as_stale,
+    carry_over_synthesis,
     extract_synthesis_carryover,
     persist_report_synthesized_insights,
 )
@@ -1162,6 +1162,17 @@ def render_health_advisory(
     return "\n".join(sections)
 
 
+# Reports the advisory reads; a live synthesis is fingerprinted over the same
+# files (report_synthesis.SYNTHESIS_INPUT_REPORTS).
+ADVISORY_SOURCE_REPORTS: tuple[tuple[str, str, str], ...] = (
+    ("genetics", "genetics.md", "Genetics"),
+    ("current_medications", "current-medications.md", "Current medications"),
+    ("medical_history_summary", "medical-history-summary.md", "Medical history summary"),
+    ("lab_results", "lab-results.md", "Lab results"),
+    ("flagged_for_discussion", "flagged-for-discussion.md", "Flagged for discussion"),
+)
+
+
 def write_health_advisory(
     vault_root: Path,
     person_id: str,
@@ -1189,16 +1200,9 @@ def write_health_advisory(
     genetic_flags = list(genetic_assessment.flags)
     family_ctx = load_family_history_context(conn, vault_root, person_id)
 
-    source_keys: list[tuple[str, str, str]] = [
-        ("genetics", "genetics.md", "Genetics"),
-        ("current_medications", "current-medications.md", "Current medications"),
-        ("medical_history_summary", "medical-history-summary.md", "Medical history summary"),
-        ("lab_results", "lab-results.md", "Lab results"),
-        ("flagged_for_discussion", "flagged-for-discussion.md", "Flagged for discussion"),
-    ]
     sources = [
         load_report(vault_root, person_id, key, filename, title)
-        for key, filename, title in source_keys
+        for key, filename, title in ADVISORY_SOURCE_REPORTS
     ]
 
     trend_rows = build_lab_trends_from_db(
@@ -1224,7 +1228,7 @@ def write_health_advisory(
             family_history=family_ctx,
         ),
     )
-    carry_over_synthesis_as_stale(report_path, carryover, now=generated)
+    carry_over_synthesis(report_path, carryover, now=generated)
     refresh_person_page(conn, vault_root, person_id)
     return report_path, len(genetic_flags)
 

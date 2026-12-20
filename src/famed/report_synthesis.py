@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,14 @@ DEFAULT_SYNTHESIS_INSERT_BEFORE: tuple[str, ...] = (
     "## Source Reports",
 )
 NO_SYNTHESIS_PLACEHOLDER = "_No live-agent-synthesized cross-domain insights yet._"
+# The reports a live agent reads, beside the advisory itself, to synthesize.
+SYNTHESIS_INPUT_REPORTS: tuple[str, ...] = (
+    "genetics.md",
+    "current-medications.md",
+    "medical-history-summary.md",
+    "lab-results.md",
+    "flagged-for-discussion.md",
+)
 
 
 def iso_z_timestamp(value: datetime) -> str:
@@ -138,15 +148,46 @@ def write_synthesis_section(
     generated_at: str,
     rendered_section: str,
     insert_before_headings: tuple[str, ...] = DEFAULT_SYNTHESIS_INSERT_BEFORE,
+    inputs_digest: str | None = None,
 ) -> None:
     """Splice *rendered_section* into *report_path* and update front matter."""
     front_matter, body = split_front_matter(report_path.read_text(encoding="utf-8"))
     front_matter["synthesis_status"] = status
     front_matter["synthesis_generated_at"] = generated_at
+    if inputs_digest is None:
+        front_matter.pop("synthesis_inputs_digest", None)
+    else:
+        front_matter["synthesis_inputs_digest"] = inputs_digest
     new_body = splice_synthesis_section(
         body, rendered_section, insert_before_headings=insert_before_headings
     )
     write_report(report_path, f"---\n{render_yaml_front_matter(front_matter)}\n---\n{new_body}")
+
+
+def synthesis_inputs_digest(report_path: Path) -> str:
+    """Fingerprint what a live agent reads to synthesize (ADR-026).
+
+    Covers the report body outside its synthesis section and the body of each
+    input report beside it; front matter (generation timestamps) and blank
+    lines are ignored, so a regeneration that changes no content keeps the
+    same digest.
+    """
+
+    def content_lines(path: Path) -> list[str]:
+        if not path.is_file():
+            return ["<missing>"]
+        _, body = split_front_matter(path.read_text(encoding="utf-8"))
+        return [line for line in body.splitlines() if line.strip()]
+
+    lines = content_lines(report_path)
+    bounds = find_synthesis_section_bounds(lines)
+    if bounds is not None:
+        lines = lines[: bounds[0]] + lines[bounds[1] :]
+    digest = hashlib.sha256("\n".join(lines).encode("utf-8"))
+    for name in SYNTHESIS_INPUT_REPORTS:
+        digest.update(f"\0{name}\0".encode())
+        digest.update("\n".join(content_lines(report_path.parent / name)).encode("utf-8"))
+    return digest.hexdigest()
 
 
 def persist_report_synthesized_insights(
@@ -192,12 +233,23 @@ def persist_report_synthesized_insights(
         generated_at=section.generated_at,
         rendered_section=render_synthesis_section(section),
         insert_before_headings=insert_before_headings,
+        inputs_digest=synthesis_inputs_digest(report_path),
     )
     return section, tuple(rejections)
 
 
-def extract_synthesis_carryover(report_path: Path) -> tuple[str, str] | None:
-    """Return existing rendered synthesis content and its generated timestamp."""
+@dataclass(frozen=True)
+class SynthesisCarryover:
+    """A synthesis section read back from a report before it is regenerated."""
+
+    content: str
+    generated_at: str
+    status: str
+    inputs_digest: str | None
+
+
+def extract_synthesis_carryover(report_path: Path) -> SynthesisCarryover | None:
+    """Return the existing rendered synthesis content and its front matter state."""
     if not report_path.is_file():
         return None
     front_matter, body = split_front_matter(report_path.read_text(encoding="utf-8"))
@@ -219,7 +271,13 @@ def extract_synthesis_carryover(report_path: Path) -> tuple[str, str] | None:
             section_lines.pop(0)
     while section_lines and not section_lines[-1].strip():
         section_lines.pop()
-    return "\n".join(section_lines), str(generated_at)
+    digest = front_matter.get("synthesis_inputs_digest")
+    return SynthesisCarryover(
+        content="\n".join(section_lines),
+        generated_at=str(generated_at),
+        status=str(front_matter.get("synthesis_status", "stale")),
+        inputs_digest=None if digest is None else str(digest),
+    )
 
 
 # Reports retired by ADR-031 and the lab-report consolidation, mapped to the
@@ -244,25 +302,47 @@ def _repoint_retired_report_links(content: str) -> str:
     )
 
 
-def carry_over_synthesis_as_stale(
+def carry_over_synthesis(
     report_path: Path,
-    carryover: tuple[str, str] | None,
+    carryover: SynthesisCarryover | None,
     *,
     insert_before_headings: tuple[str, ...] = DEFAULT_SYNTHESIS_INSERT_BEFORE,
     now: datetime | None = None,
 ) -> None:
-    """Re-splice prior synthesis content into a freshly regenerated report as stale."""
+    """Re-splice prior synthesis into a freshly regenerated report (ADR-026).
+
+    It stays current only while it was current, everything the agent read is
+    unchanged and it is no older than the out-of-date limit; otherwise it is
+    carried over marked stale.
+    """
     if carryover is None:
         return
-    content, insight_generated_at = carryover
-    content = _repoint_retired_report_links(content)
+    content = _repoint_retired_report_links(carryover.content)
+    digest = synthesis_inputs_digest(report_path)
+    age = _synthesis_age_days(carryover.generated_at, now)
+    still_current = (
+        carryover.status == "current"
+        and carryover.inputs_digest == digest
+        and age is not None
+        and age <= OUT_OF_DATE_SYNTHESIS_DAYS
+    )
+    if still_current:
+        write_synthesis_section(
+            report_path,
+            status="current",
+            generated_at=carryover.generated_at,
+            rendered_section="\n".join([SYNTHESIS_HEADING, "", content]),
+            insert_before_headings=insert_before_headings,
+            inputs_digest=digest,
+        )
+        return
     rendered = "\n".join(
-        [SYNTHESIS_HEADING, "", render_stale_banner(insight_generated_at, now), content]
+        [SYNTHESIS_HEADING, "", render_stale_banner(carryover.generated_at, now), content]
     )
     write_synthesis_section(
         report_path,
         status="stale",
-        generated_at=insight_generated_at,
+        generated_at=carryover.generated_at,
         rendered_section=rendered,
         insert_before_headings=insert_before_headings,
     )
