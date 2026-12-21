@@ -72,18 +72,7 @@ Guardrails every importer and report must honor.
 In order. Each item still goes through scoping and user confirmation before
 implementation.
 
-1. **Storage reduction.** Retire processed files whose facts other retained
-   files already cover; let a newer health-history export from the same network
-   replace the older one; replace re-downloadable DNA sources with a textual
-   reference to what to re-download from the vendor; sweep data the vault and DB
-   keep without need. Must keep source-first authority (ADR-003) and reversible,
-   audited removal (ADR-006); likely amends ADR-017 and ADR-044.
-   - **Further lossless DB compaction.** Remaining candidate: `genotype_calls`
-     (about 94 MB: text rsIDs and allele pairs). Its size repeats in every
-     database snapshot in `data/backups/` (up to five), while all retained
-     health-summary ZIPs total about 70 MB and DNA files about 33 MB, of which
-     only superseded or re-downloadable ones would go.
-2. **Native phone app (probably).** Reads the Mac over home Wi-Fi, beside the
+1. **Native phone app (probably).** Reads the Mac over home Wi-Fi, beside the
    encrypted web app (REQ-026, ADR-046).
 
 ## Possible Future Work
@@ -102,6 +91,7 @@ work starts.
 | Interaction severity scoring | A source-backed non-normal phenotype × medication pair and an approved non-dosing contract |
 | External FHIR profile validation | A concrete exchange target |
 | Per-person export for sharing | A sharing requirement (ADR-010) |
+| Storage reduction: compact `genotype_calls` (numeric IDs, coded genotype: 95 → 68 MB per DB copy, measured; ID lookups must encode the ID); retire superseded health-summary ZIPs (70 MB total) and re-downloadable DNA files (33 MB), which amends ADR-017 and ADR-044 | Disk space becomes a real constraint |
 | Encryption of `famed.db`, its backups and user-fact exports | The data leaves a FileVault-protected disk (sync, cloud backup, shared machine), or a concrete threat model; needs its own decision on key storage and the SQLite build. The phone bundle is already encrypted (ADR-046) |
 
 ## Open Findings
