@@ -45,6 +45,9 @@ Each item names its source, reason, and resolving skill:
 - Lab coverage → `fm-reprocess-source` with exact reviewed decisions;
   reconcile inaccessible source/decision metadata first
 - Medication contradiction → `fm-correct-fact`
+- Medication started, changed or stopped in a History source but not on the
+  medication list → `fm-record-user-update` (record the drug's current status)
+- Medication fact not yet tagged → `fm-history-extract`
 - Inbox, quarantine, or unassigned source → `fm-ingest-inbox`
 
 Follow the named skill's confirmation steps. Do not edit

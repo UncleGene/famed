@@ -9,6 +9,7 @@ from typing import cast
 
 import pytest
 
+from famed.history_tags import record_history_fact_tags
 from famed.import_labs import quarantine_lab_import_error
 from famed.medication_sync import quarantine_medication_import_error
 from famed.pending_review import (
@@ -389,3 +390,123 @@ def test_unstructured_rejected_labs_are_reported_as_coverage_gap(
 
     assert snapshot.items == ()
     assert snapshot.unsupported_event_counts == (("lab_observation_rejected", 1),)
+
+
+def _medication_fact(conn: sqlite3.Connection, description: str, event_date: str) -> None:
+    replace_history_record(
+        conn,
+        {
+            "source_path": f"data/processed/person_one/History/visit-{event_date}.pdf",
+            "event_date": event_date,
+            "person_id": "person_one",
+            "verification_status": "accepted",
+        },
+        accepted=[{"description": description, "category": "medication"}],
+    )
+
+
+def _dated_medication_row(
+    conn: sqlite3.Connection, row_id: str, *, start: str, status: str, source_path: str
+) -> None:
+    conn.execute(
+        "INSERT INTO medications (id, person_id, medication_name, start_date, status, "
+        "source_type, source_path) VALUES (?, 'person_one', 'Dummydrug 5 mg tablet', ?, ?, "
+        "'manual', ?)",
+        (row_id, start, status, source_path),
+    )
+
+
+def _medication_items(conn: sqlite3.Connection, tmp_path: Path, vault_root: Path) -> list[str]:
+    snapshot = derive_pending_review_snapshot(conn, root=tmp_path, vault_root=vault_root)
+    return [
+        item.subject
+        for item in snapshot.items_for_person("person_one")
+        if item.kind == "history_medication"
+    ]
+
+
+def test_history_medication_start_is_listed_until_the_list_shows_it(tmp_path: Path) -> None:
+    conn, vault_root = _scaffold(tmp_path)
+    _medication_fact(conn, "Dummydrug started", "2020-05-01")
+    record_history_fact_tags(
+        conn,
+        [
+            {
+                "description": "Dummydrug started",
+                "body_system": "medications",
+                "relevance": "clinical",
+                "medication": "Dummydrug",
+                "medication_action": "start",
+            }
+        ],
+    )
+    _dated_medication_row(conn, "old", start="2019-01-01", status="aborted", source_path="a.xml")
+    conn.execute(
+        "INSERT INTO medications (id, person_id, medication_name, start_date, status, "
+        "source_path) VALUES ('other', 'person_one', 'Predummydrugol', '2020-05-01', "
+        "'active', 'c.xml')"
+    )
+
+    assert _medication_items(conn, tmp_path, vault_root) == ["dummydrug — start on 2020-05-01"]
+    item = derive_pending_review_snapshot(
+        conn, root=tmp_path, vault_root=vault_root
+    ).items_for_person("person_one")[0]
+    assert item.resolution_skill == "fm-record-user-update"
+    assert item.detail_report == "person_one/current-medications.md"
+
+    _dated_medication_row(conn, "new", start="2020-05-01", status="active", source_path="b.xml")
+    assert _medication_items(conn, tmp_path, vault_root) == []
+
+
+def test_history_medication_stop_resolves_when_off_the_current_list(tmp_path: Path) -> None:
+    conn, vault_root = _scaffold(tmp_path)
+    _medication_fact(conn, "Dummydrug stopped", "2020-05-01")
+    record_history_fact_tags(
+        conn,
+        [
+            {
+                "description": "Dummydrug stopped",
+                "body_system": "medications",
+                "relevance": "clinical",
+                "medication": "dummydrug",
+                "medication_action": "stop",
+            }
+        ],
+    )
+    _dated_medication_row(conn, "on", start="2019-01-01", status="active", source_path="a.xml")
+    assert _medication_items(conn, tmp_path, vault_root) == ["dummydrug — stop on 2020-05-01"]
+
+    _dated_medication_row(
+        conn,
+        "confirm",
+        start="2019-01-01",
+        status="active",
+        source_path="user_update:person_one/2020-06-01/medications",
+    )
+    assert _medication_items(conn, tmp_path, vault_root) == []
+
+    conn.execute("DELETE FROM medications")
+    _dated_medication_row(conn, "off", start="2019-01-01", status="aborted", source_path="a.xml")
+    assert _medication_items(conn, tmp_path, vault_root) == []
+
+
+def test_history_medication_hold_is_not_listed_and_untagged_fact_is(tmp_path: Path) -> None:
+    conn, vault_root = _scaffold(tmp_path)
+    _medication_fact(conn, "Hold dummydrug before a procedure", "2020-05-01")
+    _medication_fact(conn, "Dummydrug dose changed", "2020-06-01")
+    record_history_fact_tags(
+        conn,
+        [
+            {
+                "description": "Hold dummydrug before a procedure",
+                "body_system": "medications",
+                "relevance": "clinical",
+                "medication": "dummydrug",
+                "medication_action": "hold",
+            }
+        ],
+    )
+
+    assert _medication_items(conn, tmp_path, vault_root) == [
+        "Medication fact on 2020-06-01 not yet tagged"
+    ]

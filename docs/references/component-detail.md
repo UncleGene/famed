@@ -15,7 +15,10 @@ history evidence includes History records (`history_records`, `history_facts`)
 whose verification status is `needs_review`, distinguishing records with no
 accepted facts from records with accepted facts under unresolved review status
 (ADR-039). Current medication
-contradictions come from canonical medication rows; inbox and
+contradictions come from canonical medication rows. An accepted History
+medication fact whose tag (ADR-018) is a start, change or stop the medication
+rows do not reflect, or that has no action tag, is a `history_medication` item;
+a hold or no-change tag never is; inbox and
 quarantine items exist only while a non-hidden source file remains on disk.
 `lab_rejections.py` re-reads retained HealthSummary observations, validates exact
 reviewed decisions, and checks canonical textual coverage. Missing accepted

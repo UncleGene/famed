@@ -79,12 +79,13 @@ def test_untagged_descriptions_skip_vitals_refuted_and_tagged_facts() -> None:
             {"description": "Dummy tagged", "category": "diagnosis"},
             {"description": "Dummy untagged", "category": "diagnosis"},
             {"description": "Pulse", "category": "vital_sign", "value": "60"},
+            {"description": "Dummy drug started", "category": "medication"},
         ],
         refuted=[{"description": "Dummy refuted", "category": "diagnosis"}],
     )
-    record_history_fact_tags(conn, [_tag("dummy TAGGED")])
+    record_history_fact_tags(conn, [_tag("dummy TAGGED"), _tag("Dummy drug started")])
 
-    assert untagged_history_descriptions(conn) == ["Dummy untagged"]
+    assert untagged_history_descriptions(conn) == ["Dummy drug started", "Dummy untagged"]
     assert untagged_history_descriptions(conn, "dummy_bob") == []
 
 
@@ -126,3 +127,40 @@ def test_finding_round_trips_and_old_tables_gain_the_column(tmp_path: Path) -> N
 def test_overlong_finding_is_rejected() -> None:
     with pytest.raises(HistoryTagError):
         record_history_fact_tags(_conn(), [_tag("Dummy fact", finding="x" * 81)])
+
+
+def test_medication_tag_round_trips_and_carries_into_a_rebuild(tmp_path: Path) -> None:
+    source_db = tmp_path / "source.db"
+    with sqlite3.connect(source_db) as source:
+        source.executescript(SCHEMA_SQL)
+        record_history_fact_tags(
+            source,
+            [_tag("Dummydrug started", medication="  Dummy  Drug ", medication_action="start")],
+        )
+        tag = load_history_fact_tags(source)["dummydrug started"]
+    target = _conn()
+    copy_history_fact_tags(source_db, target)
+
+    assert (tag.medication, tag.medication_action) == ("dummy drug", "start")
+    assert load_history_fact_tags(target)["dummydrug started"] == tag
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"medication": "dummydrug"},
+        {"medication_action": "start"},
+        {"medication": "dummydrug", "medication_action": "taper"},
+        {"medication": "x" * 61, "medication_action": "stop"},
+    ],
+)
+def test_invalid_medication_tag_is_rejected(overrides: dict[str, str]) -> None:
+    with pytest.raises(HistoryTagError):
+        record_history_fact_tags(_conn(), [_tag("Dummy fact", **overrides)])
+
+
+def test_hold_or_no_change_needs_no_medication() -> None:
+    conn = _conn()
+    record_history_fact_tags(conn, [_tag("No medications documented", medication_action="none")])
+
+    assert load_history_fact_tags(conn)["no medications documented"].medication_action == "none"

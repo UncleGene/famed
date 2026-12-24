@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -12,10 +13,12 @@ from typing import Literal
 
 import yaml
 
+from famed.history_tags import LIST_CHANGING_ACTIONS, history_tag_key, load_history_fact_tags
 from famed.lab_rejections import current_lab_rejection_gaps, retained_lab_archive_source
 from famed.medication_sync import (
     build_medication_conflicts_from_db,
     medication_conflict_groups,
+    query_current_medications,
 )
 from famed.person_sync import (
     person_display_name,
@@ -25,10 +28,12 @@ from famed.person_sync import (
 )
 from famed.query import list_person_ids
 from famed.record_tables import load_history_records
+from famed.user_facts import user_update_key_date
 from famed.vault_layout import person_dir
 
 PENDING_REVIEW_ITEM_SCHEMA = "famed.pending-review-item.v1"
 ReviewKind = Literal[
+    "history_medication",
     "history_source",
     "lab_observation",
     "medication_conflict",
@@ -37,6 +42,7 @@ ReviewKind = Literal[
 ]
 _REVIEW_KINDS = frozenset(
     {
+        "history_medication",
         "history_source",
         "lab_observation",
         "medication_conflict",
@@ -183,6 +189,113 @@ def _medication_conflict_items(
             detail_report=detail_report,
         )
         items.append(validate_pending_review_item(item))
+    return items
+
+
+def _medication_change_reflected(
+    action: str,
+    drug: str,
+    event_date: str,
+    rows: list[tuple[str, str, str]],
+    current_names: list[str],
+) -> bool:
+    """Whether the medication list shows a change a History source states (ADR-043).
+
+    ``rows`` holds every medication row's ``(name, start_date, source_path)``; a
+    row names the drug when its name contains the drug as whole words. A
+    dated user update naming the drug on or after the change settles it either
+    way; otherwise a start or change needs a row that starts on or after it, and
+    a stop needs the drug gone from the current list. An undated change is
+    compared with no date bound.
+    """
+    names_drug = re.compile(rf"\b{re.escape(drug)}\b").search
+    naming = [(start, source) for name, start, source in rows if names_drug(name)]
+    for _start, source in naming:
+        update_date = user_update_key_date(source)
+        if update_date and update_date >= event_date:
+            return True
+    if action == "stop":
+        return not any(names_drug(name) for name in current_names)
+    return any(start >= event_date for start, _source in naming)
+
+
+def _history_medication_items(conn: sqlite3.Connection, person_id: str) -> list[PendingReviewItem]:
+    """List History medication changes the medication list does not show yet.
+
+    A History fact tagged as a start, change or stop of a drug is an item until a
+    medication row reflects it. A medication fact with no action tag is an item
+    too, so an unchecked fact never reads as checked.
+    """
+    facts = conn.execute(
+        "SELECT f.source_path, f.event_date, f.description FROM history_facts f "
+        "JOIN history_records r USING (source_path, event_date) "
+        "WHERE r.person_id = ? AND f.fact_status = 'accepted' AND f.category = 'medication' "
+        "AND COALESCE(f.description, '') <> '' ORDER BY f.event_date, f.source_path",
+        (person_id,),
+    ).fetchall()
+    if not facts:
+        return []
+    tags = load_history_fact_tags(conn)
+    rows = [
+        (str(name).casefold(), str(start or ""), str(source or ""))
+        for name, start, source in conn.execute(
+            "SELECT medication_name, start_date, source_path FROM medications WHERE person_id = ?",
+            (person_id,),
+        )
+    ]
+    current_names = [
+        str(row.get("medication_name") or "").casefold()
+        for row in query_current_medications(conn, person_id)
+    ]
+    items: list[PendingReviewItem] = []
+    for source_path, event_date, description in facts:
+        tag = tags.get(history_tag_key(str(description)))
+        when = f" on {event_date}" if event_date else ""
+        if tag is None or tag.medication_action is None:
+            subject = f"Medication fact{when} not yet tagged"
+            reason = "The fact has no medication tag, so the medication list was not checked."
+            skill = "fm-history-extract"
+            action = "Tag the fact with its medication and medication_action."
+        elif tag.medication_action not in LIST_CHANGING_ACTIONS or not tag.medication:
+            continue
+        elif _medication_change_reflected(
+            tag.medication_action, tag.medication, str(event_date), rows, current_names
+        ):
+            continue
+        else:
+            subject = f"{tag.medication} — {tag.medication_action}{when}"
+            reason = (
+                f"A History source records this {tag.medication_action}; "
+                "the medication list does not show it."
+            )
+            skill = "fm-record-user-update"
+            action = (
+                "Confirm the medication's current status as a dated update, "
+                "or record that the change did not happen."
+            )
+        items.append(
+            validate_pending_review_item(
+                PendingReviewItem(
+                    item_id=_stable_item_id(
+                        "history_medication",
+                        {
+                            "person_id": person_id,
+                            "source_path": source_path,
+                            "event_date": event_date,
+                            "description": history_tag_key(str(description)),
+                        },
+                    ),
+                    kind="history_medication",
+                    person_id=person_id,
+                    subject=subject,
+                    reason=reason,
+                    source_paths=(str(source_path),),
+                    resolution_skill=skill,
+                    resolution_action=action,
+                    detail_report=f"{person_id}/current-medications.md",
+                )
+            )
+        )
     return items
 
 
@@ -375,6 +488,7 @@ def derive_pending_review_snapshot(
                 )
             )
         items.extend(_medication_conflict_items(conn, person_id))
+        items.extend(_history_medication_items(conn, person_id))
     items.extend(
         _file_review_items(
             conn,

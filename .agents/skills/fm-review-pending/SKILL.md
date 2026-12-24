@@ -48,7 +48,9 @@ they were a current queue.
 - Does every reported item still have category-owned current evidence: a
   current History record at `needs_review`, a retained rejected Lab observation
   lacking canonical coverage or remaining quarantined, an inaccessible retained
-  Lab source/decision, a current medication contradiction,
+  Lab source/decision, a current medication contradiction, an accepted History
+  medication start, change or stop the medication list does not show (or a
+  medication fact without its action tag),
   or a non-hidden inbox/quarantine file on disk?
 - Did any hidden metadata file such as `.DS_Store` enter the result? If so,
   stop and report a scanner defect.
@@ -79,8 +81,9 @@ Omit the coverage-gaps block when the helper returns none.
 
 # Hand-off
 
-Hand off History records to `fm-history-extract`, medication contradictions to
-`fm-correct-fact`, Lab coverage items to `fm-reprocess-source` with their exact
+Hand off History records and untagged medication facts to `fm-history-extract`,
+History medication changes missing from the list to `fm-record-user-update`,
+medication contradictions to `fm-correct-fact`, Lab coverage items to `fm-reprocess-source` with their exact
 reviewed decisions (reconcile inaccessible evidence first), and inbox,
 quarantine, or unresolved files to
 `fm-ingest-inbox`. After resolution, rerun this skill to verify the item drops

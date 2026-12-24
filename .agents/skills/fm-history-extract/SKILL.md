@@ -1,6 +1,6 @@
 ---
 name: fm-history-extract
-description: Extract structured facts automatically from the retained sources of History records awaiting review in famed.db. Auto-accepts high and medium confidence facts without interactive per-fact confirmation. Medium confidence facts are marked for review. Vitals are included. Also tags each fact description with the body system, body site and relevance that place it in the medical history report.
+description: Extract structured facts automatically from the retained sources of History records awaiting review in famed.db. Auto-accepts high and medium confidence facts without interactive per-fact confirmation. Medium confidence facts are marked for review. Vitals are included. Also tags each fact description with the body system, body site and relevance that place it in the medical history report, and each medication fact with its drug and action for pending review.
 metadata:
   reasoning_class: medium
   business_logic: true
@@ -164,8 +164,8 @@ metadata:
    ```
    Use this only after reading the source and confirming no high- or medium-confidence structured facts should be accepted. Explicit negative clinical facts, encounter metadata, care-team details, immunizations, medication absence/presence, allergy absence/presence, and active-problem absence/presence count as useful facts when source-backed. If the source could not be read, leave the record at `needs_review` and record `skipped: source_unavailable`.
 13. Repeat steps 2–12 for each resolved record.
-14. Tag every accepted fact description that has no navigation tag yet
-    (ADR-018). This also covers facts from deterministic C-CDA extraction and
+14. Tag every accepted fact description that has no navigation tag yet, or,
+    for a medication fact, no `medication_action` (ADR-018). This also covers facts from deterministic C-CDA extraction and
     replays, so run it even when no record needed extraction; `--tag-only`
     runs just this step. List the untagged descriptions:
    ```
@@ -208,9 +208,20 @@ metadata:
      with one finding under one heading render once. Never give a summary of
      several findings, or a finding with a different size, grade or side, the
      same name as one of them. Reuse an existing finding name exactly.
+   - `medication` and `medication_action` (every `category: medication` fact,
+     and only those): `medication_action` is `start`, `change` (dose or
+     frequency), `stop`, `hold` (a temporary pause around a procedure, after
+     which the drug resumes), or `none` (no change to one drug, such as "No
+     medications documented"). `medication` is the drug's lowercase generic
+     name as it would appear in the medication list (`nitroglycerin`, not the
+     brand or the form), required for `start`, `change` and `stop`. A start,
+     change or stop that the medication list does not show is listed in
+     `pending-review.md` until the user records it with
+     `fm-record-user-update`. The list of untagged descriptions includes a
+     medication fact whose tag has no `medication_action`.
    Write the proposals as a JSON list of `{description, body_system,
-   body_site, relevance, finding}` to a temp file, then store them; one invalid row
-   stores none:
+   body_site, relevance, finding, medication, medication_action}` to a temp
+   file, then store them; one invalid row stores none:
    ```
    python -c "
    import json, sqlite3
@@ -223,8 +234,9 @@ metadata:
    Then regenerate the medical history summary of every person whose facts
    were tagged (`write_medical_history_summary_report`) and, for a fact tagged
    `allergy_intolerance`, the current medications report that lists it under
-   Allergies (`write_current_medications_report`). To fix a wrong tag,
-   record the description again with the corrected tag.
+   Allergies (`write_current_medications_report`). After tagging a medication
+   fact, refresh pending review (`refresh_pending_review_reports`). To fix a
+   wrong tag, record the description again with the corrected tag.
 15. Verify the person's `pending-review.md` was refreshed and the resolved record
     is absent from the current queue. A remaining entry must correspond to a
     still-current `needs_review` record.

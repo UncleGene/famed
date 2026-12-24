@@ -55,7 +55,9 @@ RECORD_TABLE_STATEMENTS: tuple[str, ...] = (
     body_system TEXT NOT NULL,
     body_site TEXT,
     relevance TEXT NOT NULL CHECK (relevance IN ('clinical', 'administrative')),
-    finding TEXT
+    finding TEXT,
+    medication TEXT,
+    medication_action TEXT
 ) WITHOUT ROWID""",
     """CREATE TABLE IF NOT EXISTS vitals (
     source_path TEXT NOT NULL,
@@ -128,8 +130,10 @@ def ensure_record_tables(conn: sqlite3.Connection) -> None:
         _rekey_note_mirrored_history(conn)
     for statement in RECORD_TABLE_STATEMENTS:
         conn.execute(statement)
-    if "finding" not in _columns(conn, "history_fact_tags"):
-        conn.execute("ALTER TABLE history_fact_tags ADD COLUMN finding TEXT")
+    tag_columns = _columns(conn, "history_fact_tags")
+    for column in ("finding", "medication", "medication_action"):
+        if column not in tag_columns:
+            conn.execute(f"ALTER TABLE history_fact_tags ADD COLUMN {column} TEXT")
 
 
 def _columns(conn: sqlite3.Connection, table: str) -> set[str]:

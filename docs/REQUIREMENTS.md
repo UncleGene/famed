@@ -353,10 +353,15 @@ support.
   into conservative review alerts: no new facts, no severity scores, no dose
   changes.
 - "No known medications" is never a medication (ADR-038).
+- A start, change or stop accepted from a History source is listed in
+  `pending-review.md` until the medication list reflects it; the user confirms
+  it with a dated update (ADR-043). It never writes a medication row itself.
 
 **Key scenarios:** Re-imported list → statuses updated, no duplicates. |
 Discontinued medication → history kept. | Supplement list → `supplement` rows in
-their own sub-list. | "Daily as needed" → final as-needed section.
+their own sub-list. | "Daily as needed" → final as-needed section. |
+Visit note starts a drug not on the list → pending-review item until a dated
+update records it; a temporary hold → no item.
 
 **Acceptance:** Prescriptions are queryable without supplements mixed in.
 `medication_type` is set on every row. Unresolved RxNorm is flagged. Re-imports
@@ -364,7 +369,7 @@ update source-owned rows and regenerate dependent reports. Safety alerts cite
 sources, show missing/stale/conflicting inputs, and include the
 professional-contact warning.
 
-**Links:** ADR-005, ADR-006, ADR-008, ADR-018, ADR-038, ADR-039, ADR-040, ADR-041, ADR-042 | See also: REQ-023, REQ-024
+**Links:** ADR-005, ADR-006, ADR-008, ADR-018, ADR-038, ADR-039, ADR-040, ADR-041, ADR-042, ADR-043 | See also: REQ-023, REQ-024
 
 ---
 
@@ -380,6 +385,8 @@ allergies, and other free-form history.
 - Extract diagnoses, procedures, medication changes, follow-ups, vitals, and
   immunizations as structured candidates (`fm-history-extract`). High and medium
   confidence facts are accepted automatically; medium ones are marked for review.
+  A medication fact is tagged with its drug and action so pending review can
+  check it against the medication list (ADR-018, ADR-043).
 - Optionally code diagnoses with ICD-10.
 - Deterministic parsing only for stable structure (C-CDA sections, dated rows);
   semantic splitting is AI-assisted (ADR-018).

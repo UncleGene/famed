@@ -478,8 +478,10 @@ meaning, so the Clinical Interpreter (`fm-history-extract`) proposes it:
 - one tag per distinct fact description (normalized text), stored in
   `history_fact_tags`: a `body_system` from a fixed vocabulary
   (`famed.history_tags.BODY_SYSTEMS`), an optional short `body_site`, a
-  `relevance` of `clinical` or `administrative`, and an optional `finding`
-  name shared by descriptions that state the same finding;
+  `relevance` of `clinical` or `administrative`, an optional `finding`
+  name shared by descriptions that state the same finding, and, for a
+  medication fact, the drug's generic `medication` name and a
+  `medication_action` (`start`, `change`, `stop`, `hold`, `none`);
 - deterministic code validates the vocabulary and stores the tag, and the
   report uses it for the area and issue headings; administrative facts
   (visits, billing codes, coverage) are counted, not listed; facts with one
@@ -492,6 +494,8 @@ meaning, so the Clinical Interpreter (`fm-history-extract`) proposes it:
   codes, or downstream clinical claims. That includes the Allergies section of
   `current-medications.md`: a fact tagged `allergy_intolerance` is listed there
   whatever its category, so a drug reaction told in a visit note is not missed.
+  A medication tag only lets pending review compare the fact with the
+  medication list (ADR-043); it never writes a medication row.
   The report renderer keeps no keyword lists.
 
 ### Consequences
@@ -1210,7 +1214,7 @@ invisible. Persist-and-flag keeps both values visible with their sources.
 ---
 
 ## ADR-043 Pending-Review Reports
-Status: accepted | Related REQs: REQ-005, REQ-006, REQ-010, REQ-016, REQ-018
+Status: accepted | Related REQs: REQ-005, REQ-006, REQ-009, REQ-010, REQ-016, REQ-018
 
 ### Decision
 1. A person with current review items gets `<person_id>/pending-review.md`
@@ -1225,6 +1229,13 @@ Status: accepted | Related REQs: REQ-005, REQ-006, REQ-010, REQ-016, REQ-018
    - inbox and quarantine files while they exist on disk;
    - History notes at `needs_review`, distinguishing notes with no accepted facts
      from notes whose accepted facts are still under review;
+   - accepted History medication facts (ADR-018 tags): a `start`, `change` or
+     `stop` the medication list does not reflect, and a medication fact with no
+     `medication_action`. A dated user update naming the drug on or after the
+     fact settles it; otherwise a start or change needs a row naming the drug
+     that starts on or after it, and a stop needs the drug off the current
+     list. A `hold` or `none` is never an item. Resolved with
+     `fm-record-user-update`; the change stays a History fact until then;
    - Lab rejections derived from retained archive members, exact recorded
      decisions, and canonical coverage. Equivalent repeated statements form one
      item; an accepted observation missing from canonical storage stays
