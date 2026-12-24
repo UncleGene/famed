@@ -15,7 +15,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from famed.person_sync import load_person, refresh_person_page
+import yaml
+
+from famed.person_sync import PersonSyncError, load_person, parse_front_matter, refresh_person_page
 from famed.report_rendering import (
     markdown_table_cell,
     render_yaml_front_matter,
@@ -314,6 +316,35 @@ def _packet_filename(base_timestamp: str, existing_dir: Path) -> str:
         suffix += 1
 
 
+_GENERATED_PACKET_NAME = re.compile(rf"\d{{8}}-\d{{6}}{_PACKET_SUFFIX}(-\d+)?\.md")
+
+
+def _marked_keep(packet: Path) -> bool:
+    """True unless the packet's front matter reads cleanly and does not say keep."""
+    try:
+        front_matter = parse_front_matter(packet.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, PersonSyncError):
+        return True
+    keep = front_matter.get("keep")
+    return keep is True or (isinstance(keep, str) and keep.strip().lower() == "true")
+
+
+def _remove_superseded_packets(packet_dir: Path, *, keep: Path) -> None:
+    """Drop earlier generated packets; one marked ``keep: true`` stays (ADR-031).
+
+    Only files named like a generated packet are candidates, and a packet whose
+    front matter cannot be read is kept rather than deleted.
+    """
+    for packet in packet_dir.iterdir():
+        if (
+            packet != keep
+            and packet.is_file()
+            and _GENERATED_PACKET_NAME.fullmatch(packet.name)
+            and not _marked_keep(packet)
+        ):
+            packet.unlink()
+
+
 def write_doctor_visit_packet(
     conn: sqlite3.Connection,
     vault_root: Path,
@@ -389,6 +420,7 @@ def write_doctor_visit_packet(
         f"{body}\n"
     )
     write_report(packet_path, content)
+    _remove_superseded_packets(packet_dir, keep=packet_path)
 
     refresh_person_page(conn, vault_root, person_id)
     return packet_path

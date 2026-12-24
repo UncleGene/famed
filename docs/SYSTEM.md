@@ -128,10 +128,11 @@ dependency order after ingestion, corrections, and reference-cache changes
 - **Review:** `pending-review.md` on medication, lab, history, and quarantine
   changes (ADR-043).
 
-The doctor-visit packet is generated on demand and is a dated snapshot
-(ADR-031). Agent-authored synthesis lives in the health advisory; a
-deterministic refresh carries it over, marked stale once anything it was drawn
-from changed or it is over 30 days old (ADR-026).
+The doctor-visit packet is generated on demand and is a dated snapshot; a new
+packet replaces earlier ones not marked `keep: true` (ADR-031). Agent-authored
+synthesis lives in the health advisory; a deterministic refresh carries it
+over, marked stale once anything it was drawn from changed or it is over 30
+days old (ADR-026).
 
 ## Reports
 

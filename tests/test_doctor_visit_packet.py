@@ -311,6 +311,35 @@ def test_write_doctor_visit_packet_collision_suffix(tmp_path: Path) -> None:
 
     assert first.name == "20230507-020000-doctor-visit-packet.md"
     assert second.name == "20230507-020000-doctor-visit-packet-2.md"
+    assert not first.exists()
+
+
+def test_new_packet_replaces_earlier_packets_except_kept_ones(tmp_path: Path) -> None:
+    vault_root = tmp_path / "vault"
+    reports_dir = _scaffold_reports(vault_root)
+
+    def packet(hour: int) -> Path:
+        return write_doctor_visit_packet(
+            _conn(vault_root),
+            vault_root,
+            "dummy_alice",
+            generated_at=datetime(2023, 5, 7, hour, 0, 0, tzinfo=UTC),
+        )
+
+    visit = packet(1)
+    visit.write_text(
+        visit.read_text(encoding="utf-8").replace("---\n", "---\nkeep: true\n", 1),
+        encoding="utf-8",
+    )
+    packet(2)
+    latest = packet(3)
+
+    folder = reports_dir / "doctor-visit-packets"
+    assert sorted(folder.iterdir()) == sorted([visit, latest])
+    page = (reports_dir / "dummy_alice.md").read_text(encoding="utf-8")
+    assert f"doctor-visit-packets/{visit.stem}|" in page
+    assert f"doctor-visit-packets/{latest.stem}|" in page
+    assert "02:00" not in page
 
 
 def test_person_page_links_new_packet_and_keeps_it_after_report_regeneration(
@@ -348,6 +377,35 @@ def test_person_page_links_new_packet_and_keeps_it_after_report_regeneration(
     content = page.read_text(encoding="utf-8")
     assert "[[medical-history-summary|Medical history summary]]" in content
     assert packet_link in content
+
+
+def test_packet_cleanup_keeps_unreadable_quoted_keep_and_foreign_files(tmp_path: Path) -> None:
+    vault_root = tmp_path / "vault"
+    reports_dir = _scaffold_reports(vault_root)
+    folder = reports_dir / "doctor-visit-packets"
+    folder.mkdir(parents=True, exist_ok=True)
+    survivors = {
+        "20230101-000000-doctor-visit-packet.md": "---\nkeep: [\n---\n\nbroken\n",
+        "20230102-000000-doctor-visit-packet.md": "no front matter\n",
+        "20230103-000000-doctor-visit-packet.md": "---\nkeep: 'true'\n---\n\nkept\n",
+        "notes-doctor-visit-packet.md": "---\nperson_id: dummy_alice\n---\n\nmine\n",
+    }
+    for name, text in survivors.items():
+        (folder / name).write_text(text, encoding="utf-8")
+    (folder / "20230104-000000-doctor-visit-packet.md").write_text(
+        "---\nperson_id: dummy_alice\n---\n\nold\n", encoding="utf-8"
+    )
+
+    latest = write_doctor_visit_packet(
+        _conn(vault_root),
+        vault_root,
+        "dummy_alice",
+        generated_at=datetime(2023, 5, 7, 3, 0, 0, tzinfo=UTC),
+    )
+
+    assert sorted(p.name for p in folder.iterdir()) == sorted([*survivors, latest.name])
+    page = (reports_dir / "dummy_alice.md").read_text(encoding="utf-8")
+    assert f"doctor-visit-packets/{latest.stem}|" in page
 
 
 def test_markdown_table_cell_escapes_pipes_and_newlines() -> None:

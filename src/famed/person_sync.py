@@ -90,6 +90,7 @@ REPORT_FRONT_MATTER_FIELDS = {
     "generated_at",
     "source_reports",
     "missing_reports",
+    "keep",
     "stale_reports",
     "unreviewed_reports",
     "active_findings_count",

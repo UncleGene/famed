@@ -235,7 +235,8 @@ doctor-visit packets and exports.
   imported documents until you revoke it.
 - **Reports keep themselves current.** Every import or correction refreshes the
   reports that depend on it. The doctor-visit packet is a dated snapshot;
-  generate a new one before each visit.
+  generate a new one before each visit. It replaces the earlier packets, unless
+  you mark one with the `keep: true` property to keep it.
 - **"Not on chip" is not "negative."** Consumer DNA covers a fraction of the
   genome; famed says when it cannot tell.
 

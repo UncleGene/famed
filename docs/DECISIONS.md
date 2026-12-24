@@ -867,7 +867,9 @@ Status: accepted | Related REQs: REQ-011, REQ-012, REQ-013, REQ-014, REQ-016, RE
 ### Consequences
 - The packet duplicates selected facts for print, and the person page for a first
   look (ADR-010); these are the only exceptions to the no-inlining rule.
-- Packets are timestamped snapshots; older packets keep their contents.
+- Packets are timestamped snapshots. A new packet replaces the person's earlier
+  ones, except a packet marked `keep: true` (for example one taken to a visit),
+  which stays unchanged.
 
 ---
 

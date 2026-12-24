@@ -27,12 +27,14 @@ metadata:
    ```
 
 3. On success, inspect the generated packet path under `<person_id>/doctor-visit-packets/`.
+   The new packet replaces that person's earlier packets, except any marked
+   `keep: true` in front matter (ADR-031).
 4. Report:
    - Packet path
    - Any missing core reports called out in the packet
    - Any record-status notes (items awaiting review, disagreeing sources); the packet has no generated questions (ADR-031)
    - Whether an allergy-status disagreement was flagged
-5. Keep boundaries sharp. This skill writes a derived packet only. It does not ingest inbox files, edit source notes, or treat family context as canonical truth.
+5. Keep boundaries sharp. This skill writes a derived packet and removes that person's superseded packets only. It does not ingest inbox files, edit source notes, or treat family context as canonical truth.
 
 # Skeptic pass
 - Stop if the person is not in `famed.db`.
